@@ -1,0 +1,29 @@
+{
+  "P001": {
+    "P001_error": {
+      "topic_id": 0,
+      "created_at": "",
+      "successor_serial": 0
+    },
+    "P001_warn": {
+      "topic_id": 0,
+      "created_at": "",
+      "successor_serial": 0
+    },
+    "P001_info": {
+      "topic_id": 0,
+      "created_at": "",
+      "successor_serial": 0
+    },
+    "P001_debug": {
+      "topic_id": 0,
+      "created_at": "",
+      "successor_serial": 0
+    },
+    "P001_trace": {
+      "topic_id": 0,
+      "created_at": "",
+      "successor_serial": 0
+    }
+  }
+}

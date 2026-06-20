@@ -1,0 +1,21 @@
+# TGS — DOC INDEX
+
+## 正本
+- `PROJECT_INDEX.md` — プロジェクト入口
+- `docs/STRUCTURE.md` — 配置・依存・責務境界の正本
+- `docs/SPEC_v1.5.md` — 仕様・数値・API契約の正本
+- `docs/DESIGN_DECISIONS.md` — なぜその設計になったかのKB根拠
+- `AGENT.md` — Cursor/Codex向け実装契約
+
+## 運用
+- `docs/WORK_REPORT.md` — 作業履歴。追記専用
+- `docs/runbooks/VPS_INIT.md` — VPS初期化ランブック
+
+## 原本
+- `docs/raw/TGS_DESIGN_ROOT_ORIGINAL.txt` — アップロード原本。編集禁止
+- `docs/raw/TGS_FINAL_BLOCK_EXTRACT.txt` — 最終設計ブロック抽出。編集禁止
+
+## 実装入口
+- `src/api/server.ts` — Express API起動点
+- `src/ingest/pipeline.ts` — ingest統合処理
+- `src/telegram/ratelimiter.ts` — Telegram 20通/分制御

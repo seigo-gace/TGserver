@@ -1,0 +1,39 @@
+import { LogEntry, Severity, SEVERITIES } from "../types";
+
+type Result = { ok: true; entry: LogEntry } | { ok: false; error: string };
+
+export function sanitize(raw: unknown): Result {
+  if (typeof raw !== "object" || raw === null) return { ok: false, error: "not an object" };
+  const r = raw as Record<string, unknown>;
+
+  if (typeof r.project_id !== "string" || !/^P\d+$/.test(r.project_id))
+    return { ok: false, error: "invalid project_id (expect P<number>)" };
+
+  // hint早期reject（高速パス）
+  if (r.hint !== undefined && typeof r.hint !== "string")
+    return { ok: false, error: "hint must be string" };
+
+  if (typeof r.severity !== "string" || !SEVERITIES.includes(r.severity as Severity))
+    return { ok: false, error: `invalid severity (one of ${SEVERITIES.join(",")})` };
+
+  if (typeof r.message !== "string" || r.message.length === 0)
+    return { ok: false, error: "message required" };
+
+  let ts: string;
+  if (r.timestamp !== undefined) {
+    const d = new Date(r.timestamp as string);
+    if (isNaN(d.getTime())) return { ok: false, error: "invalid timestamp" };
+    ts = d.toISOString();
+  } else ts = new Date().toISOString();
+
+  return {
+    ok: true,
+    entry: {
+      project_id: r.project_id,
+      severity: r.severity as Severity,
+      message: r.message,
+      hint: r.hint as string | undefined,
+      timestamp: ts,
+    },
+  };
+}

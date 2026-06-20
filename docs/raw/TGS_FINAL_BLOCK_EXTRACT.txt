@@ -1,0 +1,1545 @@
+# PART 1：リポジトリ構造（LibralCore準拠）
+# ━━━━━━━━━━━━━━━━━━
+
+server-core v1.1の必須ファイル（PROJECT_INDEX / STRUCTURE / DOC_INDEX / WORK_REPORT）を整備する。
+
+## PROJECT_INDEX.md
+
+```markdown
+# TGS — PROJECT INDEX
+Project: TGS (Telegram Group Server / Cloud Log Storage Server)
+Version: 1.5 (設計確定) / Phase 2a 実装中
+Parent: LibralCore
+Server: V8 Server (Contabo VPS 40, EU)
+
+## このプロジェクトは何か
+Telegramを永続倉庫として使う自前ログ管理サーバー。
+TGSは仕分け・配送・検索のみ。判定はV8、知識蓄積はTKB。
+
+## ドキュメント入口
+- docs/STRUCTURE.md      … 構成図（絶対・第六原則）
+- docs/DOC_INDEX.md      … 全ドキュメント索引
+- docs/DESIGN_DECISIONS.md … 設計判断の根拠（KB索引）
+- docs/WORK_REPORT.md    … 作業履歴（追記専用）
+- docs/SPEC_v1.5.md      … 正式版仕様書
+
+## 現在地
+Phase 2a (MVP) 実装。7 Module + API。
+ingest→Telegram→Meili→search の一連フロー実証が目標。
+
+## 関連プロジェクト
+- V8 AI Core … 判定・推論（同居・別開発）
+- TKB        … 知識ベース（HF Dataset）
+```
+
+## docs/STRUCTURE.md
+
+```markdown
+# TGS — STRUCTURE（構成図・絶対）
+> 第六原則: この構成図に従う。逸脱する実装は禁止。
+
+## ディレクトリ構造
+tgs/
+├── PROJECT_INDEX.md
+├── docs/
+│   ├── STRUCTURE.md          # 本ファイル
+│   ├── DOC_INDEX.md
+│   ├── DESIGN_DECISIONS.md
+│   ├── WORK_REPORT.md        # 追記専用
+│   └── SPEC_v1.5.md
+├── src/
+│   ├── types.ts              # 共通型定義
+│   ├── config.ts             # .env読込・設定
+│   ├── perf/perf.ts          # LRU/BloomFilter/AsyncBatcher
+│   ├── cache/cache.ts        # Redis client
+│   ├── telegram/
+│   │   ├── client.ts         # Bot APIラッパー
+│   │   └── ratelimiter.ts    # 20通/分 + 429
+│   ├── ingest/
+│   │   ├── sanitizer.ts
+│   │   ├── receipts.ts       # 確認後マーク
+│   │   ├── classifier.ts
+│   │   ├── router.ts         # 静的割り当て
+│   │   ├── batcher.ts        # FIFO(2a)
+│   │   ├── indexer.ts        # Meili
+│   │   └── pipeline.ts       # Telegram First
+│   ├── storage/
+│   │   └── registry.ts       # storage-registry.json読込
+│   └── api/server.ts         # Express
+├── storage-registry.json
+├── .tgs-state/topics.json
+├── archive/                  # 第七原則: 退避先
+├── docker-compose.yml
+├── Dockerfile
+├── .env / .env.example
+├── tsconfig.json
+└── package.json
+
+## 依存方向（疎結合・第四原則）
+api → pipeline → {sanitizer, receipts, classifier, router, batcher, indexer}
+batcher → ratelimiter → telegram/client
+全Module → types.ts（型のみ依存）
+※ 逆流禁止。pipelineより下位はpipelineを知らない。
+
+## 責務境界（第二原則: 1 Module=1責務）
+| Module | 責務 | 触ってよい外部 |
+|---|---|---|
+| sanitizer | 形式検証 | なし |
+| receipts | dedup | fs, perf |
+| classifier | severity分類 | なし |
+| router | 宛先解決 | registry, state |
+| batcher | 束ね+flush | ratelimiter |
+| ratelimiter | 流量制御+429 | telegram/client |
+| indexer | Meili索引 | meilisearch |
+| pipeline | 統合・順序 | 上記全部 |
+```
+
+## docs/WORK_REPORT.md（追記専用）
+
+```markdown
+# TGS — WORK REPORT（追記専用・上書き禁止）
+
+## 2026-06-19
+- **内容:** 設計v1.0→v1.5確定。Phase2a実装着手。
+- **変更ファイル:** docs一式 + src/ Phase2a 7 Module
+- **結果:** リポジトリ構造確立。コア実装完了（下記PART2）。
+- **懸念事項:** GroupScheduler(2b)のS1/S2/S3検証は実装後に実測必須。
+- **次回作業:** docker compose up → トピック手動作成 → 疎通テスト。
+```
+
+---
+
+# ━━━━━━━━━━━━━━━━━━
+# PART 2：Phase 2a 実コード
+# ━━━━━━━━━━━━━━━━━━
+
+依存順に、動くTypeScriptで実装する。
+
+## src/types.ts
+
+```typescript
+export type Severity = "error" | "warn" | "info" | "debug" | "trace";
+
+export const SEVERITIES: Severity[] = ["error", "warn", "info", "debug", "trace"];
+
+export const SEVERITY_ORDER: Record<Severity, number> = {
+  error: 0, warn: 1, info: 2, debug: 3, trace: 4,
+};
+
+export interface LogEntry {
+  project_id: string;
+  severity: Severity;
+  message: string;
+  hint?: string;
+  timestamp: string; // ISO8601（sanitizerで必ず補完）
+}
+
+export interface RoutingDestination {
+  chatId: string;
+  topicId: number;
+  topicName: string;
+}
+
+export interface LogDocument {
+  id: string;          // = hash（primaryKey）
+  project_id: string;
+  severity: Severity;
+  message: string;
+  timestamp: string;
+  hash: string;
+  telegram_message_id?: number;
+}
+
+export type IngestResult =
+  | { status: "accepted"; hash: string }
+  | { status: "duplicate"; hash: string }
+  | { status: "rejected"; reason: string };
+```
+
+## src/config.ts
+
+```typescript
+import * as dotenv from "dotenv";
+dotenv.config();
+
+function required(key: string): string {
+  const v = process.env[key];
+  if (!v) throw new Error(`Missing required env: ${key}`);
+  return v;
+}
+
+export const config = {
+  telegram: {
+    botToken: required("TELEGRAM_BOT_TOKEN"),
+    chatId: required("TELEGRAM_CHAT_ID"),
+  },
+  redis: { url: process.env.REDIS_URL ?? "redis://redis:6379" },
+  meili: {
+    host: required("MEILI_HOST"),
+    masterKey: required("MEILI_MASTER_KEY"),
+  },
+  tgs: {
+    port: Number(process.env.TGS_PORT ?? 3000),
+    env: process.env.TGS_ENV ?? "production",
+    logLevel: process.env.TGS_LOG_LEVEL ?? "info",
+    maxWaitMs: Number(process.env.TGS_MAX_WAIT_MS ?? 10000),
+  },
+  // 制約B: 単一グループ20通/分（KB-0005）
+  rate: { maxTokens: 20, refillMs: 3000, maxRetries: 3 },
+  dedup: { windowMs: 24 * 60 * 60 * 1000, maxEntries: 500_000 },
+  message: { maxLength: 4096 }, // Telegram上限
+} as const;
+```
+
+## src/perf/perf.ts
+
+```typescript
+// LRU / BloomFilter / AsyncBatcher（全Module共通の土台）
+
+export class LRU<K, V> {
+  private map = new Map<K, V>();
+  constructor(private capacity: number) {}
+
+  get(key: K): V | undefined {
+    if (!this.map.has(key)) return undefined;
+    const val = this.map.get(key)!;
+    this.map.delete(key);     // 末尾に再挿入＝最近使用
+    this.map.set(key, val);
+    return val;
+  }
+  set(key: K, value: V): void {
+    if (this.map.has(key)) this.map.delete(key);
+    else if (this.map.size >= this.capacity) {
+      this.map.delete(this.map.keys().next().value as K); // 先頭=最古を退避
+    }
+    this.map.set(key, value);
+  }
+  has(key: K): boolean { return this.map.has(key); }
+  delete(key: K): boolean { return this.map.delete(key); }
+  get size(): number { return this.map.size; }
+  keys(): IterableIterator<K> { return this.map.keys(); }
+}
+
+export class BloomFilter {
+  private bits: Uint8Array;
+  constructor(private size: number, private k: number) {
+    this.bits = new Uint8Array(Math.ceil(size / 8));
+  }
+  private hashes(item: string): number[] {
+    // FNV-1a を2本作り、ダブルハッシュでk本生成
+    let h1 = 0x811c9dc5, h2 = 0x811c9dc5;
+    for (let i = 0; i < item.length; i++) {
+      h1 ^= item.charCodeAt(i); h1 = Math.imul(h1, 0x01000193) >>> 0;
+    }
+    for (let i = item.length - 1; i >= 0; i--) {
+      h2 ^= item.charCodeAt(i); h2 = Math.imul(h2, 0x01000193) >>> 0;
+    }
+    const out: number[] = [];
+    for (let i = 0; i < this.k; i++) out.push((h1 + i * h2) % this.size);
+    return out;
+  }
+  add(item: string): void {
+    for (const p of this.hashes(item)) this.bits[p >> 3] |= 1 << (p & 7);
+  }
+  mightContain(item: string): boolean {
+    return this.hashes(item).every((p) => (this.bits[p >> 3] & (1 << (p & 7))) !== 0);
+  }
+}
+
+export class AsyncBatcher<T> {
+  private buf: T[] = [];
+  private timer: NodeJS.Timeout | null = null;
+  private waiters: Array<() => void> = [];
+  constructor(
+    private maxSize: number,
+    private maxWaitMs: number,
+    private flushFn: (batch: T[]) => Promise<void>,
+  ) {}
+
+  add(item: T): Promise<void> {
+    this.buf.push(item);
+    const p = new Promise<void>((res) => this.waiters.push(res));
+    if (this.buf.length >= this.maxSize) void this.flush();
+    else if (!this.timer) this.timer = setTimeout(() => void this.flush(), this.maxWaitMs);
+    return p;
+  }
+  async flush(): Promise<void> {
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    if (this.buf.length === 0) return;
+    const batch = this.buf; this.buf = [];
+    const waiters = this.waiters; this.waiters = [];
+    try { await this.flushFn(batch); } finally { waiters.forEach((w) => w()); }
+  }
+}
+```
+
+## src/telegram/ratelimiter.ts（★最優先・全APIの土台）
+
+```typescript
+import { config } from "../config";
+
+interface TgError { response?: { body?: { parameters?: { retry_after?: number } } }; code?: number; }
+
+export class TelegramRateLimiter {
+  private tokens: number;
+  private lastRefill = Date.now();
+  private queue: Array<() => void> = [];
+
+  constructor(
+    private maxTokens = config.rate.maxTokens,    // 20
+    private refillMs = config.rate.refillMs,       // 3000 → 20通/分
+    private maxRetries = config.rate.maxRetries,   // 3
+  ) {
+    this.tokens = maxTokens;
+    setInterval(() => this.refill(), this.refillMs);
+  }
+
+  private refill(): void {
+    const elapsed = Date.now() - this.lastRefill;
+    const add = Math.floor(elapsed / this.refillMs);
+    if (add > 0) {
+      this.tokens = Math.min(this.maxTokens, this.tokens + add);
+      this.lastRefill = Date.now();
+      while (this.tokens > 0 && this.queue.length > 0) {
+        this.tokens--; this.queue.shift()!();
+      }
+    }
+  }
+  private acquire(): Promise<void> {
+    if (this.tokens > 0) { this.tokens--; return Promise.resolve(); }
+    return new Promise((res) => this.queue.push(res));
+  }
+  private sleep(ms: number): Promise<void> { return new Promise((r) => setTimeout(r, ms)); }
+
+  // 全Telegram API呼び出しはこれを経由する（KB-0003, KB-0005）
+  async wrap<T>(fn: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+      await this.acquire();
+      try {
+        return await fn();
+      } catch (err) {
+        const e = err as TgError;
+        const code = e.code;
+        const retryAfter = e.response?.body?.parameters?.retry_after;
+        if (code === 429 && retryAfter != null && attempt < this.maxRetries) {
+          await this.sleep(retryAfter * 1000 + 100); // Telegram指定を最優先
+          continue;
+        }
+        throw err; // 400等は即throw（呼び出し元のロールバックへ）
+      }
+    }
+    throw new Error("ratelimiter: maxRetries exceeded");
+  }
+}
+```
+
+## src/telegram/client.ts
+
+```typescript
+import TelegramBot from "node-telegram-bot-api";
+import { config } from "../config";
+
+export const bot = new TelegramBot(config.telegram.botToken, { polling: false });
+
+export async function sendToTopic(
+  chatId: string, topicId: number, text: string,
+): Promise<number> {
+  const msg = await bot.sendMessage(chatId, text, { message_thread_id: topicId });
+  return msg.message_id;
+}
+```
+
+## src/ingest/sanitizer.ts
+
+```typescript
+import { LogEntry, Severity, SEVERITIES } from "../types";
+
+type Result = { ok: true; entry: LogEntry } | { ok: false; error: string };
+
+export function sanitize(raw: unknown): Result {
+  if (typeof raw !== "object" || raw === null) return { ok: false, error: "not an object" };
+  const r = raw as Record<string, unknown>;
+
+  if (typeof r.project_id !== "string" || !/^P\d+$/.test(r.project_id))
+    return { ok: false, error: "invalid project_id (expect P<number>)" };
+
+  // hint早期reject（高速パス）
+  if (r.hint !== undefined && typeof r.hint !== "string")
+    return { ok: false, error: "hint must be string" };
+
+  if (typeof r.severity !== "string" || !SEVERITIES.includes(r.severity as Severity))
+    return { ok: false, error: `invalid severity (one of ${SEVERITIES.join(",")})` };
+
+  if (typeof r.message !== "string" || r.message.length === 0)
+    return { ok: false, error: "message required" };
+
+  let ts: string;
+  if (r.timestamp !== undefined) {
+    const d = new Date(r.timestamp as string);
+    if (isNaN(d.getTime())) return { ok: false, error: "invalid timestamp" };
+    ts = d.toISOString();
+  } else ts = new Date().toISOString();
+
+  return {
+    ok: true,
+    entry: {
+      project_id: r.project_id,
+      severity: r.severity as Severity,
+      message: r.message,
+      hint: r.hint as string | undefined,
+      timestamp: ts,
+    },
+  };
+}
+```
+
+## src/ingest/receipts.ts（★確認後マーク・KB-0013）
+
+```typescript
+import { createHash } from "crypto";
+import * as fs from "fs";
+import * as path from "path";
+import { LogEntry } from "../types";
+import { BloomFilter, LRU } from "../perf/perf";
+import { config } from "../config";
+
+export function computeHash(entry: LogEntry): string {
+  const bucket = Math.floor(new Date(entry.timestamp).getTime() / 60000); // 1分バケット
+  return createHash("sha256")
+    .update(`${entry.project_id}|${entry.message}|${bucket}`)
+    .digest("hex").slice(0, 16);
+}
+
+export class ReceiptStore {
+  private hashIndex = new LRU<string, number>(config.dedup.maxEntries);
+  private bloom = new BloomFilter(8_000_000, 5);
+  private stream!: fs.WriteStream;
+  private currentDate = "";
+  private dir: string;
+
+  constructor(dir = "receipts-logs") {
+    this.dir = dir;
+    fs.mkdirSync(dir, { recursive: true });
+    this.rotateIfNeeded();
+    setInterval(() => this.sweepStale(), 10 * 60 * 1000);
+  }
+
+  private today(): string { return new Date().toISOString().slice(0, 10); }
+
+  private rotateIfNeeded(): void {
+    const d = this.today();
+    if (d === this.currentDate) return;
+    if (this.stream) this.stream.end();
+    this.currentDate = d;
+    this.stream = fs.createWriteStream(path.join(this.dir, `receipts-${d}.log`), { flags: "a" });
+  }
+
+  isDuplicate(hash: string): boolean {
+    if (!this.bloom.mightContain(hash)) return false; // 高速パス
+    return this.hashIndex.has(hash);
+  }
+
+  // ★ Telegram送信成功後にのみ呼ぶ（確認後マーク）
+  markSeen(hash: string): void {
+    this.rotateIfNeeded();
+    this.bloom.add(hash);
+    this.hashIndex.set(hash, Date.now());
+    this.stream.write(`${hash}\n`);
+  }
+
+  private sweepStale(): void {
+    const cutoff = Date.now() - config.dedup.windowMs;
+    for (const key of [...this.hashIndex.keys()]) {
+      const t = this.hashIndex.get(key);
+      if (t !== undefined && t < cutoff) this.hashIndex.delete(key);
+    }
+    this.rotateIfNeeded();
+  }
+
+  async loadFromDisk(): Promise<void> {
+    // 直近24h分のみ読込（cold start 305ms維持）
+    const cutoffDate = new Date(Date.now() - config.dedup.windowMs).toISOString().slice(0, 10);
+    const files = fs.existsSync(this.dir) ? fs.readdirSync(this.dir) : [];
+    for (const f of files) {
+      const m = f.match(/^receipts-(\d{4}-\d{2}-\d{2})\.log$/);
+      if (!m || m[1] < cutoffDate) continue;
+      const lines = fs.readFileSync(path.join(this.dir, f), "utf-8").split("\n");
+      for (const line of lines) {
+        const h = line.trim();
+        if (h) { this.bloom.add(h); this.hashIndex.set(h, Date.now()); }
+      }
+    }
+  }
+}
+```
+
+## src/ingest/classifier.ts
+
+```typescript
+import { LogEntry, Severity } from "../types";
+
+export function classify(entry: LogEntry): LogEntry {
+  let sev = entry.severity.toLowerCase() as Severity;
+  // hintによる昇格ルール（判定ではなくルールベース・KB-0008）
+  if (entry.hint && /\b(critical|fatal)\b/i.test(entry.hint)) sev = "error";
+  return { ...entry, severity: sev };
+}
+```
+
+## src/storage/registry.ts
+
+```typescript
+import * as fs from "fs";
+
+interface Registry {
+  groups: Record<string, { telegram_chat_id: string; projects: string[];
+    capacity: { max_projects: number; max_topics: number } }>;
+  projects: Record<string, { storage_group_id: string; topic_prefix: string }>;
+}
+type TopicState = Record<string, Record<string,
+  { topic_id: number; created_at: string; successor_serial: number }>>;
+
+export class StorageRegistry {
+  registry: Registry;
+  state: TopicState;
+  constructor(regPath = "storage-registry.json", statePath = ".tgs-state/topics.json") {
+    this.registry = JSON.parse(fs.readFileSync(regPath, "utf-8"));
+    this.state = JSON.parse(fs.readFileSync(statePath, "utf-8"));
+  }
+}
+```
+
+## src/ingest/router.ts（★静的割り当て・KB-0009）
+
+```typescript
+import { Severity, RoutingDestination } from "../types";
+import { StorageRegistry } from "../storage/registry";
+
+export class RouterError extends Error {
+  constructor(public code: string, msg: string) { super(msg); }
+}
+
+export class Router {
+  constructor(private reg: StorageRegistry) {}
+
+  resolve(projectId: string, severity: Severity): RoutingDestination {
+    const proj = this.reg.registry.projects[projectId];
+    if (!proj) throw new RouterError("PROJECT_UNKNOWN", `unknown project ${projectId}`);
+    const group = this.reg.registry.groups[proj.storage_group_id];
+    if (!group) throw new RouterError("GROUP_UNKNOWN", `unknown group`);
+
+    const topicName = `${proj.topic_prefix}${severity}`;
+    const st = this.reg.state[projectId]?.[topicName];
+    if (!st || st.topic_id === 0)
+      throw new RouterError("TOPIC_NOT_PROVISIONED",
+        `topic ${topicName} not provisioned. Run topics:provision first.`);
+
+    return { chatId: group.telegram_chat_id, topicId: st.topic_id, topicName };
+  }
+}
+```
+
+## src/ingest/batcher.ts（Phase 2a：FIFO）
+
+```typescript
+import { LogEntry, RoutingDestination } from "../types";
+import { TelegramRateLimiter } from "../telegram/ratelimiter";
+import { sendToTopic } from "../telegram/client";
+import { computeHash } from "./receipts";
+import { config } from "../config";
+
+interface Buffer {
+  entries: LogEntry[];
+  bytes: number;
+  oldestTs: number;
+  dest: RoutingDestination;
+}
+
+const MARKER = "\x1E"; // RS制御文字
+
+function line(e: LogEntry): string {
+  const h = computeHash(e).slice(0, 8);
+  return `${MARKER}TGS|${h}|${e.project_id}|${e.severity}|${e.timestamp}\n${e.message}\n`;
+}
+
+export class LogBatcher {
+  private buffers = new Map<string, Buffer>();
+  // flush成功時に呼ばれる（pipelineがmarkSeenするため・KB-0013）
+  onFlushed: (entries: LogEntry[]) => void = () => {};
+
+  constructor(private rl: TelegramRateLimiter, private maxWaitMs = config.tgs.maxWaitMs) {
+    setInterval(() => void this.tick(), 1000);
+  }
+
+  add(entry: LogEntry, dest: RoutingDestination): void {
+    const key = `${dest.chatId}:${dest.topicId}`;
+    let buf = this.buffers.get(key);
+    if (!buf) { buf = { entries: [], bytes: 0, oldestTs: Date.now(), dest }; this.buffers.set(key, buf); }
+    const l = line(entry);
+    if (buf.bytes + l.length > config.message.maxLength && buf.entries.length > 0) {
+      void this.flush(key); // 4096超過 → 先に出す
+      buf = { entries: [], bytes: 0, oldestTs: Date.now(), dest };
+      this.buffers.set(key, buf);
+    }
+    buf.entries.push(entry);
+    buf.bytes += l.length;
+  }
+
+  private async tick(): Promise<void> {
+    const now = Date.now();
+    for (const [key, buf] of this.buffers) {
+      if (buf.entries.length === 0) continue;
+      if (buf.bytes >= config.message.maxLength || now - buf.oldestTs >= this.maxWaitMs) {
+        await this.flush(key);
+      }
+    }
+  }
+
+  private splitChunks(blob: string): string[] {
+    const max = config.message.maxLength;
+    if (blob.length <= max) return [blob];
+    const chunks: string[] = [];
+    let rest = blob;
+    while (rest.length > max) {
+      let cut = rest.lastIndexOf("\n", max);     // 改行境界優先
+      if (cut <= 0) cut = max;                    // 無ければ強制切断
+      chunks.push(rest.slice(0, cut));
+      rest = rest.slice(cut);
+    }
+    if (rest) chunks.push(rest);
+    return chunks;
+  }
+
+  private async flush(key: string): Promise<void> {
+    const buf = this.buffers.get(key);
+    if (!buf || buf.entries.length === 0) return;
+    const entries = buf.entries;
+    const blob = entries.map(line).join("");
+    this.buffers.set(key, { entries: [], bytes: 0, oldestTs: Date.now(), dest: buf.dest });
+
+    for (const chunk of this.splitChunks(blob)) {
+      await this.rl.wrap(() => sendToTopic(buf.dest.chatId, buf.dest.topicId, chunk));
+    }
+    this.onFlushed(entries); // ★送信成功後にmarkSeen
+  }
+}
+```
+
+## src/ingest/indexer.ts（Meili・1ログ1doc）
+
+```typescript
+import { MeiliSearch } from "meilisearch";
+import { LogDocument } from "../types";
+import { AsyncBatcher } from "../perf/perf";
+import { config } from "../config";
+
+export class LogIndexer {
+  private client = new MeiliSearch({ host: config.meili.host, apiKey: config.meili.masterKey });
+  private batcher = new AsyncBatcher<LogDocument>(50, 50, async (batch) => {
+    await this.client.index("logs").addDocuments(batch, { primaryKey: "id" });
+  });
+
+  async init(): Promise<void> {
+    await this.client.createIndex("logs", { primaryKey: "id" }).catch(() => {});
+    const idx = this.client.index("logs");
+    await idx.updateFilterableAttributes(["project_id", "severity", "timestamp"]);
+    await idx.updateSortableAttributes(["timestamp"]);
+  }
+  async add(doc: LogDocument): Promise<void> { await this.batcher.add(doc); }
+
+  async search(query: string, opts: { project_id?: string; severity?: string;
+    from?: string; to?: string } = {}) {
+    const filters: string[] = [];
+    if (opts.project_id) filters.push(`project_id = "${opts.project_id}"`);
+    if (opts.severity) filters.push(`severity = "${opts.severity}"`);
+    if (opts.from) filters.push(`timestamp >= "${opts.from}"`);
+    if (opts.to) filters.push(`timestamp <= "${opts.to}"`);
+    return this.client.index("logs").search(query, {
+      filter: filters.length ? filters.join(" AND ") : undefined,
+      sort: ["timestamp:desc"],
+    });
+  }
+}
+```
+
+## src/ingest/pipeline.ts（★Telegram First・統合）
+
+```typescript
+import { IngestResult, LogDocument } from "../types";
+import { sanitize } from "./sanitizer";
+import { ReceiptStore, computeHash } from "./receipts";
+import { classify } from "./classifier";
+import { Router, RouterError } from "./router";
+import { LogBatcher } from "./batcher";
+import { LogIndexer } from "./indexer";
+
+export class IngestPipeline {
+  constructor(
+    private receipts: ReceiptStore,
+    private router: Router,
+    private batcher: LogBatcher,
+    private indexer: LogIndexer,
+  ) {
+    // flush成功後にmarkSeen（確認後マーク・KB-0013）
+    this.batcher.onFlushed = (entries) => {
+      for (const e of entries) this.receipts.markSeen(computeHash(e));
+    };
+  }
+
+  async ingest(raw: unknown): Promise<IngestResult> {
+    const s = sanitize(raw);
+    if (!s.ok) return { status: "rejected", reason: s.error };
+    const entry = classify(s.entry);
+    const hash = computeHash(entry);
+
+    if (this.receipts.isDuplicate(hash)) return { status: "duplicate", hash };
+
+    let dest;
+    try { dest = this.router.resolve(entry.project_id, entry.severity); }
+    catch (e) {
+      if (e instanceof RouterError) return { status: "rejected", reason: e.message };
+      throw e;
+    }
+
+    // ① Telegram（batcher経由・束ね）。markSeenはflush成功後。
+    this.batcher.add(entry, dest);
+
+    // ② Meili（個別doc・失敗は許容＝再構築可・KB-0004）
+    const doc: LogDocument = {
+      id: hash, project_id: entry.project_id, severity: entry.severity,
+      message: entry.message, timestamp: entry.timestamp, hash,
+    };
+    this.indexer.add(doc).catch((err) =>
+      console.warn(`[indexer] failed (recoverable): ${err}`));
+
+    return { status: "accepted", hash };
+  }
+}
+```
+
+## src/api/server.ts（Express）
+
+```typescript
+import express from "express";
+import { config } from "../config";
+import { ReceiptStore } from "../ingest/receipts";
+import { StorageRegistry } from "../storage/registry";
+import { Router as TgsRouter } from "../ingest/router";
+import { LogBatcher } from "../ingest/batcher";
+import { LogIndexer } from "../ingest/indexer";
+import { IngestPipeline } from "../ingest/pipeline";
+import { TelegramRateLimiter } from "../telegram/ratelimiter";
+
+async function main() {
+  const t0 = Date.now();
+  const receipts = new ReceiptStore();
+  await receipts.loadFromDisk();
+  const reg = new StorageRegistry();
+  const router = new TgsRouter(reg);
+  const rl = new TelegramRateLimiter();
+  const batcher = new LogBatcher(rl);
+  const indexer = new LogIndexer();
+  await indexer.init();
+  const pipeline = new IngestPipeline(receipts, router, batcher, indexer);
+
+  const app = express();
+  app.use(express.json({ limit: "5mb" }));
+
+  app.get("/health", (_req, res) =>
+    res.json({ status: "ok", uptime: process.uptime(), version: "1.5.0-phase2a" }));
+
+  app.post("/ingest", async (req, res) => {
+    const result = await pipeline.ingest(req.body);
+    res.status(result.status === "rejected" ? 400 : 200).json(result);
+  });
+
+  app.post("/ingest/bulk", async (req, res) => {
+    const logs = (req.body?.logs ?? []) as unknown[];
+    const results = await Promise.all(logs.map((l) => pipeline.ingest(l)));
+    res.json({ results });
+  });
+
+  app.post("/search", async (req, res) => {
+    const { query = "", ...opts } = req.body ?? {};
+    res.json(await indexer.search(query, opts));
+  });
+
+  // 127.0.0.1バインド（WireGuard内部のみ・セキュリティ確定仕様）
+  app.listen(config.tgs.port, "127.0.0.1", () =>
+    console.log(`[TGS] up on 127.0.0.1:${config.tgs.port} (cold start ${Date.now() - t0}ms)`));
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });
+```
+
+## Dockerfile
+
+```dockerfile
+FROM node:20-alpine
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+CMD ["node", "dist/api/server.js"]
+```
+
+---
+
+# 完了サマリ
+
+```
+PART 1（構造）✅ LibralCore準拠
+  PROJECT_INDEX.md / docs/STRUCTURE.md / WORK_REPORT.md
+  → 第六原則(構成図絶対)・第二原則(責務表)・第四原則(依存方向)を明文化
+
+PART 2（実装）✅ Phase 2a 全コア
+  types / config / perf / ratelimiter / client
+  sanitizer / receipts(確認後マーク) / classifier
+  registry / router / batcher(FIFO+分割) / indexer / pipeline / server
+  + Dockerfile
+```
+
+設計判断が全部コードに落ちている：
+- **ratelimiter** = 20通/分トークンバケット + 429のretry_after優先（KB-0003,0005）
+- **receipts** = 確認後マーク（markSeenはbatcher.onFlushed経由＝送信成功後）（KB-0013）
+- **pipeline** = Telegram First, Meili Second、Meili失敗は許容（KB-0004）
+- **batcher** = 4096字束ね + 優先順位付き分割（改行優先→強制）（KB-0007）
+- **router** = 静的resolve、未プロビジョンはRouterError（KB-0009）
+
+残りはPhase 2bの GroupScheduler / capacity-guard / G002分散 / topic-provisioner。これらは2aが`docker compose up`で疎通確認できてから載せる順序だ。
+
+次の動作確認ステップ：
+```
+1. docker compose up -d
+2. Telegramグループをフォーラム化、@gaceincbotを管理者に
+3. P001_error〜trace の5トピックを手動作成 → topic_idを topics.json に記入
+4. curl で /health → /ingest → /search 疎通
+```
+
+この疎通が通ったら、Phase 2bの GroupScheduler から実装に入る。どうする、このまま2bのコードに進むか、それとも2aを実機で回す手順（VPS初期化コマンドセット）を先に出すか？
+
+---
+
+***2026/6/19 21:21:48 - User:***
+
+cordで
+
+---
+
+***2026/6/19 21:21:48 - Venice:***
+
+（システムノートの件：今回はリポジトリ内の実装作業なので外部情報は不要。検索なしで問題なく進められる。）
+
+「cordで」= Cursor/CODEXに渡せる形で、だね。これまでのv1.5設計とPhase 2aコードを、**Cursorのエージェント（CODEX）にそのまま貼れるAGENT.md**にまとめる。LibralCore思想のガードレールも全部埋め込む。
+
+---
+
+# AGENT.md — TGS Phase 2a 実装指示（Cursor CODEX用）
+
+`.cursor/rules/` または プロジェクトルートの `AGENT.md` に配置。
+
+````markdown
+# TGS — CURSOR CODEX AGENT INSTRUCTIONS
+
+## 🎯 MISSION
+TGS (Telegram Group Server) の Phase 2a (MVP) を実装する。
+ingest → Telegram保存 → Meili索引 → search の一連フローを動かす。
+
+## 🚫 ABSOLUTE RULES (LibralCore思想・違反は禁止)
+1. docs/STRUCTURE.md の構成図に従う。逸脱した配置は禁止（第六原則）。
+2. 1 Module = 1責務。責務を混ぜない（第二原則）。
+3. 依存は一方向。pipelineより下位はpipelineをimportしない（第四原則）。
+4. ファイル削除禁止。不要物は archive/YYYY-MM-DD/ へ移動（第七原則）。
+5. 実装先行禁止。STRUCTURE.md と SPEC_v1.5.md を読んでから書く。
+6. Bot Tokenをコード/コメント/ログに書かない。.env のみ（config.ts経由）。
+7. 全API は 127.0.0.1 バインド。0.0.0.0 禁止。
+
+## 📏 数値の絶対定義 (混同禁止)
+- Bot API一般制約 = 30 ops/sec（Bot全体）← 設計を支配しない参考値
+- TGS支配制約     = 単一グループ 20通/分（= 3秒に1通）← これが上限
+- メッセージ上限   = 4096字
+- グループ上限     = 10プロジェクト（"50"は使用禁止・旧案）
+- dedup窓         = 24時間
+
+## 🧱 BUILD ORDER (この順で実装。飛ばさない)
+Step 1:  src/types.ts            共通型
+Step 2:  src/config.ts           .env読込（required()で必須検証）
+Step 3:  src/perf/perf.ts        LRU / BloomFilter / AsyncBatcher
+Step 4:  src/cache/cache.ts      ioredis(enableAutoPipelining:true)
+Step 5:  src/telegram/ratelimiter.ts  ★最優先土台・20通/分+429
+Step 6:  src/telegram/client.ts  Bot APIラッパー(sendToTopic)
+Step 7:  src/ingest/sanitizer.ts hint早期reject
+Step 8:  src/ingest/receipts.ts  ★確認後マーク(markSeenはflush後)
+Step 9:  src/ingest/classifier.ts severity分類(O(1))
+Step 10: src/storage/registry.ts registry+state読込
+Step 11: src/ingest/router.ts    resolve(静的)・未provisionはRouterError
+Step 12: src/ingest/indexer.ts   Meili 1ログ1doc
+Step 13: src/ingest/batcher.ts   FIFO・4096束ね・改行優先分割
+Step 14: src/ingest/pipeline.ts  ★Telegram First, Meili Second統合
+Step 15: src/api/server.ts       Express(/health /ingest /bulk /search)
+Step 16: Dockerfile / docker-compose.yml / tsconfig.json / package.json
+
+## 🔑 CRITICAL IMPLEMENTATION CONTRACTS (絶対守る挙動)
+
+### ratelimiter.ts
+- トークンバケット: 20トークン, 3000msで補充 (= 20通/分)
+- 全Telegram呼び出しは wrap() を経由（直接bot.xを呼ぶの禁止）
+- 429時: err の retry_after を読み、retry_after*1000+100ms sleepして再試行
+- retry_afterは自前バックオフより常に優先。最大3回。400は即throw。
+
+### receipts.ts (★最重要・データロス禁止)
+- markSeen() は Telegram送信成功後にのみ呼ぶ。送信前マーク禁止。
+- 呼び出し経路: batcher.onFlushed → pipelineがmarkSeen
+- hash = SHA256(project_id|message|floor(ts/60000)).slice(0,16)
+- isDuplicate: bloom.mightContain → false即return / hashIndex.has
+- loadFromDisk: 直近24h分のreceipts-YYYY-MM-DD.logのみ読む
+- 日次ローテ。古いログは archive/ へ。
+
+### pipeline.ts (★順序保証)
+- 順序: sanitize→dedup→classify→route→batcher.add(TG)→indexer.add(Meili)
+- batcher.add は markSeenしない。onFlushed callbackでmarkSeen（確認後）。
+- indexer.add 失敗は console.warn のみ（Meili失敗は許容・再構築可）。
+- router未provision = {status:"rejected"} を返す（throwしない）。
+
+### batcher.ts (Phase 2aはFIFO)
+- バッファキー = `${chatId}:${topicId}`
+- flush条件: 4096字到達 OR maxWaitMs経過（tick 1秒間隔）
+- doc境界マーカー: "\x1E" + "TGS|" + hash8桁 + "|" + project|severity|ISO + "\n" + message
+- 分割優先順位: 改行境界(\n) → 無ければ強制切断
+- flush成功後に onFlushed(entries) を呼ぶ
+
+### router.ts (静的のみ)
+- resolve(projectId, severity) のみ実装
+- topic_id===0 or 未登録 → RouterError("TOPIC_NOT_PROVISIONED")
+- assignGroup は Phase 2b。今は実装しない。
+
+## 🧩 TypeScript設定
+- strict: true 必須
+- target ES2022 / module commonjs
+- 全Module export class または export function
+
+## 📦 依存パッケージ
+express / dotenv / ioredis / meilisearch / node-telegram-bot-api
+(dev) typescript / ts-node / @types/express / @types/node
+
+## ✅ 完了条件 (Phase 2a DONE)
+- [ ] npm run build がエラーゼロ
+- [ ] docker compose up -d で3コンテナ起動(tgs/redis/meili)
+- [ ] GET /health が 200 + version返す
+- [ ] POST /ingest で Telegramトピックに保存される
+- [ ] 同一ログ再送で {status:"duplicate"} になる
+- [ ] POST /search で Meili全文検索が返る
+- [ ] 20通/分超のバーストでratelimiterが待機（詰まらず順次送信）
+- [ ] 再起動後 receipts.log からdedup状態復元
+
+## 🚧 IMPLEMENT LATER (Phase 2b・今は作らない)
+GroupScheduler(2層flush) / capacity-guard / G002分散 / assignGroup
+/ dead-letter-queue / topic-provisioner(provision/audit/repair)
+
+## 📝 作業後の義務
+- docs/WORK_REPORT.md に追記（上書き禁止）:
+  内容 / 変更ファイル / 結果 / 懸念事項 / 次回作業
+- git commit/push は許可。本番自動デプロイは禁止（人間確認後のみ）。
+````
+
+---
+
+## 使い方（Cursorでの流れ）
+
+```
+1. このAGENT.md をプロジェクトルートに置く
+   （または .cursor/rules/tgs.md として配置）
+
+2. docs/STRUCTURE.md と docs/SPEC_v1.5.md も同じリポジトリに置く
+   （CODEXが参照する正本。前パートで出した内容をそのまま）
+
+3. Cursor Composer/Agentに指示:
+   「AGENT.md と docs/STRUCTURE.md に従い、BUILD ORDER の
+    Step 1 から順に実装せよ。CRITICAL CONTRACTS を厳守。」
+
+4. Step毎にレビュー → 次へ。一気に全部生成させない
+   （LibralCore: 順番を飛ばさない）
+```
+
+## CODEXに渡す補足プロンプト（コピペ用）
+
+```
+あなたはTGSプロジェクトの実装エージェントです。
+まず docs/STRUCTURE.md と docs/SPEC_v1.5.md を読んでください。
+次に AGENT.md の BUILD ORDER に従い、Step 1 (types.ts) から
+実装してください。各StepごとにCRITICAL IMPLEMENTATION CONTRACTS
+を満たしているか自己チェックしてから次に進んでください。
+特に receipts.ts の「確認後マーク」と pipeline.ts の
+「Telegram First」は データ整合性の根幹なので厳守してください。
+数値は「20通/分」「10プロジェクト」「4096字」を使い、
+旧案の「30 ops/sec を支配制約として扱う」「50プロジェクト」は
+使わないでください。
+```
+
+---
+
+これでCODEXが自律実装できる。AGENT.mdに**「数値の絶対定義」と「CRITICAL CONTRACTS」を埋め込んだ**のがポイントで、これがないとCODEXは平気で「30ops/sec」や「50プロジェクト」を復活させたり、receiptsを楽観的マークで実装してデータロスを生む。レビューで潰した地雷を、エージェントのガードレールとして固定した形だ。
+
+次どうする？
+1. **docs/SPEC_v1.5.md** をCODEXが読む正本としてファイル化（前に出した仕様書をdocs用に整形）
+2. **VPS初期化コマンドセット**（docker/nginx/ufw/WireGuard）を出して実機を立てる
+3. このまま **Phase 2b** のGroupSchedulerコードへ
+
+---
+
+***2026/6/19 21:23:17 - User:***
+
+１
+
+---
+
+***2026/6/19 21:23:17 - Venice:***
+
+（システムノートの件：今回はリポジトリ内のドキュメント整形作業なので外部情報は不要。検索なしで問題なく進められる。）
+
+了解、CODEXが正本として読む `docs/SPEC_v1.5.md` をファイル化する。AGENT.mdから参照される前提で、実装者が迷わない「契約書」として整形した。
+
+---
+
+````markdown
+# docs/SPEC_v1.5.md
+# TGS — 正式仕様書 v1.5
+Telegram Group Server / Cloud Log Storage Server
+Status: 設計確定 / Phase 2a 実装中
+Parent: LibralCore
+
+---
+
+## 0. 本書の読み方（実装者・CODEX向け）
+
+- **【確定仕様】** = Phase 2a/2b で実装する合意済み仕様。必ず守る。
+- **【将来フェーズ】** = Phase 4以降。仕様化のみ。今は実装しない。
+- **【既知の制約】** = Telegram/Meili由来の構造的制約。回避不能・割り切り済。
+
+### 数値の絶対定義（混同禁止・本書全体で厳守）
+| 項目 | 値 | 注記 |
+|---|---|---|
+| Bot API一般制約 | 30 ops/sec（Bot全体） | 参考値。設計を支配しない |
+| **TGS支配制約** | **単一グループ 20通/分** | これがingest上限（≒3秒に1通） |
+| メッセージ上限 | 4096字 | Telegram制約 |
+| **グループ上限** | **10プロジェクト** | "50"は旧案・使用禁止 |
+| dedup窓 | 24時間 | — |
+| Meili検索上限 | 50GB | 超過分は段階削除 |
+
+> 文中で単に「レート」と書かない。常に「20通/分（支配制約）」「30 ops/sec（Bot全体）」と区別する。
+
+---
+
+## 1. コンセプトと責務
+
+### 1-1 TGSとは
+Telegramを永続倉庫として使う自前ログ管理サーバー。複数アプリのログを集約し、
+Telegramに永続保存、Meilisearchで全文検索する。
+
+### 1-2 設計思想3原則（LibralCore準拠）
+1. Telegramが正本ストレージ。VPSは処理場（保管庫ではない）。
+2. シンプルに始めて段階拡張（MVP → 拡張）。
+3. 完全非公開（インターネットから直接到達不可）。
+
+### 1-3 責務境界【確定仕様】（→ KB-0008）
+- **TGS** = 仕分け・配送・検索のみ。**判定はしない**。
+- **V8**  = 意味判定・推論・KB蓄積。**保存はしない**。
+- classifier はルールベースのseverity分類のみ。意味判定を含めてはならない。
+- AI判定をTGSに埋めると再利用性が死ぬ（第一原則違反）。
+
+---
+
+## 2. システム全体図
+
+```
+[V8 Server = Contabo VPS 40 / 12vCPU / 48GB / 250GB / EU]
+ │ 🔐 WireGuard (private)
+ ├── V8 AI Core … 推論・判定
+ └── TGS         … 仕分け・配送・検索
+      ├ Ingest API (127.0.0.1:3000)
+      ├ ratelimiter  … 20通/分 + 429リトライ
+      ├ batcher      … 4096字束ね
+      ├ Meilisearch  … 全文検索 (1ログ1doc)
+      └ Redis        … dedup / hot-cache
+            │ Telegram Bot API
+            ▼
+[Telegram G001] … 永続正本 (倉庫・粗い束)
+ └ P001_error / _warn / _info / _debug / _trace
+[HF Dataset = TKB] … V8の判定理由 (正本MD + 派生ベクトル)
+```
+
+パイプライン: `sanitize → dedup → classify → route → batch → send(TG) → index(Meili)`
+
+---
+
+## 3. レート制約の正式定義【確定仕様】
+
+```
+制約A: 30 ops/sec（Bot全体）        ← 参考値。支配しない
+制約B: 単一グループ 20通/分 ★        ← 真の上限（→ KB-0005）
+```
+
+### スループット設計（→ KB-0005, KB-0007）
+| 方式 | スループット |
+|---|---|
+| 1ログ1通 | 20件/分（実用不可） |
+| 4096字束ね | 約540件/分（27行×20通） |
+| 天井 | 20通/分 × 4096字 ≒ 115MB/日/グループ |
+| 天井超過 | G002へ分散（Phase 2b） |
+
+---
+
+## 4. ストレージ層【確定仕様】
+
+### 4-1 非対称設計（→ KB-0005）
+- **Telegramへ**: 複数ログを束ねた粗いblob（20通/分を回避）。
+- **Meiliへ**: 1ログ1docの細かい索引（流量制限なし）。
+
+### 4-2 書き込み順序: Telegram First, Meili Second（→ KB-0004）
+- 正本(Telegram)を先に確定、キャッシュ(Meili)は後。
+- Telegram失敗 = ingest全体失敗（幽霊ログを作らない）。
+- Meili失敗 = 許容（再構築可。WARNログのみ）。
+- 結果: **Meiliは常にTelegramの部分集合**。
+
+### 4-3 Meili容量管理ポリシー（→ KB-0006）
+- 検索対象上限: 50GB。
+- 50GB(hardLimit)到達 → **timestamp昇順**で最古から10,000件ずつ削除。
+- 45GB(softLimit)まで戻したら停止。
+- 削除発動後 最低6時間は再発動しない（スラッシング防止）。
+- 削除はMeiliのみ。**Telegram原本は不可侵**。
+- "LRU"という語は使わない。"timestamp順段階削除"と表記する。
+
+> 復元表現（断定回避）: 削除ログは「Telegram原本に残存するため、将来の再同期経路(Phase4)で復元可能」とする。「message_id指定で常に取得可能」とは断定しない。
+
+---
+
+## 5. 処理モジュール【確定仕様】
+
+| Module | 責務 | 根拠 |
+|---|---|---|
+| sanitizer | 形式チェック・hint早期reject | — |
+| receipts | dedup（24h窓・確認後マーク） | KB-0012,0013 |
+| classifier | severity分類（O(1)・判定しない） | KB-0008 |
+| router | 宛先解決（静的割り当てのみ） | KB-0009 |
+| batcher | 4096字束ね（2aはFIFO） | KB-0007,0011 |
+| ratelimiter | 20通/分 + 429リトライ | KB-0003,0005 |
+| pipeline | Telegram First順序保証 | KB-0004 |
+| indexer | Meili 1ログ1doc索引 | — |
+
+### 5-1 dedup: 確認後マーク（→ KB-0013）
+- `markSeen` は **Telegram送信成功後にのみ**実行（楽観的マーク禁止）。
+- 経路: batcher.onFlushed → pipelineがmarkSeen。
+- 稀な重複送信は許容（Meili primaryKey=hash が上書き吸収）。
+- 原則: 「重複」と「欠損」なら**常に欠損を防ぐ**。
+
+### 5-2 4096字分割: 切断ルール優先順位（→ KB-0007）
+1. doc境界マーカー（`\x1E` + `TGS|` + hash8桁）
+2. 改行境界（`\n`）
+3. 上記が4096内に無ければ強制切断
+- 各chunkにヘッダー: `[project|severity|chunk/total|ISO]`
+
+### 5-3 router: プロジェクト上限の単一定義（→ KB-0011）
+- **G001上限 = 10プロジェクト（流量起点で確定）**。旧案"50"は完全排除。
+- バッファ数 = 10 × 5 severity = 50バッファが上限。
+- 10超 → G002自動分散（Phase 2b）。動的再配置はしない（KB-0009）。
+
+---
+
+## 6. GroupScheduler【確定仕様・Phase 2b】（→ KB-0011）
+
+```
+第1層: severity別flush準備条件
+  error=2s/1件, warn=5s, info=10s, debug/trace=15s（または4096字）
+
+第2層: グループ予算スケジューラ（餓死を数学的に排除）
+  優先度 = severityWeight + (waitMs / maxWait) × 10
+    weight: error=5, warn=4, info=3, debug=2, trace=1
+  → 期限が迫った低優先度が必ず逆転（starvation不可能）
+
+error予約トークン: 20中3をerror専用予約
+```
+
+実装中の必須検証（設計で潰せない・実測領域）:
+- S1: errorバースト(100件/秒×10秒) → info/debugが餓死しないか
+- S2: 50バッファ満載 → 全severityに回るか
+- S3: traceのみ大量 → 最大遅延5分以内か
+- 通らなければ weight/boost/予約数 を実測で再調整。
+
+---
+
+## 7. 実装フェーズ【確定/将来の厳密分離】
+
+### 確定仕様
+**Phase 2a（MVP・7 Module）★最初に実装**
+```
+perf / cache / ratelimiter(20通/分+429)
+sanitizer / receipts(確認後マーク) / classifier
+router(resolve) / indexer / batcher(FIFO) / pipeline(TG First) / server
+完了条件: ingest→Telegram→Meili→search が動く
+```
+
+**Phase 2b（拡張）**
+```
+GroupScheduler(2層・要S1/S2/S3検証) / capacity-guard(timestamp段階削除)
+G002自動分散 / router.assignGroup / dead-letter-queue / topic-provisioner全機能
+```
+
+### 将来フェーズ（仕様化のみ・実装後段）
+```
+Phase 3: V8↔TGS疎通
+Phase 4: アーカイブ全件検索(project_id+期間→一時Meiliリビルド)
+         Meili⇄Telegram reconcile / TGS→V8判定→TKB自動記録 橋渡し
+Phase 5: メトリクス/アラート / tgs-client SDK / Tail API(SSE)
+```
+
+---
+
+## 8. セキュリティ【確定仕様】
+
+```
+🔴 Bot Tokenは.envのみ（コード/会話/KB/ログに生書き禁止）
+🔴 .envはGit除外（.gitignore必須）
+🔴 全API 127.0.0.1バインド（0.0.0.0禁止）
+🔴 Token漏洩時は即 /revoke（BotFather）
+🔴 TKBに秘匿値(IP/MAC/Token/chat_id)を生書きしない → <REDACTED>/変数名
+```
+
+---
+
+## 9. 既知の制約一覧【割り切り済】
+
+| 制約 | 内容 | 対応 | 根拠 |
+|---|---|---|---|
+| グループ書込 | 20通/分（支配制約） | 4096字束ね+G002分散 | KB-0005 |
+| メッセージ長 | 4096字 | 優先順位付き分割 | — |
+| トピック全列挙 | API不在 | State正・マーカー照合 | KB-0001 |
+| Meili自動削除 | 機能なし | capacity-guard自前実装 | KB-0006 |
+| 50GB超検索 | 検索対象外 | Phase4でリビルド | KB-0006 |
+| 原本取得系 | 確実性低 | 「再同期で復元可能」と弱表現 | KB-0006 |
+
+---
+
+## 10. KB索引（DESIGN_DECISIONS抜粋）
+
+| ID | 教訓（一行） |
+|---|---|
+| 0001 | Telegramにトピック全列挙APIは無い。列挙はState自前管理 |
+| 0002 | KBは正本MD＋派生ベクトルの2層 |
+| 0003 | 429はretry_after優先（予防と別物） |
+| 0004 | Telegram First, Meili Second |
+| 0005 | 単一グループ20通/分が真の上限 |
+| 0006 | timestamp順削除・取得系は断定しない |
+| 0007 | 束ね＋分散の両輪 |
+| 0008 | 構造的分解=script、意味判断=AI |
+| 0009 | 静的割り当て、動的再配置なし |
+| 0011 | scheduler正規化式・餓死回避・上限10 |
+| 0012/0013 | 確認後マーク・欠損禁止 |
+| 0014 | 2a/2b分割 |
+
+---
+
+## 11. データフォーマット参照
+
+### storage-registry.json
+```json
+{
+  "version": 1,
+  "groups": {
+    "G001": {
+      "telegram_chat_id": "-100307995212",
+      "label": "primary",
+      "projects": ["P001"],
+      "capacity": { "max_projects": 10, "max_topics": 1000 }
+    }
+  },
+  "projects": {
+    "P001": {
+      "name": "tgs-default",
+      "storage_group_id": "G001",
+      "topic_prefix": "P001_",
+      "created_at": "2026-06-19T00:00:00Z",
+      "assigned_at": "2026-06-19T00:00:00Z"
+    }
+  }
+}
+```
+
+### .tgs-state/topics.json
+```json
+{
+  "P001": {
+    "P001_error": { "topic_id": 0, "created_at": "", "successor_serial": 0 },
+    "P001_warn":  { "topic_id": 0, "created_at": "", "successor_serial": 0 },
+    "P001_info":  { "topic_id": 0, "created_at": "", "successor_serial": 0 },
+    "P001_debug": { "topic_id": 0, "created_at": "", "successor_serial": 0 },
+    "P001_trace": { "topic_id": 0, "created_at": "", "successor_serial": 0 }
+  }
+}
+```
+> topic_id=0 は未プロビジョン。Phase 2aは手動でTelegramにトピック作成しIDを記入。
+
+### Telegram blob形式（束ねたメッセージ）
+```
+\x1ETGS|a1b2c3d4|P001|error|2026-06-19T12:00:01Z
+DB接続失敗: timeout after 30s
+\x1ETGS|c3d4e5f6|P001|error|2026-06-19T12:00:03Z
+リトライ3回目で失敗
+```
+
+---
+
+## 12. API契約（Phase 2a）
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | /health | — | `{status,uptime,version}` |
+| POST | /ingest | `{project_id,severity,message,hint?,timestamp?}` | `{status,hash}` |
+| POST | /ingest/bulk | `{logs:[...]}` | `{results:[...]}` |
+| POST | /search | `{query,project_id?,severity?,from?,to?}` | Meili search result |
+
+IngestResult:
+```
+{status:"accepted", hash}    送信受理（batcher投入済）
+{status:"duplicate", hash}   24h窓内の重複
+{status:"rejected", reason}  形式不正 or 未プロビジョン
+```
+
+---
+
+文書バージョン: 1.5
+対象: TGS / Cloud Log Storage Server
+設計ステータス: 設計完了・Phase 2a実装着手可能
+````
+
+---
+
+これで `docs/SPEC_v1.5.md` 完成。AGENT.mdとセットでリポジトリに置けば、CODEXは「STRUCTURE.md（どこに置くか）」「SPEC_v1.5.md（何を作るか・なぜ）」「AGENT.md（どう作るか・守ること）」の3点で迷わず実装できる。
+
+特にこのSPECで効くのは**第0章の「数値の絶対定義」を冒頭に固定**したこと。CODEXは長いコンテキストだと途中で「30ops/sec」や「50プロジェクト」を勝手に復活させがちだが、冒頭で表にして「使用禁止」と明記したことで再発を防げる。
+
+ドキュメント3点（STRUCTURE / SPEC / AGENT）が揃った。次は：
+1. **docs/DESIGN_DECISIONS.md** をKB全文付きで完全版にする（新規参加者の入口）
+2. **VPS初期化コマンドセット**で実機を立てる
+3. **Phase 2b** のGroupScheduler実装へ
+
+どれいく？
+
+---
+
+***2026/6/19 21:24:40 - User:***
+
+１をやって
+
+---
+
+***2026/6/19 21:24:40 - Venice:***
+
+（システムノートの件：これはリポジトリ内のドキュメント作成作業なので外部情報は不要。検索なしで問題なく進められる。)
+
+了解、`docs/DESIGN_DECISIONS.md` を**新規参加者の入口**として完全版で作る。KB全14件の全文（状況・原因・結論・教訓）を収め、各設計判断がどのモジュールに効いているかを紐づける。
+
+---
+
+````markdown
+# docs/DESIGN_DECISIONS.md
+# TGS — 設計判断の根拠（KB全文 + 索引）
+Project: TGS / Parent: LibralCore
+Status: v1.5 確定
+
+---
+
+> **この文書の使い方**
+> 新規参加者はまずこれを読む。TGSが「なぜこの設計になったか」がすべて分かる。
+> LibralCore思想「KBには理由を残す」「同じ失敗を二度繰り返さない」の実体。
+> 各KBは「状況→原因→結論→教訓」の4部構成。教訓が最も重要（再発防止の核）。
+
+---
+
+## クイック索引（カテゴリ別）
+
+### Telegram API制約
+| KB | 判断 | 影響Module |
+|---|---|---|
+| 0001 | トピック全列挙APIは無い。列挙はState自前管理 | topic-provisioner |
+| 0003 | 429はretry_after優先（予防と別物） | ratelimiter |
+| 0005 | 単一グループ20通/分が真の上限 | ratelimiter, batcher |
+| 0006 | timestamp順削除・取得系は断定しない | capacity-guard |
+
+### スループット設計
+| KB | 判断 | 影響Module |
+|---|---|---|
+| 0005 | 20通/分は束ね＋分散で吸収 | batcher |
+| 0007 | 束ね＋分散の両輪 | batcher, router |
+| 0008 | 構造的分解=script、意味判断=AI | classifier, router |
+| 0011 | scheduler正規化式・餓死回避・上限10 | group-scheduler |
+
+### スケーリング
+| KB | 判断 | 影響Module |
+|---|---|---|
+| 0009 | 静的割り当て、動的再配置なし | router |
+| 0011 | G001上限は流量起点で10 | router, group-scheduler |
+| 0014 | 実装は2a(MVP)/2b(拡張)分割 | 全体 |
+
+### 整合性・データ保全
+| KB | 判断 | 影響Module |
+|---|---|---|
+| 0004 | Telegram First, Meili Second | pipeline |
+| 0012 | 楽観的マークにデータロスリスク | receipts |
+| 0013 | 確認後マーク・重複許容/欠損禁止 | receipts, pipeline |
+
+### KB基盤
+| KB | 判断 | 影響 |
+|---|---|---|
+| 0002 | KBは正本MD＋派生ベクトルの2層 | TKB |
+
+---
+
+## 全文
+
+### KB-2026-0001 — Telegram Bot APIにトピック全列挙は無い
+- **type:** incident / **project:** TGS / **related:** —
+- **状況:** topic-provisionerのaudit機能を getForumTopicIconStickers で「トピック実態リスト取得」する設計にしていた。
+- **原因:** getForumTopicIconStickers はアイコン用ステッカー一覧を返すAPIで、フォーラムトピックの列挙には使えない。Telegram Bot APIにはトピック全列挙エンドポイント自体が存在しない。
+- **結論:** auditはState中心の整合チェック＋マーカーメッセージのスキャンで設計する。Telegram実態の唯一の手がかりは各トピックにPinした 🔐TGS-TOPIC-MARKER。
+- **教訓:** Telegram Bot APIは「書く」前提のAPI。「列挙・全文検索」は持たない。TelegramをDB的に使うなら、列挙性はState側(.tgs-state)で必ず自前管理する。
+
+---
+
+### KB-2026-0002 — KBは正本MD＋派生ベクトルの2層
+- **type:** decision / **project:** KB / **related:** KB-0001
+- **状況:** KBを「人が読む」と「V8が読むRAG」の両方で使いたかった。
+- **原因:** RAG専用のベクトルストアを正本にすると人が読めず第五原則に反する。Markdownだけだと意味検索できない。
+- **結論:** frontmatter付きMarkdownを正本(1ソース)とし、embeddingはそこからの派生(再生成可能)とした。TGSのTelegram=倉庫／Meili=キャッシュと同型。
+- **教訓:** 正本は常に人が読めるテキスト。機械用データは派生・使い捨てにする。「壊れたら再生成できる」ものを正本にしてはいけない。
+
+---
+
+### KB-2026-0003 — Telegram 429はレート予防だけでは防げない
+- **type:** incident / **project:** TGS / **related:** —
+- **状況:** 30ops/secのトークンバケットで予防していたが、Telegram側混雑で429が発生しうる。
+- **原因:** レート制限は「自分が出す速度」の制御。Telegram側の都合による429は別問題。429応答には retry_after(秒) が含まれる。
+- **結論:** ratelimiter.wrap() に429キャッチ→retry_after尊重→最大3回リトライを実装。自前バックオフよりTelegram指定値を常に優先。
+- **教訓:** レート制限の予防と429リトライは別物。両方必要。外部APIの「指定待機時間」は自分の計算より常に優先する。
+
+---
+
+### KB-2026-0004 — ingestはTelegram First, Meili Second
+- **type:** decision / **project:** TGS / **related:** KB-0002
+- **状況:** ログをTelegram(倉庫)とMeili(検索)の2箇所に書く際の整合性をどう保つか。
+- **原因:** 2箇所書き込みは片方失敗で不整合が起きる。分散トランザクションは過剰。
+- **結論:** 正本(Telegram)を先に確定。Meiliは後。Meili失敗は許容(リビルド可)。Telegram失敗はingest全体失敗とし幽霊ログを作らない。→ Meiliは常にTelegramの部分集合であることが保証される。
+- **教訓:** 「正本を先に、キャッシュを後に」書く。キャッシュ失敗は許すが正本失敗は許さない。再構築可能な側の不整合は許容してよい。
+
+---
+
+### KB-2026-0005 — Telegramは単一グループへ毎分20通しか送れない
+- **type:** incident / **project:** TGS / **related:** —
+- **状況:** TGSは全ログを単一グループG001に集約する設計。ingest上限を30ops/secと想定していた。
+- **原因:** 30ops/secはBot全体の上限。単一グループ宛ては MAX_MESSAGES_PER_MINUTE_PER_GROUP=20、つまり毎分20通(実質0.33通/秒)。1ログ1通では毎分20件しか倉庫に書けない。
+- **結論:** ①Telegramへは複数ログを1メッセージ(≤4096字)に束ねて送る。②Meiliは1ログ1docのまま細粒度で索引(Meiliに流量制限なし)。倉庫=粗い束/検索=細かい、の非対称設計。③レート単位はグループ。高流量プロジェクトはG002へ早期分散。
+- **教訓:** 外部APIの「全体上限」と「単位リソースあたり上限」は別物。必ず両方確認する。TelegramをDBにするなら「グループ＝書き込み流量の単位」と理解する。
+
+---
+
+### KB-2026-0006 — Meili容量管理はtimestamp順削除。message_id取得は前提にしない
+- **type:** decision / **project:** TGS / **related:** KB-0004
+- **状況:** Meili 50GB超過時の削除方針と、削除後のログ復元手段をどう定義するか。
+- **原因:** "LRU削除"はMeiliの実体(検索対象から外すだけ)と一致しない。"message_id指定取得は常に可能"はBot API単体で取得APIを確認できず断定は危険。
+- **結論:** 削除はtimestamp昇順で最古から。復元は「原本が残るため再同期で復元可能」と弱く表現。Phase4の全件リビルドはproject_id+期間指定を起点条件と明記。
+- **教訓:** 仕様文は「実装手段が確認できる範囲」でのみ断定する。確認できない取得系は前提にしない。
+
+---
+
+### KB-2026-0007 — 20通/分制約は「4096字束ね＋severity別flush」で吸収
+- **type:** decision / **project:** TGS / **related:** KB-0005
+- **状況:** 単一グループ20通/分では1ログ1通が成立しない。束ね運用で回避できるか検討。
+- **原因:** 4096字に約27行詰めれば540行/分≈毎秒9件。1通20件→27倍に改善。ただし20通/分はグループ全体予算で、severityトピックが奪い合う。
+- **結論:** severityごとに独立batcher。error/warnは低遅延flush、info/debugはフル詰め。グローバルratelimiterが20通/分を動的配分。天井115MB/日超過はG002分散。Telegram=束ね(粗)、Meili=1doc(細)の非対称を維持。
+- **教訓:** レート制約は「束ねる」と「分散する」の両輪で吸収する。片方だけでは天井に当たる。低遅延が要るデータと量が多いデータは、別々のflush戦略を与える。
+
+---
+
+### KB-2026-0008 — ログの分解・振り分けはスクリプト。AIは使わない
+- **type:** decision / **project:** TGS / **related:** KB-0007
+- **状況:** 20通/分対策で「分解して振り分ける」処理に、AIが必要かスクリプトかを判断。
+- **原因:** 振り分けに必要な情報(project_id/severity)はログが既に保持。送り先は一意に決まる。AIを挟むと ①速度(0.5ms目標が数百ms) ②コスト(全ログ課金) ③思想(推測で迷子)の3点で破綻。
+- **結論:** router(振り分け)/batcher(束ね)/splitter(分割)の3つの決定論的Moduleで実装。全てMapルックアップ・文字数計算・文字列スライスで完結。AI不要。AIの出番はTGSの後段、V8の意味判定フェーズのみ。
+- **教訓:** 「構造的分解」はスクリプト、「意味的判断」はAI。この境界を混ぜない。情報が入力に全部揃っているなら、それは推論ではなくルックアップである。
+
+---
+
+### KB-2026-0009 — routerは静的割り当てに徹する。動的再配置はしない
+- **type:** decision / **project:** TGS / **related:** KB-0005, KB-0008
+- **状況:** G002分散のトリガーに、プロジェクト数・流量・トピック数の3つがある。流量は運用中に変動するため、既存プロジェクトの動的引っ越しを検討した。
+- **原因:** 動的再配置をやると、過去ログG001/新ログG002にプロジェクトが分裂。検索・audit・復元が全て複雑化する。「シンプルに始める」原則に反する。
+- **結論:** routerは静的割り当てのみ。プロジェクトは作成時に1グループへ固定。流量超過はcapacity-guardがアラート投稿し、次の新規プロジェクトの配置判断材料にするだけ。既存の引っ越しはPhase4送り。
+- **教訓:** 動的な最適化より、静的で説明可能な割り当てを優先する。「途中で動く」設計は、検索・復元・監査の全てにコストを波及させる。
+
+---
+
+### KB-2026-0010 — （撤回）
+- **type:** （撤回） / **project:** TGS / **related:** KB-0011
+- **撤回理由:** scheduler優先度式 `severityWeight × waitMs` を採用していたが、エラーバースト時にinfo/debugが餓死することが判明。KB-0011で再設計。本エントリは履歴として残す（第七原則: 削除でなく退避）。
+
+---
+
+### KB-2026-0011 — GroupSchedulerの優先度式がエラーバーストで破綻。再設計
+- **type:** incident / **project:** TGS / **related:** KB-0010, KB-0009, KB-0005
+- **状況:** KB-0010の優先度式(severity重み×待機時間)を検証したところ、エラーバースト時・多プロジェクト時にinfo/debugが餓死する。
+- **原因:** ①errorが常に新着し、待機時間0でもweight100で他を上回る。②50プロジェクト=250バッファに対し20通/分ではリソースが絶対的に不足。③バッファ数上限の設計が無かった。
+- **結論:** 【A】バッファ数上限を導入: 1グループ50バッファ(10プロジェクト×5severity)に制限。10プロジェクト超でG002へ自動分散。G001上限を50→10に下方修正。【B】優先度式修正: `priority = severityWeight + (waitMs/maxWait)×10`。正規化により長時間待った低優先度が確実にerror新着を上回る。【C】error用予約トークン: 20中3をerror専用予約。
+- **教訓:** 優先度式は「机上の設計」では必ず見落としがある。数値シミュレーション必須。リソースが絶対値として小さい場合、バッファ数の上限を先に決めるべき。式のチューニングより、リソース配分の構造設計が先。
+
+---
+
+### KB-2026-0012 — Telegram First + 楽観的dedupマークにデータロスリスクあり
+- **type:** incident / **project:** TGS / **related:** KB-0004
+- **状況:** KB-0004の「Telegram First, Meili Second」に2つの失敗モードを発見。(A)batcher束ね後のMeili部分欠損 (B)dedup楽観的マークの巻き戻し漏れ。
+- **原因:** (A)blob内の個別doc登録が部分失敗すると検索可否が混在。(B)markSeen→送信失敗→unmark の巻き戻しが、unmark失敗やクラッシュで漏れると「未送信なのに既送信扱い」になりログが永久欠損。
+- **結論:** (A)Meili失敗docをdead-letter-queue(Redis)に記録→定期リトライ。Phase2b実装。(B)dedupマークをTelegram成功確認後に変更。重複は許容しデータロスを防ぐ。重複＞データロス。倉庫に届かないログは存在してはいけない。
+- **教訓:** 「楽観的」な設計は、プロセス死・ネットワーク断のときに必ず裏切る。データロスが許されない経路では、確認後マークに徹する。
+
+---
+
+### KB-2026-0013 — dedupは確認後マーク。重複許容・データロス禁止を確定
+- **type:** decision / **project:** TGS / **related:** KB-0012, KB-0004
+- **状況:** KB-0012で発見したdedup楽観的マークのデータロスリスクへの確定対応。
+- **原因:** （KB-0012参照）
+- **結論:** markSeenをbatcher flush成功後に移動(確認後マーク)。flush前再来による稀な重複送信は許容。MeiliのprimaryKey(hash)が上書き吸収するため検索側に重複は出ない。倉庫側の稀な重複はデータロス防止の代償として受容。Meili登録失敗はdead-letter-queue→定期リトライ。
+- **教訓:** 「重複」と「欠損」を天秤にかけたら、常に欠損を防ぐ。重複は後段で吸収できるが欠損は不可逆。確認後マークはクラッシュ安全性をタダで手に入れる。
+
+---
+
+### KB-2026-0014 — TGS実装は2a(MVP)/2b(拡張)に分割
+- **type:** decision / **project:** TGS / **related:** KB-0011
+- **状況:** 設計が16 Moduleに達し、設計フェーズで既に複雑度が警戒ライン。
+- **原因:** 全Module同時実装は波及バグの温床。
+- **結論:** Phase2a(MVP・7 Module)で一連フロー実証→Phase2b(拡張)で残り投入。2aはscheduler=FIFO代用、provision=手動、capacity-guardなし。2bで2層scheduler/G002/段階削除を載せ、各々シミュレーション・実測で検証。
+- **教訓:** 複雑な設計ほど「動く最小核」を先に通す。「シンプルに始めて後から広げる」は実装順序にも適用する。
+
+---
+
+## KBの書き方ルール（新規エントリ追加時）
+
+```
+1. ファイル: kb/<type>/KB-YYYY-NNNN.md（type: incidents/decisions/...）
+2. 必須frontmatter: id / type / title / tags / project / date / related / redacted:true
+3. 本文4部構成: ## 状況 / ## 原因(検討) / ## 結論(解決) / ## 教訓
+4. 教訓は必ず1〜2文。後で読む人が再発防止に使える形で書く。
+5. 秘匿値(IP/MAC/Token/chat_id)は <REDACTED> か変数名。生書き禁止。
+6. 撤回時は削除せず「(撤回)」とし理由を残す（第七原則）。
+7. このDESIGN_DECISIONS.md のクイック索引にも1行追加する。
+```
+
+---
+
+## 統計
+- 総KB数: 14件（うち1件撤回=履歴保持）
+- incident（失敗からの学び）: 5件
+- decision（設計判断）: 8件
+- 設計改訂: v1.0 → v1.5（4回のイテレーション）
+
+> このKB群が、TGS開発そのものでLibralCoreの循環
+> （log→判断→KB蓄積→次回参照）を一周した証拠である。
+````

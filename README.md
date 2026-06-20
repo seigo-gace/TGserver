@@ -1,21 +1,52 @@
-# TGS Future Architecture Final Documentation Pack
+# TGS — Telegram Group Server / Cloud Log Storage Server
 
-作成日: 2026-06-09
-対象: Telegram Server化 / TGS[TG Group Server] / KBメイン運用 / LOG最小Topic運用 / VPS時限式cache
+TGSは、Telegramを永続倉庫として使う自前ログ管理サーバーです。
+VPSは処理場であり、長期保管庫ではありません。
 
-このパッケージは、TGSを「Telegram上の永続保管層」として使い、VPS側に分類・検索・一時cache・AI運用補助を載せるための最終着地予定ドキュメント一式です。
+## 設計ステータス
 
-## 読む順番
+- Version: v1.5
+- Status: 設計確定 / Phase 2a 実装中
+- Parent: LibralCore
 
-1. `evidence/00_RESEARCH_BASIS_AND_REJECTED_IDEAS.md`
-2. `docs/01_FINAL_CONCEPT_SPEC.md`
-3. `design/02_EXTERNAL_DESIGN.md`
-4. `design/03_INTERNAL_DESIGN.md`
-5. `roadmap/04_ROADMAP_MIN_TO_FUTURE.md`
-6. `manuals/05_OPERATION_MANUAL.md`
-7. `ai-dev/06_AI_DEVELOPMENT_INSTRUCTIONS.md`
-8. `checklists/07_GAP_REVIEW_AND_ACCEPTANCE.md`
+## 最初に読むファイル
 
-## 最終方針の一文
+1. `PROJECT_INDEX.md`
+2. `docs/STRUCTURE.md`
+3. `docs/SPEC_v1.5.md`
+4. `docs/DESIGN_DECISIONS.md`
+5. `AGENT.md`
 
-TGSは「Telegramを直接DB化する」のではなく、Telegram Group/Topicを永続保管層、VPSを短期cache・検索index・分類AI・配送制御層として使う。
+## 重要な固定値
+
+| 項目 | 値 |
+|---|---|
+| TGS支配制約 | 単一グループ 20通/分 |
+| Telegram message上限 | 4096字 |
+| G001上限 | 10プロジェクト |
+| dedup窓 | 24時間 |
+| Topic形式 | `P001_error` / `P001_warn` / `P001_info` / `P001_debug` / `P001_trace` |
+
+旧案の `30 ops/sec` 支配設計、`50プロジェクト`、`P001_logs_error` は使いません。
+
+## ローカル起動
+
+```bash
+cp .env.example .env
+npm install
+npm run build
+npm run start
+```
+
+Docker:
+
+```bash
+docker compose up -d --build
+curl http://127.0.0.1:3000/health
+```
+
+## 注意
+
+- `.env` はGitに入れない。
+- Bot Token、APIキー、SSH秘密鍵をコード・ログ・KBに書かない。
+- 本番デプロイは人間確認後のみ。

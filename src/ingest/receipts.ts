@@ -1,0 +1,75 @@
+import { createHash } from "crypto";
+import * as fs from "fs";
+import * as path from "path";
+import { LogEntry } from "../types";
+import { BloomFilter, LRU } from "../perf/perf";
+import { config } from "../config";
+
+export function computeHash(entry: LogEntry): string {
+  const bucket = Math.floor(new Date(entry.timestamp).getTime() / 60000); // 1分バケット
+  return createHash("sha256")
+    .update(`${entry.project_id}|${entry.message}|${bucket}`)
+    .digest("hex").slice(0, 16);
+}
+
+export class ReceiptStore {
+  private hashIndex = new LRU<string, number>(config.dedup.maxEntries);
+  private bloom = new BloomFilter(8_000_000, 5);
+  private stream!: fs.WriteStream;
+  private currentDate = "";
+  private dir: string;
+
+  constructor(dir = "receipts-logs") {
+    this.dir = dir;
+    fs.mkdirSync(dir, { recursive: true });
+    this.rotateIfNeeded();
+    setInterval(() => this.sweepStale(), 10 * 60 * 1000);
+  }
+
+  private today(): string { return new Date().toISOString().slice(0, 10); }
+
+  private rotateIfNeeded(): void {
+    const d = this.today();
+    if (d === this.currentDate) return;
+    if (this.stream) this.stream.end();
+    this.currentDate = d;
+    this.stream = fs.createWriteStream(path.join(this.dir, `receipts-${d}.log`), { flags: "a" });
+  }
+
+  isDuplicate(hash: string): boolean {
+    if (!this.bloom.mightContain(hash)) return false; // 高速パス
+    return this.hashIndex.has(hash);
+  }
+
+  // ★ Telegram送信成功後にのみ呼ぶ（確認後マーク）
+  markSeen(hash: string): void {
+    this.rotateIfNeeded();
+    this.bloom.add(hash);
+    this.hashIndex.set(hash, Date.now());
+    this.stream.write(`${hash}\n`);
+  }
+
+  private sweepStale(): void {
+    const cutoff = Date.now() - config.dedup.windowMs;
+    for (const key of [...this.hashIndex.keys()]) {
+      const t = this.hashIndex.get(key);
+      if (t !== undefined && t < cutoff) this.hashIndex.delete(key);
+    }
+    this.rotateIfNeeded();
+  }
+
+  async loadFromDisk(): Promise<void> {
+    // 直近24h分のみ読込（cold start 305ms維持）
+    const cutoffDate = new Date(Date.now() - config.dedup.windowMs).toISOString().slice(0, 10);
+    const files = fs.existsSync(this.dir) ? fs.readdirSync(this.dir) : [];
+    for (const f of files) {
+      const m = f.match(/^receipts-(\d{4}-\d{2}-\d{2})\.log$/);
+      if (!m || m[1] < cutoffDate) continue;
+      const lines = fs.readFileSync(path.join(this.dir, f), "utf-8").split("\n");
+      for (const line of lines) {
+        const h = line.trim();
+        if (h) { this.bloom.add(h); this.hashIndex.set(h, Date.now()); }
+      }
+    }
+  }
+}
