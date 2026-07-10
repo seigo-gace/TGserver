@@ -1,35 +1,42 @@
-# TGS — Telegram Group Server / Cloud Log Storage Server
+# TGserver — Telegram連携クラウドログストレージサーバー
 
-TGSは、Telegramを永続倉庫として使う自前ログ管理サーバーです。
-VPSは処理場であり、長期保管庫ではありません。
+## 概要
+
+TGserverは、Telegramを永続的なクラウドログストレージとして活用するための自前ログ管理サーバーです。
+VPS (Virtual Private Server) は一時的な処理層として機能し、ログの長期保管庫としてはTelegramを利用します。
+これにより、柔軟で堅牢なログ管理ソリューションを提供します。
 
 ## 設計ステータス
 
-- Version: v1.5
-- Status: 設計確定 / Phase 2a 実装中
-- Parent: LibralCore
+*   **バージョン**: v1.5
+*   **ステータス**: 設計確定済み、Phase 2a 実装進行中
+*   **親プロジェクト**: LibralCore
 
-## 最初に読むファイル
+## はじめに (主要ドキュメント)
 
-1. `PROJECT_INDEX.md`
-2. `docs/STRUCTURE.md`
-3. `docs/SPEC_v1.5.md`
-4. `docs/DESIGN_DECISIONS.md`
-5. `AGENT.md`
+TGserverを理解し、利用するために、以下のドキュメントを順に参照してください。
 
-## 重要な固定値
+1.  `PROJECT_INDEX.md`
+2.  `docs/STRUCTURE.md`
+3.  `docs/SPEC_v1.5.md`
+4.  `docs/DESIGN_DECISIONS.md`
+5.  `AGENT.md`
 
-| 項目 | 値 |
-|---|---|
-| TGS支配制約 | 単一グループ 20通/分 |
-| Telegram message上限 | 4096字 |
-| G001上限 | 10プロジェクト |
-| dedup窓 | 24時間 |
-| Topic形式 | `P001_error` / `P001_warn` / `P001_info` / `P001_debug` / `P001_trace` |
+## 重要な固定設定と制約
 
-旧案の `30 ops/sec` 支配設計、`50プロジェクト`、`P001_logs_error` は使いません。
+| 項目                 | 値                                      |
+| :------------------- | :-------------------------------------- |
+| TGS支配制約          | 単一グループあたり 20通/分              |
+| Telegram message上限 | 4096文字                                |
+| G001上限             | 10プロジェクト                          |
+| dedup窓              | 24時間                                  |
+| Topic形式            | `P001_error` / `P001_warn` / ... (`P001_trace`) |
 
-## ローカル起動
+**注意**: 旧案の`30 ops/sec`支配設計、`50プロジェクト`、`P001_logs_error`は現在使用されていません。
+
+## ローカル環境での起動
+
+### Node.js (開発用)
 
 ```bash
 cp .env.example .env
@@ -38,15 +45,15 @@ npm run build
 npm run start
 ```
 
-Docker:
+### Docker Compose (本番推奨)
 
 ```bash
 docker compose up -d --build
-curl http://127.0.0.1:3000/health
+curl http://127.0.0.1:3000/health # 起動確認
 ```
 
-## 注意
+## セキュリティと運用に関する注意
 
-- `.env` はGitに入れない。
-- Bot Token、APIキー、SSH秘密鍵をコード・ログ・KBに書かない。
-- 本番デプロイは人間確認後のみ。
+*   `.env`ファイルはGitリポジトリに含めないでください。
+*   Bot Token、APIキー、SSH秘密鍵などの機密情報をコード、ログ、KB（知識ベース）に直接記述しないでください。
+*   本番環境へのデプロイは、必ず人間の確認と承認を経てから実行してください。
