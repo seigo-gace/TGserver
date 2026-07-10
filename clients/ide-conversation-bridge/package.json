@@ -1,0 +1,52 @@
+{
+  "name": "tgserver-ide-conversation-bridge",
+  "displayName": "TGserver IDE Conversation Bridge",
+  "description": "Synchronizes VS Code, Cursor, and Codex conversation artifacts to TGserver over the active Remote SSH workspace.",
+  "version": "1.0.0",
+  "publisher": "g-ace",
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:tgserverConversation.syncNow"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "tgserverConversation.syncNow",
+        "title": "TGserver: Sync IDE Conversations Now"
+      }
+    ],
+    "configuration": {
+      "title": "TGserver Conversation Bridge",
+      "properties": {
+        "tgserverConversation.remoteInbox": {
+          "type": "string",
+          "default": "/home/admin1/logs/conversations/inbox/client-snapshots",
+          "description": "Absolute inbox path on the active Remote SSH host."
+        },
+        "tgserverConversation.pollSeconds": {
+          "type": "number",
+          "default": 10,
+          "minimum": 2,
+          "description": "Conversation artifact scan interval."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "package": "vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.6.2"
+  }
+}

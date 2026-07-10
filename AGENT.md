@@ -63,7 +63,8 @@ Step 16: Dockerfile / docker-compose.yml / tsconfig.json / package.json
 ### batcher.ts (Phase 2aはFIFO)
 - バッファキー = `${chatId}:${topicId}`
 - flush条件: 4096字到達 OR maxWaitMs経過（tick 1秒間隔）
-- doc境界マーカー: "\x1E" + "TGS|" + hash8桁 + "|" + project|severity|ISO + "\n" + message
+- Telegram表示はJSONのトップレベル `text` のみ。`TGS|` prefixとJSON metadataは送らない
+- Meili、backfill、backup、checkpointでは生JSONを維持する
 - 分割優先順位: 改行境界(\n) → 無ければ強制切断
 - flush成功後に onFlushed(entries) を呼ぶ
 

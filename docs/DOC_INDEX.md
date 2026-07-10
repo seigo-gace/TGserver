@@ -10,6 +10,7 @@
 ## 運用
 - `docs/WORK_REPORT.md` — 作業履歴。追記専用
 - `docs/runbooks/VPS_INIT.md` — VPS初期化ランブック
+- `docs/runbooks/IDE_CONVERSATION_BRIDGE.md` — VS Code / Cursor会話Bridge導入
 
 ## 原本
 - `docs/raw/TGS_DESIGN_ROOT_ORIGINAL.txt` — アップロード原本。編集禁止
@@ -19,3 +20,4 @@
 - `src/api/server.ts` — Express API起動点
 - `src/ingest/pipeline.ts` — ingest統合処理
 - `src/telegram/ratelimiter.ts` — Telegram 20通/分制御
+- `collector/conversation_collector.py` — IDE会話生ログの自動収集・再送・checkpoint

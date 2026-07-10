@@ -127,11 +127,12 @@ Telegramに永続保存、Meilisearchで全文検索する。
 - 稀な重複送信は許容（Meili primaryKey=hash が上書き吸収）。
 - 原則: 「重複」と「欠損」なら**常に欠損を防ぐ**。
 
-### 5-2 4096字分割: 切断ルール優先順位（→ KB-0007）
-1. doc境界マーカー（`\x1E` + `TGS|` + hash8桁）
-2. 改行境界（`\n`）
-3. 上記が4096内に無ければ強制切断
-- 各chunkにヘッダー: `[project|severity|chunk/total|ISO]`
+### 5-2 Telegram表示と4096字分割（→ KB-0007）
+1. messageがJSONの場合、トップレベル `text` の文字列だけを抽出する。
+2. 既存 `TGS|...` prefixがある場合は除去してからJSONをparseする。
+3. Telegramへprefix、JSON metadata、chunk headerを送らない。
+4. 4096字を超える場合は改行境界、無ければ強制切断する。
+5. Meili、backfill、backup、checkpointではmessageの生JSON全体を維持する。
 
 ### 5-3 router: プロジェクト上限の単一定義（→ KB-0011）
 - **G001上限 = 10プロジェクト（流量起点で確定）**。旧案"50"は完全排除。
@@ -273,13 +274,12 @@ Phase 5: メトリクス/アラート / tgs-client SDK / Tail API(SSE)
 ```
 > topic_id=0 は未プロビジョン。Phase 2aは手動でTelegramにトピック作成しIDを記入。
 
-### Telegram blob形式（束ねたメッセージ）
+### Telegram表示形式（束ねたメッセージ）
 ```
-\x1ETGS|a1b2c3d4|P001|error|2026-06-19T12:00:01Z
 DB接続失敗: timeout after 30s
-\x1ETGS|c3d4e5f6|P001|error|2026-06-19T12:00:03Z
 リトライ3回目で失敗
 ```
+> 会話生ログではJSONの `text` の値だけを表示する。生JSONはMeiliとbackup側に保持する。
 
 ---
 
@@ -298,6 +298,22 @@ IngestResult:
 {status:"duplicate", hash}   24h窓内の重複
 {status:"rejected", reason}  形式不正 or 未プロビジョン
 ```
+
+---
+
+## 13. IDE会話生ログ【確定仕様】
+
+- Project `P002` はAstera/V8専用とし、TGserver自身の `P001` と分離する。
+- P002のruntimeログはseverity別の `P002_conversation_error` / `_warn` / `_info` / `_debug` / `_trace` へ送る。
+- Codex / VS Code / Cursorの表示会話を、V8の将来の判定材料として自動保存する。
+- 保存先はProject `P002`、Telegram topic `P002_conversation_info`、Meili index `logs` とする。
+- 保存単位はuser/assistantの発言イベント。`source / originator / session_id / event_id / role / timestamp / text / raw_event`を保持する。
+- TGserverは会話内容を判定しない。収集、配送、保存、検索のみを担当する。
+- CollectorはSQLite checkpointで送達済みeventを管理し、停止・通信断後に未送達分を再送する。
+- Codex session JSONLとclient inbox JSONLは、VPSのbackup領域へ原文複製する。
+- Telegram / Meiliへ送るデータではToken、Authorization、password、秘密鍵を自動マスクする。
+- Telegram表示は `text` の値だけとし、schemaやraw_event等のmetadataを表示しない。Meiliには構造化生JSON全体を保持する。
+- VPS上のCodex sessionは直接監視する。VS Code / Cursorのローカル会話は各クライアント側Collectorから共通inboxへ転送する。
 
 ---
 

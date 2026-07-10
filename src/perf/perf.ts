@@ -53,7 +53,10 @@ export class BloomFilter {
 export class AsyncBatcher<T> {
   private buf: T[] = [];
   private timer: NodeJS.Timeout | null = null;
-  private waiters: Array<() => void> = [];
+  private waiters: Array<{
+    resolve: () => void;
+    reject: (error: unknown) => void;
+  }> = [];
   constructor(
     private maxSize: number,
     private maxWaitMs: number,
@@ -62,9 +65,12 @@ export class AsyncBatcher<T> {
 
   add(item: T): Promise<void> {
     this.buf.push(item);
-    const p = new Promise<void>((res) => this.waiters.push(res));
-    if (this.buf.length >= this.maxSize) void this.flush();
-    else if (!this.timer) this.timer = setTimeout(() => void this.flush(), this.maxWaitMs);
+    const p = new Promise<void>((resolve, reject) => this.waiters.push({ resolve, reject }));
+    if (this.buf.length >= this.maxSize) void this.flush().catch(() => {});
+    else if (!this.timer) {
+      this.timer = setTimeout(() => void this.flush().catch(() => {}), this.maxWaitMs);
+      this.timer.unref();
+    }
     return p;
   }
   async flush(): Promise<void> {
@@ -72,6 +78,12 @@ export class AsyncBatcher<T> {
     if (this.buf.length === 0) return;
     const batch = this.buf; this.buf = [];
     const waiters = this.waiters; this.waiters = [];
-    try { await this.flushFn(batch); } finally { waiters.forEach((w) => w()); }
+    try {
+      await this.flushFn(batch);
+      waiters.forEach(({ resolve }) => resolve());
+    } catch (error) {
+      waiters.forEach(({ reject }) => reject(error));
+      throw error;
+    }
   }
 }

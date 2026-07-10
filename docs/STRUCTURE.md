@@ -29,11 +29,16 @@ tgs/
 │   ├── storage/
 │   │   └── registry.ts       # storage-registry.json読込
 │   └── api/server.ts         # Express
+├── collector/
+│   └── conversation_collector.py # IDE会話全文の自動収集
+├── clients/
+│   └── ide-conversation-bridge/ # VS Code / Cursor共通UI Extension
 ├── storage-registry.json
 ├── .tgs-state/topics.json
 ├── archive/                  # 第七原則: 退避先
 ├── docker-compose.yml
 ├── Dockerfile
+├── .dockerignore            # 秘密値・実行時データをbuild contextから除外
 ├── .env / .env.example
 ├── tsconfig.json
 └── package.json

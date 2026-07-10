@@ -1,6 +1,12 @@
 import { config } from "../config";
 
-interface TgError { response?: { body?: { parameters?: { retry_after?: number } } }; code?: number; }
+interface TgError {
+  response?: {
+    body?: { error_code?: number; parameters?: { retry_after?: number } };
+    statusCode?: number;
+  };
+  code?: number | string;
+}
 
 export class TelegramRateLimiter {
   private tokens: number;
@@ -13,7 +19,8 @@ export class TelegramRateLimiter {
     private maxRetries = config.rate.maxRetries,   // 3
   ) {
     this.tokens = maxTokens;
-    setInterval(() => this.refill(), this.refillMs);
+    const timer = setInterval(() => this.refill(), this.refillMs);
+    timer.unref();
   }
 
   private refill(): void {
@@ -41,7 +48,7 @@ export class TelegramRateLimiter {
         return await fn();
       } catch (err) {
         const e = err as TgError;
-        const code = e.code;
+        const code = e.response?.body?.error_code ?? e.response?.statusCode ?? e.code;
         const retryAfter = e.response?.body?.parameters?.retry_after;
         if (code === 429 && retryAfter != null && attempt < this.maxRetries) {
           await this.sleep(retryAfter * 1000 + 100); // Telegram指定を最優先

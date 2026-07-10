@@ -10,6 +10,8 @@ coverage/
 *.dump
 .tgs-state/*.log
 .tgs-state/receipts*.log
+.tgs-state/conversation-collector/
+clients/**/*.vsix
 .DS_Store
 service-account.json
 session.json

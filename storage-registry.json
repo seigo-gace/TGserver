@@ -2,10 +2,12 @@
   "version": 1,
   "groups": {
     "G001": {
-      "telegram_chat_id": "-100307995212",
+      "telegram_chat_id": "-1004468003259",
       "label": "primary",
       "projects": [
-        "P001"
+        "P001",
+        "P002",
+        "P003"
       ],
       "capacity": {
         "max_projects": 10,
@@ -20,6 +22,20 @@
       "topic_prefix": "P001_",
       "created_at": "2026-06-19T00:00:00Z",
       "assigned_at": "2026-06-19T00:00:00Z"
+    },
+    "P002": {
+      "name": "astera-v8",
+      "storage_group_id": "G001",
+      "topic_prefix": "P002_conversation_",
+      "created_at": "2026-06-30T19:55:31Z",
+      "assigned_at": "2026-06-30T19:55:31Z"
+    },
+    "P003": {
+      "name": "astera-v8-personal",
+      "storage_group_id": "G001",
+      "topic_prefix": "P003_",
+      "created_at": "2026-07-10T06:23:00Z",
+      "assigned_at": "2026-07-10T06:23:00Z"
     }
   }
 }

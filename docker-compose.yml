@@ -2,19 +2,41 @@ services:
   tgs:
     build: .
     restart: unless-stopped
+    network_mode: host
     env_file: .env
-    ports:
-      - "127.0.0.1:3000:3000"
     volumes:
       - ./.tgs-state:/app/.tgs-state
+      - ./archive:/app/archive
       - ./storage-registry.json:/app/storage-registry.json:ro
     depends_on:
       - redis
       - meilisearch
 
+  conversation-collector:
+    image: python:3.12-alpine
+    restart: unless-stopped
+    user: "1000:1000"
+    network_mode: host
+    command: ["python", "/app/conversation_collector.py"]
+    environment:
+      PYTHONUNBUFFERED: "1"
+      TGS_URL: http://127.0.0.1:3000
+      TGS_CONVERSATION_PROJECT_ID: P002
+      POLL_SECONDS: "5"
+    volumes:
+      - ./collector:/app:ro
+      - /home/admin1/.codex/sessions:/sources/codex:ro
+      - /home/admin1/logs/conversations/inbox:/sources/inbox:ro
+      - /home/admin1/backups/conversations:/backups
+      - ./.tgs-state/conversation-collector:/state
+    depends_on:
+      - tgs
+
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis-data:/data
 
@@ -24,6 +46,7 @@ services:
     environment:
       MEILI_MASTER_KEY: ${MEILI_MASTER_KEY}
       MEILI_ENV: production
+      MEILI_NO_ANALYTICS: "true"
     volumes:
       - meili-data:/meili_data
     ports:

@@ -16,3 +16,83 @@
 - **懸念事項:** 本番デプロイは未実行。Codex確認後にDocker起動方針を確定
 - **次回作業:** VS CodeでTGserver.code-workspaceを開き、Codexへ正本を読ませる
 
+
+### 2026-06-30
+
+- **作業内容:** Phase 2a実行前監査。Telegram Firstの順序保証、batch失敗伝播、receipts永続化、APIエラー処理、localhost限定Docker構成、依存脆弱性を修正。
+- **変更ファイル:** `.dockerignore` / `.env.example` / `Dockerfile` / `docker-compose.yml` / `package.json` / `package-lock.json` / `src/api/server.ts` / `src/ingest/batcher.ts` / `src/ingest/pipeline.ts` / `src/ingest/receipts.ts` / `src/perf/perf.ts` / `src/telegram/client.ts` / `src/telegram/ratelimiter.ts` / `docs/STRUCTURE.md` / `docs/WORK_REPORT.md`
+- **結果:** Docker clean build・TypeScript compile成功。依存監査0件。送信成功前にMeiliへ索引しないこと、送信失敗時にreceipt/indexを作らないこと、4096字分割、429 retry_after再試行、`.env`のimage非混入をmock検証済み。Dockerサービス起動と実Telegram疎通は未実施。
+- **懸念事項:** `.env` の `TELEGRAM_BOT_TOKEN` と `MEILI_MASTER_KEY` が未設定。`.tgs-state/topics.json` のtopic_idが全て0で未provision。実疎通には管理者による秘密値設定とTelegramトピックID登録が必要。
+- **次回作業:** 管理者確認後にDockerサービスを起動し、health / ingest / duplicate / searchの実疎通を行う。
+
+
+### 2026-06-30（基盤起動）
+
+- **作業内容:** 管理者許可に基づきMeilisearch master keyを生成し、RedisとMeilisearchをDocker起動。
+- **変更ファイル:** `.env`（Git除外） / `docs/WORK_REPORT.md`
+- **結果:** Redis PING=PONG、Meilisearch health=available、master key認証API正常。両サービスとも127.0.0.1限定公開。
+- **懸念事項:** Telegram Bot Token未設定のため、TGS本体起動・Telegramトピック作成・実ingestは未実施。
+- **次回作業:** Bot Token設定とBot管理者権限を確認後、5トピック作成、topic_id登録、TGS本体起動、API実疎通を行う。
+
+
+### 2026-06-30（Phase 2a実稼働開始）
+
+- **作業内容:** Telegram Bot・新規supergroupを検証し、P001のseverity別5トピックを作成。TGS本体を起動して実疎通を実施。
+- **変更ファイル:** `.env`（Git除外） / `.env.example` / `.tgs-state/topics.json` / `storage-registry.json` / `docker-compose.yml` / `docs/WORK_REPORT.md` / `/etc/sysctl.d/99-tgserver.conf`
+- **結果:** Bot管理者権限とforum有効を確認。P001_error=3 / warn=4 / info=5 / debug=6 / trace=7を登録。health、実Telegram ingest、bulk ingest、duplicate、Meili search、TGS再起動後のdedup復元に成功。Redis / Meilisearch / TGSの3サービス稼働中。
+- **懸念事項:** なし。Meilisearch telemetryは無効化し、Redis向け`vm.overcommit_memory=1`を即時・永続設定済み。
+- **次回作業:** 実運用ログを接続し、負荷状況を見ながらPhase 2bの着手時期を判断する。
+
+
+### 2026-06-30（全severity E2Eテスト）
+
+- **作業内容:** 稼働中のPhase 2aに対し、5 severityのTelegram実送信、重複判定、Meili検索、再起動復元を検証。
+- **変更ファイル:** `docs/WORK_REPORT.md`
+- **結果:** error / warn / info / debug / traceが全件accepted。再送は全件duplicate。Run ID検索は5件一致。TGS再起動後も全件duplicateを維持し、サービスログにエラーなし。
+- **懸念事項:** なし。
+- **次回作業:** 実運用ログ接続。
+
+
+### 2026-06-30（IDE会話生ログCollector）
+
+- **作業内容:** Codex / VS Code / Cursor会話の自動全文保存基盤を追加。P002会話Project、Telegram topic、常駐Collector、client inbox、SQLite checkpoint、原文backupを構築。
+- **変更ファイル:** `collector/conversation_collector.py` / `docker-compose.yml` / `storage-registry.json` / `.tgs-state/topics.json` / `PROJECT_INDEX.md` / `docs/STRUCTURE.md` / `docs/DOC_INDEX.md` / `docs/SPEC_v1.5.md` / `docs/WORK_REPORT.md`
+- **結果:** `P002_conversation_info` (topic_id=16)を作成。既存Codex会話をbackfillし、検出85件とcheckpoint 85件が一致。Telegram / Meili保存、原文backup、client inbox自動取込、Collector再起動時の重複防止を確認。
+- **懸念事項:** VS Code Copilot ChatとCursor native Chatの本文はVPS上に存在しないため、利用PC側Collectorの導入が必要。
+- **次回作業:** 利用PCのOSに合わせたVS Code / Cursor client Collectorを導入し、実会話をinboxへ転送する。
+
+
+### 2026-06-30（VS Code / Cursor共通Bridge）
+
+- **作業内容:** Windows / macOS / Linux共通のUI Extensionを実装し、VS Code / Cursorローカル会話artifactをRemote SSH経由でTGserverへ同期するBridgeを構築。
+- **変更ファイル:** `clients/ide-conversation-bridge/*` / `collector/conversation_collector.py` / `.gitignore` / `docs/STRUCTURE.md` / `docs/DOC_INDEX.md` / `docs/runbooks/IDE_CONVERSATION_BRIDGE.md` / `docs/WORK_REPORT.md`
+- **結果:** VSIXを生成し、G-ACE Workspaceへ配置。SQLite本体・WAL・SHM、chat session JSON、Codex JSONLのhash差分同期を実装。Cursor / VS Code模擬DBからuser/assistant全文を抽出し、P002へのTelegram保存・Meili検索に成功。
+- **懸念事項:** UI Extensionは利用PC上で動くため、VS CodeとCursorそれぞれのLocal / UI側へVSIXを1回導入する必要がある。
+- **次回作業:** 両IDEへVSIXを導入し、実DB snapshotの到着と自動更新を確認する。
+
+
+### 2026-06-30（Telegram text-only表示）
+
+- **作業内容:** Telegramに`TGS|` prefixと会話生JSON metadataが表示される問題を修正。
+- **変更ファイル:** `src/ingest/batcher.ts` / `AGENT.md` / `AGENTS.md` / `docs/SPEC_v1.5.md` / `docs/WORK_REPORT.md`
+- **結果:** Telegram送信直前にJSONのトップレベル`text`だけを抽出し、prefix・metadata・chunk headerを除去。通常ログは本文のみ表示。mockと本番実送信に成功。
+- **懸念事項:** なし。Meili、backfill、backup、checkpointの生JSON形式は変更なし。
+- **次回作業:** VS Code / Cursor実機Bridge導入後、実会話の表示を確認する。
+
+
+### 2026-07-01（P002 Astera/V8専用化・batch検証）
+
+- **作業内容:** P001へAsteraログが入る設定を撤回し、既存P002をAstera/V8専用Projectとして全severity対応にした。Telegram batchingの10秒flush・4096文字境界・超過分割をモック実測した。
+- **変更ファイル:** `storage-registry.json` / `.tgs-state/topics.json` / `PROJECT_INDEX.md` / `docs/SPEC_v1.5.md` / `docs/WORK_REPORT.md` / Astera v8側TGserver project設定
+- **結果:** `P002_conversation_error=100` / `warn=101` / `info=16` / `debug=102` / `trace=103` を登録。TGserver再起動後、5 severityを各1回だけ送信して全件accepted、MeiliでP002・5件一致を確認。mockでは2ログが1投稿、4096文字が1投稿、5000文字が4096+904へ分割された。
+- **懸念事項:** 稼働中Asteraコンテナは変更前イメージのため、Astera本体からの常時TGserver送信はまだ開始していない。切替時はP002設定を含む新イメージを使用する。
+- **次回作業:** 管理者承認後にAstera本番コンテナを新イメージへ切り替え、P002のみへ送信されることを確認する。
+
+
+### 2026-07-01（Astera P002本番反映）
+
+- **作業内容:** 稼働中AsteraコンテナをP002固定の新イメージへ1対1で置換し、二重起動なしでTGserver連携を有効化。
+- **変更ファイル:** Astera `docker-compose.yml` / runtime image（TGserver側の追加コード変更なし）
+- **結果:** Asteraは1コンテナのみ稼働、health正常、`ASTERA_TGS_PROJECT_ID=P002`を確認。起動ログ4件がP002へ入り、切替後のP001 Asteraログは0件、outboxは送達後0件を確認。
+- **懸念事項:** P001に過去の検証ログは残るが、Telegram原本のため削除・再送は行わない。
+- **次回作業:** P002の流量と10秒batch効率を実運用で監視する。

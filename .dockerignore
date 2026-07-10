@@ -1,0 +1,8 @@
+.git
+.env
+.env.*
+!.env.example
+.tgs-state
+archive
+dist
+node_modules

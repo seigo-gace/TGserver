@@ -34,15 +34,15 @@ export class IngestPipeline {
       throw e;
     }
 
-    // ① Telegram（batcher経由・束ね）。markSeenはflush成功後。
-    this.batcher.add(entry, dest);
+    // ① Telegram（batcher経由・束ね）。送信成功とmarkSeen完了まで待つ。
+    await this.batcher.add(entry, dest);
 
     // ② Meili（個別doc・失敗は許容＝再構築可・KB-0004）
     const doc: LogDocument = {
       id: hash, project_id: entry.project_id, severity: entry.severity,
       message: entry.message, timestamp: entry.timestamp, hash,
     };
-    this.indexer.add(doc).catch((err) =>
+    await this.indexer.add(doc).catch((err) =>
       console.warn(`[indexer] failed (recoverable): ${err}`));
 
     return { status: "accepted", hash };

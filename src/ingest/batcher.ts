@@ -1,52 +1,101 @@
 import { LogEntry, RoutingDestination } from "../types";
 import { TelegramRateLimiter } from "../telegram/ratelimiter";
 import { sendToTopic } from "../telegram/client";
-import { computeHash } from "./receipts";
 import { config } from "../config";
 
+interface PendingEntry {
+  entry: LogEntry;
+  resolve: () => void;
+  reject: (error: unknown) => void;
+}
+
 interface Buffer {
-  entries: LogEntry[];
-  bytes: number;
+  entries: PendingEntry[];
+  chars: number;
   oldestTs: number;
   dest: RoutingDestination;
 }
 
-const MARKER = "\x1E"; // RS制御文字
+export function extractTelegramText(message: string): string {
+  let payload = message;
+  const firstNewline = payload.indexOf("\n");
+  const firstLine = firstNewline >= 0 ? payload.slice(0, firstNewline) : payload;
+  if (/^\x1e?TGS\|/.test(firstLine)) {
+    payload = firstNewline >= 0 ? payload.slice(firstNewline + 1) : "";
+  }
 
-function line(e: LogEntry): string {
-  const h = computeHash(e).slice(0, 8);
-  return `${MARKER}TGS|${h}|${e.project_id}|${e.severity}|${e.timestamp}\n${e.message}\n`;
+  const trimmed = payload.trim();
+  const jsonStart = trimmed.indexOf("{");
+  const jsonEnd = trimmed.lastIndexOf("}");
+  if (jsonStart >= 0 && jsonEnd > jsonStart) {
+    try {
+      const parsed = JSON.parse(trimmed.slice(jsonStart, jsonEnd + 1)) as unknown;
+      if (
+        typeof parsed === "object"
+        && parsed !== null
+        && typeof (parsed as Record<string, unknown>).text === "string"
+      ) {
+        return (parsed as Record<string, string>).text;
+      }
+    } catch {
+      // Non-JSON log messages are sent as their original body.
+    }
+  }
+  return payload;
+}
+
+function telegramLine(entry: LogEntry): string {
+  return extractTelegramText(entry.message);
 }
 
 export class LogBatcher {
   private buffers = new Map<string, Buffer>();
+  private flushChains = new Map<string, Promise<void>>();
   // flush成功時に呼ばれる（pipelineがmarkSeenするため・KB-0013）
-  onFlushed: (entries: LogEntry[]) => void = () => {};
+  onFlushed: (entries: LogEntry[]) => void | Promise<void> = () => {};
 
-  constructor(private rl: TelegramRateLimiter, private maxWaitMs = config.tgs.maxWaitMs) {
-    setInterval(() => void this.tick(), 1000);
+  constructor(
+    private rl: TelegramRateLimiter,
+    private maxWaitMs = config.tgs.maxWaitMs,
+    private sender = sendToTopic,
+  ) {
+    const timer = setInterval(() => this.tick(), 1000);
+    timer.unref();
   }
 
-  add(entry: LogEntry, dest: RoutingDestination): void {
-    const key = `${dest.chatId}:${dest.topicId}`;
-    let buf = this.buffers.get(key);
-    if (!buf) { buf = { entries: [], bytes: 0, oldestTs: Date.now(), dest }; this.buffers.set(key, buf); }
-    const l = line(entry);
-    if (buf.bytes + l.length > config.message.maxLength && buf.entries.length > 0) {
-      void this.flush(key); // 4096超過 → 先に出す
-      buf = { entries: [], bytes: 0, oldestTs: Date.now(), dest };
-      this.buffers.set(key, buf);
-    }
-    buf.entries.push(entry);
-    buf.bytes += l.length;
+  add(entry: LogEntry, dest: RoutingDestination): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const key = `${dest.chatId}:${dest.topicId}`;
+      let buf = this.buffers.get(key);
+      if (!buf) {
+        buf = { entries: [], chars: 0, oldestTs: Date.now(), dest };
+        this.buffers.set(key, buf);
+      }
+
+      const rendered = telegramLine(entry);
+      const separatorChars = buf.entries.length > 0 ? 1 : 0;
+      if (
+        buf.chars + separatorChars + rendered.length > config.message.maxLength
+        && buf.entries.length > 0
+      ) {
+        this.scheduleFlush(key);
+        buf = { entries: [], chars: 0, oldestTs: Date.now(), dest };
+        this.buffers.set(key, buf);
+      }
+
+      const nextSeparatorChars = buf.entries.length > 0 ? 1 : 0;
+      buf.entries.push({ entry, resolve, reject });
+      buf.chars += nextSeparatorChars + rendered.length;
+      if (buf.chars >= config.message.maxLength) this.scheduleFlush(key);
+    });
   }
 
-  private async tick(): Promise<void> {
+  private tick(): void {
     const now = Date.now();
     for (const [key, buf] of this.buffers) {
       if (buf.entries.length === 0) continue;
-      if (buf.bytes >= config.message.maxLength || now - buf.oldestTs >= this.maxWaitMs) {
-        await this.flush(key);
+      if (buf.chars >= config.message.maxLength || now - buf.oldestTs >= this.maxWaitMs) {
+        this.scheduleFlush(key);
       }
     }
   }
@@ -54,11 +103,14 @@ export class LogBatcher {
   private splitChunks(blob: string): string[] {
     const max = config.message.maxLength;
     if (blob.length <= max) return [blob];
+
     const chunks: string[] = [];
     let rest = blob;
     while (rest.length > max) {
-      let cut = rest.lastIndexOf("\n", max);     // 改行境界優先
-      if (cut <= 0) cut = max;                    // 無ければ強制切断
+      let cut = rest.lastIndexOf("\n", max);
+      if (cut > 0) cut += 1;
+      if (cut <= 0) cut = max;
+      if (/^[\uD800-\uDBFF]$/.test(rest.charAt(cut - 1))) cut -= 1;
       chunks.push(rest.slice(0, cut));
       rest = rest.slice(cut);
     }
@@ -66,16 +118,33 @@ export class LogBatcher {
     return chunks;
   }
 
-  private async flush(key: string): Promise<void> {
+  private scheduleFlush(key: string): void {
     const buf = this.buffers.get(key);
     if (!buf || buf.entries.length === 0) return;
-    const entries = buf.entries;
-    const blob = entries.map(line).join("");
-    this.buffers.set(key, { entries: [], bytes: 0, oldestTs: Date.now(), dest: buf.dest });
+    this.buffers.delete(key);
 
-    for (const chunk of this.splitChunks(blob)) {
-      await this.rl.wrap(() => sendToTopic(buf.dest.chatId, buf.dest.topicId, chunk));
+    const previous = this.flushChains.get(key) ?? Promise.resolve();
+    const task = previous.catch(() => {}).then(() => this.flushBuffer(buf));
+    this.flushChains.set(key, task);
+    const cleanup = () => {
+      if (this.flushChains.get(key) === task) this.flushChains.delete(key);
+    };
+    void task.then(cleanup, cleanup);
+  }
+
+  private async flushBuffer(buf: Buffer): Promise<void> {
+    const entries = buf.entries.map(({ entry }) => entry);
+    const blob = entries.map(telegramLine).join("\n");
+
+    try {
+      for (const chunk of this.splitChunks(blob)) {
+        await this.rl.wrap(() => this.sender(buf.dest.chatId, buf.dest.topicId, chunk));
+      }
+      await this.onFlushed(entries);
+      buf.entries.forEach(({ resolve }) => resolve());
+    } catch (error) {
+      buf.entries.forEach(({ reject }) => reject(error));
+      throw error;
     }
-    this.onFlushed(entries); // ★送信成功後にmarkSeen
   }
 }

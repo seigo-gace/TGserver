@@ -19,7 +19,7 @@ export class ReceiptStore {
   private currentDate = "";
   private dir: string;
 
-  constructor(dir = "receipts-logs") {
+  constructor(dir = ".tgs-state") {
     this.dir = dir;
     fs.mkdirSync(dir, { recursive: true });
     this.rotateIfNeeded();
@@ -46,7 +46,7 @@ export class ReceiptStore {
     this.rotateIfNeeded();
     this.bloom.add(hash);
     this.hashIndex.set(hash, Date.now());
-    this.stream.write(`${hash}\n`);
+    this.stream.write(`${Date.now()} ${hash}\n`);
   }
 
   private sweepStale(): void {
@@ -59,17 +59,36 @@ export class ReceiptStore {
   }
 
   async loadFromDisk(): Promise<void> {
-    // 直近24h分のみ読込（cold start 305ms維持）
-    const cutoffDate = new Date(Date.now() - config.dedup.windowMs).toISOString().slice(0, 10);
+    const cutoff = Date.now() - config.dedup.windowMs;
+    const cutoffDate = new Date(cutoff).toISOString().slice(0, 10);
     const files = fs.existsSync(this.dir) ? fs.readdirSync(this.dir) : [];
     for (const f of files) {
       const m = f.match(/^receipts-(\d{4}-\d{2}-\d{2})\.log$/);
       if (!m || m[1] < cutoffDate) continue;
       const lines = fs.readFileSync(path.join(this.dir, f), "utf-8").split("\n");
       for (const line of lines) {
-        const h = line.trim();
-        if (h) { this.bloom.add(h); this.hashIndex.set(h, Date.now()); }
+        const value = line.trim();
+        if (!value) continue;
+        const parsed = value.match(/^(\d+)\s+([a-f0-9]{16})$/);
+        const hash = parsed?.[2] ?? value;
+        const writtenAt = parsed
+          ? Number(parsed[1])
+          : Date.parse(`${m[1]}T23:59:59.999Z`);
+        if (!/^[a-f0-9]{16}$/.test(hash) || writtenAt < cutoff) continue;
+        this.bloom.add(hash);
+        this.hashIndex.set(hash, writtenAt);
       }
+    }
+    this.archiveExpiredLogs(cutoffDate);
+  }
+
+  private archiveExpiredLogs(cutoffDate: string): void {
+    const archiveDir = path.join("archive", "receipts");
+    for (const file of fs.readdirSync(this.dir)) {
+      const match = file.match(/^receipts-(\d{4}-\d{2}-\d{2})\.log$/);
+      if (!match || match[1] >= cutoffDate || match[1] === this.currentDate) continue;
+      fs.mkdirSync(archiveDir, { recursive: true });
+      fs.renameSync(path.join(this.dir, file), path.join(archiveDir, file));
     }
   }
 }

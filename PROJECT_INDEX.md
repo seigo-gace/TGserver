@@ -19,6 +19,10 @@ TGSは仕分け・配送・検索のみ。判定はV8、知識蓄積はTKB。
 Phase 2a (MVP) 実装。7 Module + API。
 ingest→Telegram→Meili→search の一連フロー実証が目標。
 
+## 会話生ログ
+P002はAstera/V8専用Projectとする。Astera runtimeログとCodex / VS Code / Cursorの表示会話をP002へ保存し、TGserver自身のP001と混在させない。
+VPS上のCodex会話は常駐Collectorで収集し、クライアント側会話は共通inbox形式で受け付ける。
+
 ## 関連プロジェクト
 - V8 AI Core … 判定・推論（同居・別開発）
 - TKB        … 知識ベース（HF Dataset）
