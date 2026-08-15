@@ -38,6 +38,7 @@ export const config = {
     logLevel: process.env.TGS_LOG_LEVEL ?? "info",
     maxWaitMs: Number(process.env.TGS_MAX_WAIT_MS ?? 10000),
     storageTempDir: process.env.TGS_STORAGE_TMP_DIR?.trim() || "/tmp/tgs-astera-storage",
+    storageInternalToken: process.env.TGS_STORAGE_INTERNAL_TOKEN?.trim() ?? "",
   },
   // 制約B: 単一グループ20通/分（KB-0005）
   rate: { maxTokens: 20, refillMs: 3000, maxRetries: 3 },

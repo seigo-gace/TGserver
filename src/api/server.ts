@@ -4,7 +4,7 @@ import { mkdir, rm } from "fs/promises";
 import { basename, join, resolve } from "path";
 import { pipeline as streamPipeline } from "stream/promises";
 import { Transform } from "stream";
-import { randomUUID } from "crypto";
+import { createHash, randomUUID, timingSafeEqual } from "crypto";
 import { config } from "../config";
 import { ReceiptStore } from "../ingest/receipts";
 import { StorageRegistry } from "../storage/registry";
@@ -28,6 +28,21 @@ class StorageHttpError extends Error {
 function header(req: Request, name: string): string {
   const value = req.header(name)?.trim();
   return value ?? "";
+}
+
+function constantTimeTokenEqual(left: string, right: string): boolean {
+  const leftDigest = createHash("sha256").update(left).digest();
+  const rightDigest = createHash("sha256").update(right).digest();
+  return timingSafeEqual(leftDigest, rightDigest);
+}
+
+function requireStorageAuth(req: Request): void {
+  const expected = config.tgs.storageInternalToken;
+  const authorization = header(req, "authorization");
+  const token = authorization.startsWith("Bearer ") ? authorization.slice("Bearer ".length).trim() : "";
+  if (!expected || !token || !constantTimeTokenEqual(token, expected)) {
+    throw new StorageHttpError(401, "STORAGE_AUTHENTICATION_FAILED", "storage authentication failed");
+  }
 }
 
 function positiveInteger(value: unknown, code: string): number {
@@ -80,6 +95,7 @@ async function main() {
   const pipeline = new IngestPipeline(receipts, router, batcher, indexer);
 
   const storageConfigured = Boolean(
+    config.tgs.storageInternalToken &&
     config.telegram.appStorageChatId &&
     config.telegram.mtproto.apiId &&
     config.telegram.mtproto.apiHash &&
@@ -148,6 +164,7 @@ async function main() {
 
   app.get("/internal/storage/users/:userId/topic", async (req, res) => {
     try {
+      requireStorageAuth(req);
       if (!storage) throw new StorageHttpError(503, "USER_STORAGE_NOT_CONFIGURED", "user storage is not configured");
       const userId = req.params.userId.trim();
       if (!userId) throw new StorageHttpError(422, "USER_ID_REQUIRED", "user id is required");
@@ -161,6 +178,7 @@ async function main() {
   app.put("/internal/storage/files/:fileId", async (req, res) => {
     let stagedPath = "";
     try {
+      requireStorageAuth(req);
       if (!storage) throw new StorageHttpError(503, "USER_STORAGE_NOT_CONFIGURED", "user storage is not configured");
       if (header(req, "x-astera-private-mode") === "1") {
         throw new StorageHttpError(409, "PRIVATE_MODE_STORAGE_FORBIDDEN", "private mode content cannot enter user storage");
@@ -196,6 +214,7 @@ async function main() {
   app.get("/internal/storage/files/:messageId", async (req, res) => {
     let outputPath = "";
     try {
+      requireStorageAuth(req);
       if (!storage) throw new StorageHttpError(503, "USER_STORAGE_NOT_CONFIGURED", "user storage is not configured");
       const userId = String(req.query.user_id ?? "").trim();
       const topicId = positiveInteger(req.query.topic_id, "TOPIC_ID_INVALID");
@@ -220,6 +239,7 @@ async function main() {
 
   app.delete("/internal/storage/files/:messageId", async (req, res) => {
     try {
+      requireStorageAuth(req);
       if (!storage) throw new StorageHttpError(503, "USER_STORAGE_NOT_CONFIGURED", "user storage is not configured");
       const userId = String(req.body?.user_id ?? "").trim();
       const topicId = positiveInteger(req.body?.topic_id, "TOPIC_ID_INVALID");
@@ -246,7 +266,7 @@ function handleStorageError(error: unknown, res: Response): void {
     ? error
     : new StorageHttpError(502, error instanceof Error ? error.message : "STORAGE_UPSTREAM_FAILED", "storage operation failed");
   const safeCodes = new Set([
-    "USER_STORAGE_NOT_CONFIGURED", "PRIVATE_MODE_STORAGE_FORBIDDEN", "STORAGE_CONTENT_TYPE_REQUIRED",
+    "STORAGE_AUTHENTICATION_FAILED", "USER_STORAGE_NOT_CONFIGURED", "PRIVATE_MODE_STORAGE_FORBIDDEN", "STORAGE_CONTENT_TYPE_REQUIRED",
     "USER_ID_REQUIRED", "FILE_ID_INVALID", "FILE_NAME_INVALID", "FILE_SIZE_INVALID", "FILE_SIZE_MISMATCH",
     "FILE_TOO_LARGE", "USER_TOPIC_ASSIGNMENT_TIMEOUT", "USER_TOPIC_OWNERSHIP_MISMATCH",
     "MTPROTO_STORAGE_NOT_CONFIGURED", "MTPROTO_SESSION_NOT_AUTHORIZED", "MTPROTO_MESSAGE_NOT_FOUND",
