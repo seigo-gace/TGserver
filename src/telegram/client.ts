@@ -9,3 +9,10 @@ export async function sendToTopic(
   const msg = await bot.sendMessage(chatId, text, { message_thread_id: topicId });
   return msg.message_id;
 }
+
+export async function createUserStorageTopic(chatId: string, topicName: string): Promise<number> {
+  const topic = await bot.createForumTopic(chatId, topicName);
+  const topicId = Number(topic.message_thread_id);
+  if (!Number.isSafeInteger(topicId) || topicId <= 0) throw new Error("USER_TOPIC_CREATE_INVALID");
+  return topicId;
+}

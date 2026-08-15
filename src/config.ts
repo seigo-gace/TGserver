@@ -7,10 +7,25 @@ function required(key: string): string {
   return v;
 }
 
+function optionalNumber(key: string): number {
+  const raw = process.env[key]?.trim();
+  if (!raw) return 0;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`Invalid numeric env: ${key}`);
+  return value;
+}
+
 export const config = {
   telegram: {
     botToken: required("TELEGRAM_BOT_TOKEN"),
     chatId: required("TELEGRAM_CHAT_ID"),
+    appStorageChatId: process.env.TELEGRAM_APP_STORAGE_CHAT_ID?.trim() ?? "",
+    mtproto: {
+      apiId: optionalNumber("TELEGRAM_MTPROTO_API_ID"),
+      apiHash: process.env.TELEGRAM_MTPROTO_API_HASH?.trim() ?? "",
+      session: process.env.TELEGRAM_MTPROTO_SESSION?.trim() ?? "",
+      moduleName: process.env.TELEGRAM_MTPROTO_MODULE?.trim() || "teleproto",
+    },
   },
   redis: { url: process.env.REDIS_URL ?? "redis://redis:6379" },
   meili: {
@@ -22,6 +37,7 @@ export const config = {
     env: process.env.TGS_ENV ?? "production",
     logLevel: process.env.TGS_LOG_LEVEL ?? "info",
     maxWaitMs: Number(process.env.TGS_MAX_WAIT_MS ?? 10000),
+    storageTempDir: process.env.TGS_STORAGE_TMP_DIR?.trim() || "/tmp/tgs-astera-storage",
   },
   // 制約B: 単一グループ20通/分（KB-0005）
   rate: { maxTokens: 20, refillMs: 3000, maxRetries: 3 },

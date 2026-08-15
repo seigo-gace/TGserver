@@ -1,4 +1,10 @@
 import express, { NextFunction, Request, Response } from "express";
+import { createWriteStream } from "fs";
+import { mkdir, rm } from "fs/promises";
+import { basename, join, resolve } from "path";
+import { pipeline as streamPipeline } from "stream/promises";
+import { Transform } from "stream";
+import { randomUUID } from "crypto";
 import { config } from "../config";
 import { ReceiptStore } from "../ingest/receipts";
 import { StorageRegistry } from "../storage/registry";
@@ -7,6 +13,59 @@ import { LogBatcher } from "../ingest/batcher";
 import { LogIndexer } from "../ingest/indexer";
 import { IngestPipeline } from "../ingest/pipeline";
 import { TelegramRateLimiter } from "../telegram/ratelimiter";
+import { redis } from "../cache/cache";
+import { createUserStorageTopic } from "../telegram/client";
+import { TeleprotoFileTransport } from "../telegram/mtproto-client";
+import { MAX_STORAGE_FILE_BYTES, UserStorageService } from "../storage/user-storage";
+
+class StorageHttpError extends Error {
+  constructor(public readonly status: number, public readonly code: string, message: string) {
+    super(message);
+    this.name = "StorageHttpError";
+  }
+}
+
+function header(req: Request, name: string): string {
+  const value = req.header(name)?.trim();
+  return value ?? "";
+}
+
+function positiveInteger(value: unknown, code: string): number {
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) throw new StorageHttpError(422, code, code);
+  return parsed;
+}
+
+function safeFileName(value: string): string {
+  const cleaned = basename(value).replace(/[\u0000-\u001f]/g, "_").trim().slice(0, 240);
+  if (!cleaned || cleaned === "." || cleaned === "..") throw new StorageHttpError(422, "FILE_NAME_INVALID", "file name is invalid");
+  return cleaned;
+}
+
+async function stageRequestBody(req: Request, fileId: string, expectedBytes: number): Promise<string> {
+  const tempDir = resolve(config.tgs.storageTempDir);
+  await mkdir(tempDir, { recursive: true });
+  const stagedPath = join(tempDir, `${fileId}-${randomUUID()}.upload`);
+  let received = 0;
+  const counter = new Transform({
+    transform(chunk, _encoding, callback) {
+      received += Buffer.byteLength(chunk);
+      if (received > expectedBytes || received > MAX_STORAGE_FILE_BYTES) {
+        callback(new StorageHttpError(413, "FILE_SIZE_MISMATCH", "received bytes exceed declared size"));
+        return;
+      }
+      callback(null, chunk);
+    },
+  });
+  try {
+    await streamPipeline(req, counter, createWriteStream(stagedPath, { flags: "wx" }));
+    if (received !== expectedBytes) throw new StorageHttpError(422, "FILE_SIZE_MISMATCH", "received bytes do not match declared size");
+    return stagedPath;
+  } catch (error) {
+    await rm(stagedPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
 
 async function main() {
   const t0 = Date.now();
@@ -20,11 +79,37 @@ async function main() {
   await indexer.init();
   const pipeline = new IngestPipeline(receipts, router, batcher, indexer);
 
+  const storageConfigured = Boolean(
+    config.telegram.appStorageChatId &&
+    config.telegram.mtproto.apiId &&
+    config.telegram.mtproto.apiHash &&
+    config.telegram.mtproto.session,
+  );
+  const storage = storageConfigured
+    ? new UserStorageService(
+        redis,
+        config.telegram.appStorageChatId,
+        createUserStorageTopic,
+        new TeleprotoFileTransport(
+          config.telegram.mtproto.apiId,
+          config.telegram.mtproto.apiHash,
+          config.telegram.mtproto.session,
+          config.telegram.mtproto.moduleName,
+        ),
+        config.tgs.maxWaitMs,
+      )
+    : null;
+
   const app = express();
   app.use(express.json({ limit: "5mb" }));
 
   app.get("/health", (_req, res) =>
-    res.json({ status: "ok", uptime: process.uptime(), version: "1.5.0-phase2a" }));
+    res.json({
+      status: "ok",
+      uptime: process.uptime(),
+      version: "1.5.0-phase2a-user-storage",
+      user_storage: storage ? "configured" : "not_configured",
+    }));
 
   app.post("/ingest", async (req, res) => {
     try {
@@ -61,6 +146,92 @@ async function main() {
     }
   });
 
+  app.get("/internal/storage/users/:userId/topic", async (req, res) => {
+    try {
+      if (!storage) throw new StorageHttpError(503, "USER_STORAGE_NOT_CONFIGURED", "user storage is not configured");
+      const userId = req.params.userId.trim();
+      if (!userId) throw new StorageHttpError(422, "USER_ID_REQUIRED", "user id is required");
+      const topicId = await storage.ensureUserTopic(userId);
+      res.json({ user_id: userId, topic_id: topicId });
+    } catch (error) {
+      handleStorageError(error, res);
+    }
+  });
+
+  app.put("/internal/storage/files/:fileId", async (req, res) => {
+    let stagedPath = "";
+    try {
+      if (!storage) throw new StorageHttpError(503, "USER_STORAGE_NOT_CONFIGURED", "user storage is not configured");
+      if (header(req, "x-astera-private-mode") === "1") {
+        throw new StorageHttpError(409, "PRIVATE_MODE_STORAGE_FORBIDDEN", "private mode content cannot enter user storage");
+      }
+      if (!req.is("application/octet-stream")) {
+        throw new StorageHttpError(415, "STORAGE_CONTENT_TYPE_REQUIRED", "application/octet-stream is required");
+      }
+      const userId = header(req, "x-astera-user-id");
+      if (!userId) throw new StorageHttpError(422, "USER_ID_REQUIRED", "user id is required");
+      const fileId = req.params.fileId.trim();
+      if (!/^[A-Za-z0-9_-]{8,128}$/.test(fileId)) throw new StorageHttpError(422, "FILE_ID_INVALID", "file id is invalid");
+      const fileName = safeFileName(decodeURIComponent(header(req, "x-astera-file-name")));
+      const fileSize = Number(header(req, "x-astera-file-size"));
+      if (!Number.isSafeInteger(fileSize) || fileSize < 0) throw new StorageHttpError(422, "FILE_SIZE_INVALID", "file size is invalid");
+      if (fileSize > MAX_STORAGE_FILE_BYTES) throw new StorageHttpError(413, "FILE_TOO_LARGE", "file exceeds 4 GiB");
+      stagedPath = await stageRequestBody(req, fileId, fileSize);
+      const stored = await storage.storeFile({ userId, filePath: stagedPath, fileName, fileSize, privateMode: false });
+      res.status(201).json({
+        file_id: fileId,
+        topic_id: stored.topicId,
+        message_id: stored.messageId,
+        file_size: fileSize,
+        status: "stored",
+        waited_in_queue: stored.waited,
+      });
+    } catch (error) {
+      handleStorageError(error, res);
+    } finally {
+      if (stagedPath) await rm(stagedPath, { force: true }).catch(() => undefined);
+    }
+  });
+
+  app.get("/internal/storage/files/:messageId", async (req, res) => {
+    let outputPath = "";
+    try {
+      if (!storage) throw new StorageHttpError(503, "USER_STORAGE_NOT_CONFIGURED", "user storage is not configured");
+      const userId = String(req.query.user_id ?? "").trim();
+      const topicId = positiveInteger(req.query.topic_id, "TOPIC_ID_INVALID");
+      const messageId = positiveInteger(req.params.messageId, "MESSAGE_ID_INVALID");
+      const fileName = safeFileName(String(req.query.file_name ?? "Astera-file"));
+      if (!userId) throw new StorageHttpError(422, "USER_ID_REQUIRED", "user id is required");
+      const tempDir = resolve(config.tgs.storageTempDir);
+      await mkdir(tempDir, { recursive: true });
+      outputPath = join(tempDir, `${randomUUID()}-${fileName}`);
+      await storage.downloadFile({ userId, topicId, messageId, outputPath });
+      res.setHeader("cache-control", "no-store");
+      res.setHeader("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+      res.sendFile(outputPath, (error) => {
+        rm(outputPath, { force: true }).catch(() => undefined);
+        if (error && !res.headersSent) handleStorageError(error, res);
+      });
+    } catch (error) {
+      if (outputPath) await rm(outputPath, { force: true }).catch(() => undefined);
+      handleStorageError(error, res);
+    }
+  });
+
+  app.delete("/internal/storage/files/:messageId", async (req, res) => {
+    try {
+      if (!storage) throw new StorageHttpError(503, "USER_STORAGE_NOT_CONFIGURED", "user storage is not configured");
+      const userId = String(req.body?.user_id ?? "").trim();
+      const topicId = positiveInteger(req.body?.topic_id, "TOPIC_ID_INVALID");
+      const messageId = positiveInteger(req.params.messageId, "MESSAGE_ID_INVALID");
+      if (!userId) throw new StorageHttpError(422, "USER_ID_REQUIRED", "user id is required");
+      await storage.deleteFile({ userId, topicId, messageId });
+      res.json({ deleted: true, message_id: messageId });
+    } catch (error) {
+      handleStorageError(error, res);
+    }
+  });
+
   app.use((_err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     res.status(400).json({ status: "rejected", reason: "invalid request body" });
   });
@@ -68,6 +239,21 @@ async function main() {
   // 127.0.0.1バインド（WireGuard内部のみ・セキュリティ確定仕様）
   app.listen(config.tgs.port, "127.0.0.1", () =>
     console.log(`[TGS] up on 127.0.0.1:${config.tgs.port} (cold start ${Date.now() - t0}ms)`));
+}
+
+function handleStorageError(error: unknown, res: Response): void {
+  const normalized = error instanceof StorageHttpError
+    ? error
+    : new StorageHttpError(502, error instanceof Error ? error.message : "STORAGE_UPSTREAM_FAILED", "storage operation failed");
+  const safeCodes = new Set([
+    "USER_STORAGE_NOT_CONFIGURED", "PRIVATE_MODE_STORAGE_FORBIDDEN", "STORAGE_CONTENT_TYPE_REQUIRED",
+    "USER_ID_REQUIRED", "FILE_ID_INVALID", "FILE_NAME_INVALID", "FILE_SIZE_INVALID", "FILE_SIZE_MISMATCH",
+    "FILE_TOO_LARGE", "USER_TOPIC_ASSIGNMENT_TIMEOUT", "USER_TOPIC_OWNERSHIP_MISMATCH",
+    "MTPROTO_STORAGE_NOT_CONFIGURED", "MTPROTO_SESSION_NOT_AUTHORIZED", "MTPROTO_MESSAGE_NOT_FOUND",
+    "MESSAGE_ID_INVALID", "TOPIC_ID_INVALID",
+  ]);
+  const code = safeCodes.has(normalized.code) ? normalized.code : "STORAGE_UPSTREAM_FAILED";
+  res.status(normalized.status).json({ status: "error", code });
 }
 
 function handleUpstreamError(error: unknown, res: Response): void {
