@@ -87,8 +87,15 @@ export class ReceiptStore {
     for (const file of fs.readdirSync(this.dir)) {
       const match = file.match(/^receipts-(\d{4}-\d{2}-\d{2})\.log$/);
       if (!match || match[1] >= cutoffDate || match[1] === this.currentDate) continue;
-      fs.mkdirSync(archiveDir, { recursive: true });
-      fs.renameSync(path.join(this.dir, file), path.join(archiveDir, file));
+      const src = path.join(this.dir, file);
+      const dest = path.join(archiveDir, file);
+      try {
+        fs.mkdirSync(archiveDir, { recursive: true });
+        fs.copyFileSync(src, dest);
+        fs.unlinkSync(src);
+      } catch (err) {
+        console.warn(`[receipts] archive skipped (${file}): ${err}`);
+      }
     }
   }
 }

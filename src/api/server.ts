@@ -1,3 +1,4 @@
+import fs from "fs";
 import express, { NextFunction, Request, Response } from "express";
 import { createWriteStream } from "fs";
 import { mkdir, rm } from "fs/promises";
@@ -6,6 +7,21 @@ import { pipeline as streamPipeline } from "stream/promises";
 import { Transform } from "stream";
 import { createHash, randomUUID, timingSafeEqual } from "crypto";
 import { config } from "../config";
+
+function assertDockerProductionResidency(): void {
+  if (process.env.TGS_ALLOW_HOST_START === "1") return;
+  const inDocker =
+    fs.existsSync("/.dockerenv") ||
+    process.env.DOCKER_CONTAINER === "true" ||
+    String(process.env.container ?? "").toLowerCase() === "docker";
+  if (!inDocker) {
+    console.error("[TGS] 本番常駐は Docker Compose 経由のみ許可されています (docker compose up -d --build)。");
+    console.error("[TGS] 開発・検証のみホスト起動する場合は TGS_ALLOW_HOST_START=1 を設定してください。");
+    process.exit(1);
+  }
+}
+
+assertDockerProductionResidency();
 import { ReceiptStore } from "../ingest/receipts";
 import { StorageRegistry } from "../storage/registry";
 import { Router as TgsRouter } from "../ingest/router";

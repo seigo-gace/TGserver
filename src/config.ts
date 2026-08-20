@@ -40,8 +40,8 @@ export const config = {
     storageTempDir: process.env.TGS_STORAGE_TMP_DIR?.trim() || "/tmp/tgs-astera-storage",
     storageInternalToken: process.env.TGS_STORAGE_INTERNAL_TOKEN?.trim() ?? "",
   },
-  // 制約B: 単一グループ20通/分（KB-0005）
-  rate: { maxTokens: 20, refillMs: 3000, maxRetries: 3 },
+  // 個人用途: fire-and-forgetのためHTTPをブロックしない。Telegram側は控えめに維持。
+  rate: { maxTokens: 20, refillMs: 3000, maxRetries: 1 },
   dedup: { windowMs: 24 * 60 * 60 * 1000, maxEntries: 500_000 },
   message: { maxLength: 4096 }, // Telegram上限
 } as const;

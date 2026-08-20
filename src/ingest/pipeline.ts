@@ -27,23 +27,27 @@ export class IngestPipeline {
 
     if (this.receipts.isDuplicate(hash)) return { status: "duplicate", hash };
 
-    let dest;
-    try { dest = this.router.resolve(entry.project_id, entry.severity); }
-    catch (e) {
-      if (e instanceof RouterError) return { status: "rejected", reason: e.message };
-      throw e;
-    }
-
-    // ① Telegram（batcher経由・束ね）。送信成功とmarkSeen完了まで待つ。
-    await this.batcher.add(entry, dest);
-
-    // ② Meili（個別doc・失敗は許容＝再構築可・KB-0004）
+    // Meili（個別doc・失敗は許容＝再構築可・KB-0004）
     const doc: LogDocument = {
       id: hash, project_id: entry.project_id, severity: entry.severity,
       message: entry.message, timestamp: entry.timestamp, hash,
     };
     await this.indexer.add(doc).catch((err) =>
       console.warn(`[indexer] failed (recoverable): ${err}`));
+
+    // Telegram配信（fire-and-forget・個人用途）
+    // 未登録プロジェクトやTelegram障害はHTTPレスポンスをブロックしない
+    let dest;
+    try { dest = this.router.resolve(entry.project_id, entry.severity); }
+    catch (e) {
+      if (e instanceof RouterError) {
+        console.warn(`[pipeline] routing skipped (${e.code}): ${e.message}`);
+        return { status: "accepted", hash };
+      }
+      throw e;
+    }
+    void this.batcher.add(entry, dest).catch((err) =>
+      console.warn(`[pipeline] telegram delivery failed (non-blocking): ${err}`));
 
     return { status: "accepted", hash };
   }

@@ -36,21 +36,25 @@ TGserverを理解し、利用するために、以下のドキュメントを順
 
 ## ローカル環境での起動
 
-### Node.js (開発用)
+### Docker Compose（正規・本番必須）
 
-```bash
-cp .env.example .env
-npm install
-npm run build
-npm run start
-```
-
-### Docker Compose (本番推奨)
+本番・常駐運用は Docker Compose のみです。ホストの `npm run start` / systemd 常駐は開発検証以外では使用しません。
 
 ```bash
 docker compose up -d --build
 curl http://127.0.0.1:3000/health # 起動確認
 ```
+
+### Node.js（開発・検証用のみ）
+
+```bash
+cp .env.example .env
+npm install
+npm run build
+TGS_ALLOW_HOST_START=1 npm run dev
+```
+
+`npm run start` は Docker 外では本番常駐として拒否されます。ホスト上での短時間検証のみ `TGS_ALLOW_HOST_START=1 npm run start` を使用してください。
 
 ## セキュリティと運用に関する注意
 
