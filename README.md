@@ -58,6 +58,8 @@ TGS_ALLOW_HOST_START=1 npm run dev
 
 ## セキュリティと運用に関する注意
 
+`TELEGRAM_APP_STORAGE_CHAT_ID` は Astera App のユーザ向けストレージ専用 private Forum グループ ID です。システムログ用の `TELEGRAM_CHAT_ID`（G001 等）とは用途が異なり、severity topic や ingest レーンとは混在させません。Astera App から TGserver 経由でユーザーストレージを扱う際は `UserStorageService` がこの環境変数を参照します。
+
 *   `.env`ファイルはGitリポジトリに含めないでください。
 *   Bot Token、APIキー、SSH秘密鍵などの機密情報をコード、ログ、KB（知識ベース）に直接記述しないでください。
 *   本番環境へのデプロイは、必ず人間の確認と承認を経てから実行してください。
