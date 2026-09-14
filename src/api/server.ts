@@ -32,7 +32,7 @@ import { TelegramRateLimiter } from "../telegram/ratelimiter";
 import { redis } from "../cache/cache";
 import { createUserStorageTopic } from "../telegram/client";
 import { TeleprotoFileTransport } from "../telegram/mtproto-client";
-import { MAX_STORAGE_FILE_BYTES, UserStorageService } from "../storage/user-storage";
+import { MAX_STORAGE_FILE_BYTES, RedisLike, UserStorageService } from "../storage/user-storage";
 
 class StorageHttpError extends Error {
   constructor(public readonly status: number, public readonly code: string, message: string) {
@@ -119,7 +119,7 @@ async function main() {
   );
   const storage = storageConfigured
     ? new UserStorageService(
-        redis,
+        redis as unknown as RedisLike,
         config.telegram.appStorageChatId,
         createUserStorageTopic,
         new TeleprotoFileTransport(
