@@ -112,7 +112,6 @@ async function main() {
 
   const storageConfigured = Boolean(
     config.tgs.storageInternalToken &&
-    config.telegram.appStorageChatId &&
     config.telegram.mtproto.apiId &&
     config.telegram.mtproto.apiHash &&
     config.telegram.mtproto.session,

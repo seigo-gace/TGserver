@@ -60,6 +60,8 @@ TGS_ALLOW_HOST_START=1 npm run dev
 
 `TELEGRAM_APP_STORAGE_CHAT_ID` は Astera App のユーザ向けストレージ専用 private Forum グループ ID です。システムログ用の `TELEGRAM_CHAT_ID`（G001 等）とは用途が異なり、severity topic や ingest レーンとは混在させません。Astera App から TGserver 経由でユーザーストレージを扱う際は `UserStorageService` がこの環境変数を参照します。
 
+ユーザストレージは **1 Telegram forum topic = 1 user** をコードで強制します。topic 名は `sha256(userId)` 由来（`U-<先頭16hex>`）で `UserStorageService` が作成・Redis にマッピングします。`storage-registry.json` は system log / ingest 用であり、ユーザストレージの topic 解決には使いません。
+
 *   `.env`ファイルはGitリポジトリに含めないでください。
 *   Bot Token、APIキー、SSH秘密鍵などの機密情報をコード、ログ、KB（知識ベース）に直接記述しないでください。
 *   本番環境へのデプロイは、必ず人間の確認と承認を経てから実行してください。

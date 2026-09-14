@@ -21,10 +21,12 @@ class FakeTransport implements UserStorageTransport {
   sends = 0;
   active = 0;
   maxActive = 0;
+  sendTopicIds: number[] = [];
   downloads: Array<[string, number, string]> = [];
   deletes: Array<[string, number]> = [];
-  async sendFile(_chatId: string, _topicId: number, _filePath: string, _fileName: string, _fileSize: number): Promise<number> {
+  async sendFile(_chatId: string, topicId: number, _filePath: string, _fileName: string, _fileSize: number): Promise<number> {
     this.sends += 1;
+    this.sendTopicIds.push(topicId);
     this.active += 1;
     this.maxActive = Math.max(this.maxActive, this.active);
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -60,6 +62,32 @@ test("different users are assigned separate topics", async () => {
   let next = 800;
   const service = new UserStorageService(redis, "-1001", async () => next++, transport);
   assert.notEqual(await service.ensureUserTopic("user-a"), await service.ensureUserTopic("user-b"));
+});
+
+test("multiple storeFile calls for the same user use the same topicId", async () => {
+  const redis = new FakeRedis();
+  const transport = new FakeTransport();
+  const service = new UserStorageService(redis, "-1001", async () => 950, transport);
+  await service.storeFile({ userId: "same-user", filePath: "/tmp/a", fileName: "a", fileSize: 1 });
+  await service.storeFile({ userId: "same-user", filePath: "/tmp/b", fileName: "b", fileSize: 1 });
+  assert.equal(transport.sendTopicIds.length, 2);
+  assert.equal(transport.sendTopicIds[0], transport.sendTopicIds[1]);
+  assert.equal(transport.sendTopicIds[0], 950);
+});
+
+test("storeFile for different users sends to different topicIds", async () => {
+  const redis = new FakeRedis();
+  const transport = new FakeTransport();
+  const topics = new Map<string, number>();
+  let seq = 960;
+  const service = new UserStorageService(redis, "-1001", async (_chatId, topicName) => {
+    if (!topics.has(topicName)) topics.set(topicName, seq++);
+    return topics.get(topicName)!;
+  }, transport);
+  await service.storeFile({ userId: "user-x", filePath: "/tmp/x", fileName: "x", fileSize: 1 });
+  await service.storeFile({ userId: "user-y", filePath: "/tmp/y", fileName: "y", fileSize: 1 });
+  assert.equal(transport.sendTopicIds.length, 2);
+  assert.notEqual(transport.sendTopicIds[0], transport.sendTopicIds[1]);
 });
 
 test("private mode and files over 4 GiB are rejected before Telegram", async () => {
@@ -98,4 +126,8 @@ test("download and delete require the user topic mapping", async () => {
   await assert.rejects(() => service.downloadFile({
     userId: "other", topicId: topic, messageId: 33, outputPath: "/tmp/out",
   }), /USER_TOPIC_OWNERSHIP_MISMATCH/);
+  await assert.rejects(() => service.deleteFile({
+    userId: "other", topicId: topic, messageId: 33,
+  }), /USER_TOPIC_OWNERSHIP_MISMATCH/);
+  assert.equal(transport.deletes.length, 1);
 });

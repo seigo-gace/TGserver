@@ -26,6 +26,7 @@ function positiveInt(value: unknown, code: string): number {
   return parsed;
 }
 
+/** User storage: exactly one Telegram forum topic per user; shared topics are forbidden. */
 export class UserStorageService {
   private readonly queues = new Map<string, Promise<unknown>>();
 

@@ -19,7 +19,7 @@ export const config = {
   telegram: {
     botToken: required("TELEGRAM_BOT_TOKEN"),
     chatId: required("TELEGRAM_CHAT_ID"),
-    appStorageChatId: process.env.TELEGRAM_APP_STORAGE_CHAT_ID?.trim() ?? "",
+    appStorageChatId: required("TELEGRAM_APP_STORAGE_CHAT_ID"),
     mtproto: {
       apiId: optionalNumber("TELEGRAM_MTPROTO_API_ID"),
       apiHash: process.env.TELEGRAM_MTPROTO_API_HASH?.trim() ?? "",
