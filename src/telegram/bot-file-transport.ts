@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { createReadStream, createWriteStream } from "fs";
 import { once } from "events";
 import type { Readable } from "stream";
@@ -27,6 +28,30 @@ export type BotFileTransportDeps = {
   deleteMessage(chatId: string, messageId: number): Promise<void>;
 };
 
+export interface DeletionStateStore {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string, ...args: Array<string | number>): Promise<unknown>;
+}
+
+class InMemoryDeletionStateStore implements DeletionStateStore {
+  private readonly values = new Map<string, string>();
+  async get(key: string): Promise<string | null> { return this.values.get(key) ?? null; }
+  async set(key: string, value: string): Promise<unknown> {
+    this.values.set(key, value);
+    return "OK";
+  }
+}
+
+type CachedDeletionState = {
+  version: 1;
+  topic_id: number;
+  manifest_message_id: number;
+  chunks: StorageChunkRef[];
+  completed: boolean;
+};
+
+const COMPLETED_DELETE_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60;
+
 async function streamToUtf8(stream: NodeJS.ReadableStream): Promise<string> {
   const chunks: Buffer[] = [];
   let bytes = 0;
@@ -49,10 +74,49 @@ async function writeChunk(output: ReturnType<typeof createWriteStream>, stream: 
   return bytes;
 }
 
+function deletionStateKey(fileId: string): string {
+  return `tgs:astera-storage:delete:${createHash("sha256").update(fileId).digest("hex")}`;
+}
+
+function parseCachedDeletionState(raw: string): CachedDeletionState {
+  let candidate: unknown;
+  try {
+    candidate = JSON.parse(raw);
+  } catch {
+    throw new Error("STORAGE_DELETE_STATE_INVALID");
+  }
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+    throw new Error("STORAGE_DELETE_STATE_INVALID");
+  }
+  const state = candidate as Partial<CachedDeletionState>;
+  if (
+    state.version !== 1 ||
+    !Number.isSafeInteger(state.topic_id) || Number(state.topic_id) <= 0 ||
+    !Number.isSafeInteger(state.manifest_message_id) || Number(state.manifest_message_id) <= 0 ||
+    !Array.isArray(state.chunks) ||
+    typeof state.completed !== "boolean"
+  ) {
+    throw new Error("STORAGE_DELETE_STATE_INVALID");
+  }
+  for (const chunk of state.chunks) {
+    if (
+      !chunk ||
+      !Number.isSafeInteger(chunk.index) || chunk.index <= 0 ||
+      !Number.isSafeInteger(chunk.message_id) || chunk.message_id <= 0 ||
+      typeof chunk.file_id !== "string" || !chunk.file_id.trim() ||
+      !Number.isSafeInteger(chunk.bytes) || chunk.bytes < 0
+    ) {
+      throw new Error("STORAGE_DELETE_STATE_INVALID");
+    }
+  }
+  return state as CachedDeletionState;
+}
+
 export class BotChunkFileTransport implements UserStorageTransport {
   constructor(
     private readonly rl: TelegramRateLimiter,
     private readonly telegram: BotFileTransportDeps,
+    private readonly deletionStateStore: DeletionStateStore = new InMemoryDeletionStateStore(),
   ) {}
 
   private async readManifest(fileId: string, expectedTopicId: number) {
@@ -60,6 +124,35 @@ export class BotChunkFileTransport implements UserStorageTransport {
     const manifest = parseStorageManifest(await streamToUtf8(stream));
     if (manifest.topic_id !== expectedTopicId) throw new Error("STORAGE_MANIFEST_TOPIC_MISMATCH");
     return manifest;
+  }
+
+  private async deletionState(
+    fileId: string,
+    expectedTopicId: number,
+    manifestMessageId: number,
+  ): Promise<{ key: string; state: CachedDeletionState }> {
+    const key = deletionStateKey(fileId);
+    const cached = await this.deletionStateStore.get(key);
+    if (cached) {
+      const state = parseCachedDeletionState(cached);
+      if (state.topic_id !== expectedTopicId || state.manifest_message_id !== manifestMessageId) {
+        throw new Error("STORAGE_DELETE_STATE_MISMATCH");
+      }
+      return { key, state };
+    }
+
+    const manifest = await this.readManifest(fileId, expectedTopicId);
+    const state: CachedDeletionState = {
+      version: 1,
+      topic_id: expectedTopicId,
+      manifest_message_id: manifestMessageId,
+      chunks: manifest.chunks,
+      completed: false,
+    };
+    // Persist the exact Telegram refs before the first destructive operation. Pending
+    // state intentionally has no TTL so a restart or long outage can always resume.
+    await this.deletionStateStore.set(key, JSON.stringify(state));
+    return { key, state };
   }
 
   async sendFile(
@@ -117,10 +210,21 @@ export class BotChunkFileTransport implements UserStorageTransport {
   }
 
   async deleteFile(chatId: string, topicId: number, messageId: number, fileId: string): Promise<void> {
-    const manifest = await this.readManifest(fileId, topicId);
-    for (const chunk of manifest.chunks) {
+    const { key, state } = await this.deletionState(fileId, topicId, messageId);
+    if (state.completed) return;
+
+    // Message deletion is idempotent. The cached refs make the whole operation
+    // restart-safe even after the manifest message itself has already disappeared.
+    for (const chunk of state.chunks) {
       await this.rl.wrap(() => this.telegram.deleteMessage(chatId, chunk.message_id));
     }
     await this.rl.wrap(() => this.telegram.deleteMessage(chatId, messageId));
+
+    await this.deletionStateStore.set(
+      key,
+      JSON.stringify({ ...state, completed: true } satisfies CachedDeletionState),
+      "EX",
+      COMPLETED_DELETE_CACHE_TTL_SECONDS,
+    );
   }
 }

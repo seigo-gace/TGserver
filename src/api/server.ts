@@ -125,16 +125,21 @@ async function main() {
     config.tgs.storageInternalToken &&
     config.telegram.appStorageChatId,
   );
+  const storageRedis = redis as unknown as RedisLike;
   const storage = storageConfigured
     ? new UserStorageService(
-        redis as unknown as RedisLike,
+        storageRedis,
         config.telegram.appStorageChatId,
         createUserStorageTopic,
-        new BotChunkFileTransport(rl, {
-          sendDocument: sendStorageDocument,
-          getFileStream: getStorageFileStream,
-          deleteMessage: deleteStorageMessage,
-        }),
+        new BotChunkFileTransport(
+          rl,
+          {
+            sendDocument: sendStorageDocument,
+            getFileStream: getStorageFileStream,
+            deleteMessage: deleteStorageMessage,
+          },
+          storageRedis,
+        ),
         config.tgs.maxWaitMs,
       )
     : null;
@@ -303,7 +308,7 @@ function handleStorageError(error: unknown, res: Response): void {
     "FILE_TOO_LARGE", "USER_TOPIC_ASSIGNMENT_TIMEOUT", "USER_TOPIC_OWNERSHIP_MISMATCH",
     "TELEGRAM_FILE_ID_REQUIRED", "STORAGE_DOCUMENT_REF_INVALID", "STORAGE_MANIFEST_INVALID", "STORAGE_MANIFEST_TOO_LARGE",
     "STORAGE_CHUNK_SIZE_MISMATCH", "STORAGE_FILE_SIZE_MISMATCH", "MESSAGE_ID_INVALID", "TOPIC_ID_INVALID",
-    "STORAGE_MANIFEST_TOPIC_MISMATCH",
+    "STORAGE_MANIFEST_TOPIC_MISMATCH", "STORAGE_DELETE_STATE_INVALID", "STORAGE_DELETE_STATE_MISMATCH",
   ]);
   const safeCode = safeCodes.has(normalized.code) ? normalized.code : "STORAGE_UPSTREAM_FAILED";
   res.status(normalized.status).json({ status: "error", code: safeCode });
