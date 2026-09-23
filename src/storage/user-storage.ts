@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "crypto";
 
-export const MAX_STORAGE_FILE_BYTES = 4 * 1024 * 1024 * 1024;
+export const MAX_STORAGE_FILE_BYTES = 1 * 1024 * 1024 * 1024;
 
 export interface RedisLike {
   get(key: string): Promise<string | null>;
@@ -8,10 +8,15 @@ export interface RedisLike {
   eval(script: string, numKeys: number, ...args: string[]): Promise<unknown>;
 }
 
+export type StoredFileReference = {
+  messageId: number;
+  fileId: string;
+};
+
 export interface UserStorageTransport {
-  sendFile(chatId: string, topicId: number, filePath: string, fileName: string, fileSize: number): Promise<number>;
-  downloadFile(chatId: string, messageId: number, outputPath: string): Promise<void>;
-  deleteFile(chatId: string, messageId: number): Promise<void>;
+  sendFile(chatId: string, topicId: number, filePath: string, fileName: string, fileSize: number): Promise<StoredFileReference>;
+  downloadFile(chatId: string, fileId: string, outputPath: string): Promise<void>;
+  deleteFile(chatId: string, messageId: number, fileId: string): Promise<void>;
 }
 
 export type TopicCreator = (chatId: string, topicName: string) => Promise<number>;
@@ -24,6 +29,12 @@ function positiveInt(value: unknown, code: string): number {
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed) || parsed <= 0) throw new Error(code);
   return parsed;
+}
+
+function requiredFileId(value: string): string {
+  const normalized = value.trim();
+  if (!normalized) throw new Error("TELEGRAM_FILE_ID_REQUIRED");
+  return normalized;
 }
 
 /** User storage: exactly one Telegram forum topic per user; shared topics are forbidden. */
@@ -114,21 +125,21 @@ export class UserStorageService {
     fileName: string;
     fileSize: number;
     privateMode?: boolean;
-  }): Promise<{ topicId: number; messageId: number; waited: boolean }> {
+  }): Promise<{ topicId: number; messageId: number; fileId: string; waited: boolean }> {
     if (input.privateMode) throw new Error("PRIVATE_MODE_STORAGE_FORBIDDEN");
     if (!input.fileName.trim()) throw new Error("FILE_NAME_REQUIRED");
     if (!Number.isSafeInteger(input.fileSize) || input.fileSize < 0) throw new Error("FILE_SIZE_INVALID");
     if (input.fileSize > MAX_STORAGE_FILE_BYTES) throw new Error("FILE_TOO_LARGE");
     const queued = await this.runQueued(input.userId, async () => {
       const topicId = await this.ensureUserTopic(input.userId);
-      const messageId = await this.transport.sendFile(
+      const stored = await this.transport.sendFile(
         this.storageChatId,
         topicId,
         input.filePath,
         input.fileName,
         input.fileSize,
       );
-      return { topicId, messageId };
+      return { topicId, messageId: positiveInt(stored.messageId, "MESSAGE_ID_INVALID"), fileId: requiredFileId(stored.fileId) };
     });
     return { ...queued.value, waited: queued.waited };
   }
@@ -136,15 +147,19 @@ export class UserStorageService {
   async downloadFile(input: {
     userId: string;
     topicId: number;
-    messageId: number;
+    fileId: string;
     outputPath: string;
   }): Promise<void> {
     await this.assertUserTopic(input.userId, input.topicId);
-    await this.transport.downloadFile(this.storageChatId, positiveInt(input.messageId, "MESSAGE_ID_INVALID"), input.outputPath);
+    await this.transport.downloadFile(this.storageChatId, requiredFileId(input.fileId), input.outputPath);
   }
 
-  async deleteFile(input: { userId: string; topicId: number; messageId: number }): Promise<void> {
+  async deleteFile(input: { userId: string; topicId: number; messageId: number; fileId: string }): Promise<void> {
     await this.assertUserTopic(input.userId, input.topicId);
-    await this.transport.deleteFile(this.storageChatId, positiveInt(input.messageId, "MESSAGE_ID_INVALID"));
+    await this.transport.deleteFile(
+      this.storageChatId,
+      positiveInt(input.messageId, "MESSAGE_ID_INVALID"),
+      requiredFileId(input.fileId),
+    );
   }
 }
