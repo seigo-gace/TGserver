@@ -180,7 +180,7 @@ async function main() {
   app.post("/search", async (req, res) => {
     const { query = "", ...opts } = req.body ?? {};
     if (typeof query !== "string") {
-      res.status(400).json({ status: "rejected", reason: "logs must be an array" });
+      res.status(400).json({ status: "rejected", reason: "query must be a string" });
       return;
     }
     try {
