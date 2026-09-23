@@ -1,5 +1,5 @@
 import TelegramBot from "node-telegram-bot-api";
-import type { Stream } from "stream";
+import type { Readable } from "stream";
 import { config } from "../config";
 
 const bot = new TelegramBot(config.telegram.botToken, { polling: false });
@@ -26,7 +26,7 @@ export async function createUserStorageTopic(chatId: string, topicName: string):
 export async function sendStorageDocument(
   chatId: string,
   topicId: number,
-  document: string | Buffer | Stream,
+  document: string | Buffer | Readable,
   fileName: string,
 ): Promise<TelegramStoredDocument> {
   const msg = await bot.sendDocument(
@@ -43,7 +43,7 @@ export async function sendStorageDocument(
   return { messageId, fileId };
 }
 
-export function getStorageFileStream(fileId: string): NodeJS.ReadableStream {
+export function getStorageFileStream(fileId: string): Readable {
   if (!fileId.trim()) throw new Error("TELEGRAM_FILE_ID_REQUIRED");
   return bot.getFileStream(fileId.trim());
 }
