@@ -29,8 +29,8 @@ class FakeTransport implements UserStorageTransport {
   active = 0;
   maxActive = 0;
   sendTopicIds: number[] = [];
-  downloads: Array<[string, string, string]> = [];
-  deletes: Array<[string, number, string]> = [];
+  downloads: Array<[string, number, string, string]> = [];
+  deletes: Array<[string, number, number, string]> = [];
   async sendFile(_chatId: string, topicId: number, _filePath: string, _fileName: string, _fileSize: number) {
     this.sends += 1;
     this.sendTopicIds.push(topicId);
@@ -40,11 +40,11 @@ class FakeTransport implements UserStorageTransport {
     this.active -= 1;
     return { messageId: 1000 + this.sends, fileId: `telegram-file-${this.sends}` };
   }
-  async downloadFile(chatId: string, fileId: string, outputPath: string): Promise<void> {
-    this.downloads.push([chatId, fileId, outputPath]);
+  async downloadFile(chatId: string, topicId: number, fileId: string, outputPath: string): Promise<void> {
+    this.downloads.push([chatId, topicId, fileId, outputPath]);
   }
-  async deleteFile(chatId: string, messageId: number, fileId: string): Promise<void> {
-    this.deletes.push([chatId, messageId, fileId]);
+  async deleteFile(chatId: string, topicId: number, messageId: number, fileId: string): Promise<void> {
+    this.deletes.push([chatId, topicId, messageId, fileId]);
   }
 }
 
@@ -144,8 +144,8 @@ test("download and delete require the user topic mapping and Telegram manifest f
   const topic = await service.ensureUserTopic("owner");
   await service.downloadFile({ userId: "owner", topicId: topic, fileId: "manifest-file", outputPath: "/tmp/out" });
   await service.deleteFile({ userId: "owner", topicId: topic, messageId: 33, fileId: "manifest-file" });
-  assert.equal(transport.downloads.length, 1);
-  assert.equal(transport.deletes.length, 1);
+  assert.deepEqual(transport.downloads[0], ["-1001", topic, "manifest-file", "/tmp/out"]);
+  assert.deepEqual(transport.deletes[0], ["-1001", topic, 33, "manifest-file"]);
   await assert.rejects(() => service.downloadFile({
     userId: "other", topicId: topic, fileId: "manifest-file", outputPath: "/tmp/out",
   }), /USER_TOPIC_OWNERSHIP_MISMATCH/);
@@ -158,21 +158,24 @@ test("download and delete require the user topic mapping and Telegram manifest f
   assert.equal(transport.deletes.length, 1);
 });
 
-test("chunk manifest preserves order and exact file size", () => {
+test("chunk manifest preserves topic, order and exact file size", () => {
   const chunks = [
     { index: 1, message_id: 10, file_id: "f1", bytes: STORAGE_CHUNK_BYTES },
     { index: 2, message_id: 11, file_id: "f2", bytes: 7 },
   ];
-  const manifest = buildStorageManifest(STORAGE_CHUNK_BYTES + 7, chunks);
+  const manifest = buildStorageManifest(55, STORAGE_CHUNK_BYTES + 7, chunks);
+  assert.equal(manifest.topic_id, 55);
   assert.deepEqual(parseStorageManifest(JSON.stringify(manifest)), manifest);
   assert.throws(() => parseStorageManifest(JSON.stringify({ ...manifest, file_size: manifest.file_size + 1 })), /STORAGE_MANIFEST_INVALID/);
+  assert.throws(() => parseStorageManifest(JSON.stringify({ ...manifest, topic_id: 0 })), /STORAGE_MANIFEST_INVALID/);
 });
 
-test("Bot chunk transport splits, manifests, reassembles, and deletes exact messages", async () => {
+test("Bot chunk transport splits, binds topic, reassembles, rejects cross-topic refs and deletes exact messages", async () => {
   const dir = await mkdtemp(join(tmpdir(), "tgs-bot-chunk-test-"));
   try {
     const inputPath = join(dir, "input.bin");
     const outputPath = join(dir, "output.bin");
+    const wrongOutputPath = join(dir, "wrong-output.bin");
     const payload = Buffer.concat([Buffer.alloc(STORAGE_CHUNK_BYTES, 0x41), Buffer.alloc(7, 0x42)]);
     await writeFile(inputPath, payload);
 
@@ -206,12 +209,23 @@ test("Bot chunk transport splits, manifests, reassembles, and deletes exact mess
     assert.equal(sent[2]!.fileName, "astera-storage-manifest.json");
 
     const manifest = parseStorageManifest(files.get(stored.fileId)!.toString("utf8"));
+    assert.equal(manifest.topic_id, 55);
     assert.deepEqual(manifest.chunks.map((x) => x.bytes), [STORAGE_CHUNK_BYTES, 7]);
 
-    await transport.downloadFile("-1001", stored.fileId, outputPath);
+    await assert.rejects(
+      () => transport.downloadFile("-1001", 56, stored.fileId, wrongOutputPath),
+      /STORAGE_MANIFEST_TOPIC_MISMATCH/,
+    );
+    await assert.rejects(
+      () => transport.deleteFile("-1001", 56, stored.messageId, stored.fileId),
+      /STORAGE_MANIFEST_TOPIC_MISMATCH/,
+    );
+    assert.deepEqual(deleted, []);
+
+    await transport.downloadFile("-1001", 55, stored.fileId, outputPath);
     assert.deepEqual(await readFile(outputPath), payload);
 
-    await transport.deleteFile("-1001", stored.messageId, stored.fileId);
+    await transport.deleteFile("-1001", 55, stored.messageId, stored.fileId);
     assert.deepEqual(deleted, [100, 101, 102]);
   } finally {
     await rm(dir, { recursive: true, force: true });
