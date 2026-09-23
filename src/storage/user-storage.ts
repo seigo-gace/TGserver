@@ -15,8 +15,8 @@ export type StoredFileReference = {
 
 export interface UserStorageTransport {
   sendFile(chatId: string, topicId: number, filePath: string, fileName: string, fileSize: number): Promise<StoredFileReference>;
-  downloadFile(chatId: string, fileId: string, outputPath: string): Promise<void>;
-  deleteFile(chatId: string, messageId: number, fileId: string): Promise<void>;
+  downloadFile(chatId: string, topicId: number, fileId: string, outputPath: string): Promise<void>;
+  deleteFile(chatId: string, topicId: number, messageId: number, fileId: string): Promise<void>;
 }
 
 export type TopicCreator = (chatId: string, topicName: string) => Promise<number>;
@@ -151,13 +151,19 @@ export class UserStorageService {
     outputPath: string;
   }): Promise<void> {
     await this.assertUserTopic(input.userId, input.topicId);
-    await this.transport.downloadFile(this.storageChatId, requiredFileId(input.fileId), input.outputPath);
+    await this.transport.downloadFile(
+      this.storageChatId,
+      positiveInt(input.topicId, "USER_TOPIC_MAPPING_INVALID"),
+      requiredFileId(input.fileId),
+      input.outputPath,
+    );
   }
 
   async deleteFile(input: { userId: string; topicId: number; messageId: number; fileId: string }): Promise<void> {
     await this.assertUserTopic(input.userId, input.topicId);
     await this.transport.deleteFile(
       this.storageChatId,
+      positiveInt(input.topicId, "USER_TOPIC_MAPPING_INVALID"),
       positiveInt(input.messageId, "MESSAGE_ID_INVALID"),
       requiredFileId(input.fileId),
     );
