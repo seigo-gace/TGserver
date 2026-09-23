@@ -43,7 +43,7 @@ export async function sendStorageDocument(
   return { messageId, fileId };
 }
 
-export function getStorageFileStream(fileId: string): Readable {
+export function getStorageFileStream(fileId: string) {
   if (!fileId.trim()) throw new Error("TELEGRAM_FILE_ID_REQUIRED");
   return bot.getFileStream(fileId.trim());
 }
