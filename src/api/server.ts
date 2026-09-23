@@ -31,7 +31,7 @@ import { IngestPipeline } from "../ingest/pipeline";
 import { TelegramRateLimiter } from "../telegram/ratelimiter";
 import { redis } from "../cache/cache";
 import { createUserStorageTopic } from "../telegram/client";
-import { TeleprotoFileTransport } from "../telegram/mtproto-client";
+import { BotChunkFileTransport } from "../telegram/bot-file-transport";
 import { MAX_STORAGE_FILE_BYTES, RedisLike, UserStorageService } from "../storage/user-storage";
 
 class StorageHttpError extends Error {
@@ -65,6 +65,12 @@ function positiveInteger(value: unknown, code: string): number {
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed) || parsed <= 0) throw new StorageHttpError(422, code, code);
   return parsed;
+}
+
+function requiredString(value: unknown, code: string): string {
+  const normalized = String(value ?? "").trim();
+  if (!normalized) throw new StorageHttpError(422, code, code);
+  return normalized;
 }
 
 function safeFileName(value: string): string {
@@ -112,21 +118,14 @@ async function main() {
 
   const storageConfigured = Boolean(
     config.tgs.storageInternalToken &&
-    config.telegram.mtproto.apiId &&
-    config.telegram.mtproto.apiHash &&
-    config.telegram.mtproto.session,
+    config.telegram.appStorageChatId,
   );
   const storage = storageConfigured
     ? new UserStorageService(
         redis as unknown as RedisLike,
         config.telegram.appStorageChatId,
         createUserStorageTopic,
-        new TeleprotoFileTransport(
-          config.telegram.mtproto.apiId,
-          config.telegram.mtproto.apiHash,
-          config.telegram.mtproto.session,
-          config.telegram.mtproto.moduleName,
-        ),
+        new BotChunkFileTransport(rl),
         config.tgs.maxWaitMs,
       )
     : null;
@@ -138,7 +137,7 @@ async function main() {
     res.json({
       status: "ok",
       uptime: process.uptime(),
-      version: "1.5.0-phase2a-user-storage",
+      version: "1.5.0-phase2a-user-storage-bot-chunk",
       user_storage: storage ? "configured" : "not_configured",
     }));
 
@@ -208,13 +207,14 @@ async function main() {
       const fileName = safeFileName(decodeURIComponent(header(req, "x-astera-file-name")));
       const fileSize = Number(header(req, "x-astera-file-size"));
       if (!Number.isSafeInteger(fileSize) || fileSize < 0) throw new StorageHttpError(422, "FILE_SIZE_INVALID", "file size is invalid");
-      if (fileSize > MAX_STORAGE_FILE_BYTES) throw new StorageHttpError(413, "FILE_TOO_LARGE", "file exceeds 4 GiB");
+      if (fileSize > MAX_STORAGE_FILE_BYTES) throw new StorageHttpError(413, "FILE_TOO_LARGE", "file exceeds 1 GiB");
       stagedPath = await stageRequestBody(req, fileId, fileSize);
       const stored = await storage.storeFile({ userId, filePath: stagedPath, fileName, fileSize, privateMode: false });
       res.status(201).json({
         file_id: fileId,
         topic_id: stored.topicId,
         message_id: stored.messageId,
+        telegram_file_id: stored.fileId,
         file_size: fileSize,
         status: "stored",
         waited_in_queue: stored.waited,
@@ -233,13 +233,14 @@ async function main() {
       if (!storage) throw new StorageHttpError(503, "USER_STORAGE_NOT_CONFIGURED", "user storage is not configured");
       const userId = String(req.query.user_id ?? "").trim();
       const topicId = positiveInteger(req.query.topic_id, "TOPIC_ID_INVALID");
-      const messageId = positiveInteger(req.params.messageId, "MESSAGE_ID_INVALID");
+      positiveInteger(req.params.messageId, "MESSAGE_ID_INVALID");
+      const telegramFileId = requiredString(req.query.telegram_file_id, "TELEGRAM_FILE_ID_REQUIRED");
       const fileName = safeFileName(String(req.query.file_name ?? "Astera-file"));
       if (!userId) throw new StorageHttpError(422, "USER_ID_REQUIRED", "user id is required");
       const tempDir = resolve(config.tgs.storageTempDir);
       await mkdir(tempDir, { recursive: true });
       outputPath = join(tempDir, `${randomUUID()}-${fileName}`);
-      await storage.downloadFile({ userId, topicId, messageId, outputPath });
+      await storage.downloadFile({ userId, topicId, fileId: telegramFileId, outputPath });
       res.setHeader("cache-control", "no-store");
       res.setHeader("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`);
       res.sendFile(outputPath, (error) => {
@@ -259,8 +260,9 @@ async function main() {
       const userId = String(req.body?.user_id ?? "").trim();
       const topicId = positiveInteger(req.body?.topic_id, "TOPIC_ID_INVALID");
       const messageId = positiveInteger(req.params.messageId, "MESSAGE_ID_INVALID");
+      const telegramFileId = requiredString(req.body?.telegram_file_id, "TELEGRAM_FILE_ID_REQUIRED");
       if (!userId) throw new StorageHttpError(422, "USER_ID_REQUIRED", "user id is required");
-      await storage.deleteFile({ userId, topicId, messageId });
+      await storage.deleteFile({ userId, topicId, messageId, fileId: telegramFileId });
       res.json({ deleted: true, message_id: messageId });
     } catch (error) {
       handleStorageError(error, res);
@@ -284,8 +286,8 @@ function handleStorageError(error: unknown, res: Response): void {
     "STORAGE_AUTHENTICATION_FAILED", "USER_STORAGE_NOT_CONFIGURED", "PRIVATE_MODE_STORAGE_FORBIDDEN", "STORAGE_CONTENT_TYPE_REQUIRED",
     "USER_ID_REQUIRED", "FILE_ID_INVALID", "FILE_NAME_INVALID", "FILE_SIZE_INVALID", "FILE_SIZE_MISMATCH",
     "FILE_TOO_LARGE", "USER_TOPIC_ASSIGNMENT_TIMEOUT", "USER_TOPIC_OWNERSHIP_MISMATCH",
-    "MTPROTO_STORAGE_NOT_CONFIGURED", "MTPROTO_SESSION_NOT_AUTHORIZED", "MTPROTO_MESSAGE_NOT_FOUND",
-    "MESSAGE_ID_INVALID", "TOPIC_ID_INVALID",
+    "TELEGRAM_FILE_ID_REQUIRED", "STORAGE_DOCUMENT_REF_INVALID", "STORAGE_MANIFEST_INVALID", "STORAGE_MANIFEST_TOO_LARGE",
+    "STORAGE_CHUNK_SIZE_MISMATCH", "STORAGE_FILE_SIZE_MISMATCH", "MESSAGE_ID_INVALID", "TOPIC_ID_INVALID",
   ]);
   const code = safeCodes.has(normalized.code) ? normalized.code : "STORAGE_UPSTREAM_FAILED";
   res.status(normalized.status).json({ status: "error", code });
