@@ -282,24 +282,31 @@ async function main() {
     res.status(400).json({ status: "rejected", reason: "invalid request body" });
   });
 
-  // 127.0.0.1バインド（WireGuard内部のみ・セキュリティ確定仕様）
   app.listen(config.tgs.port, "127.0.0.1", () =>
     console.log(`[TGS] up on 127.0.0.1:${config.tgs.port} (cold start ${Date.now() - t0}ms)`));
 }
 
 function handleStorageError(error: unknown, res: Response): void {
+  const code = error instanceof StorageHttpError
+    ? error.code
+    : error instanceof Error
+      ? error.message
+      : "STORAGE_UPSTREAM_FAILED";
   const normalized = error instanceof StorageHttpError
     ? error
-    : new StorageHttpError(502, error instanceof Error ? error.message : "STORAGE_UPSTREAM_FAILED", "storage operation failed");
+    : code === "STORAGE_MANIFEST_TOPIC_MISMATCH"
+      ? new StorageHttpError(409, code, "storage manifest topic does not match requested topic")
+      : new StorageHttpError(502, code, "storage operation failed");
   const safeCodes = new Set([
     "STORAGE_AUTHENTICATION_FAILED", "USER_STORAGE_NOT_CONFIGURED", "PRIVATE_MODE_STORAGE_FORBIDDEN", "STORAGE_CONTENT_TYPE_REQUIRED",
     "USER_ID_REQUIRED", "FILE_ID_INVALID", "FILE_NAME_INVALID", "FILE_SIZE_INVALID", "FILE_SIZE_MISMATCH",
     "FILE_TOO_LARGE", "USER_TOPIC_ASSIGNMENT_TIMEOUT", "USER_TOPIC_OWNERSHIP_MISMATCH",
     "TELEGRAM_FILE_ID_REQUIRED", "STORAGE_DOCUMENT_REF_INVALID", "STORAGE_MANIFEST_INVALID", "STORAGE_MANIFEST_TOO_LARGE",
     "STORAGE_CHUNK_SIZE_MISMATCH", "STORAGE_FILE_SIZE_MISMATCH", "MESSAGE_ID_INVALID", "TOPIC_ID_INVALID",
+    "STORAGE_MANIFEST_TOPIC_MISMATCH",
   ]);
-  const code = safeCodes.has(normalized.code) ? normalized.code : "STORAGE_UPSTREAM_FAILED";
-  res.status(normalized.status).json({ status: "error", code });
+  const safeCode = safeCodes.has(normalized.code) ? normalized.code : "STORAGE_UPSTREAM_FAILED";
+  res.status(normalized.status).json({ status: "error", code: safeCode });
 }
 
 function handleUpstreamError(error: unknown, res: Response): void {
