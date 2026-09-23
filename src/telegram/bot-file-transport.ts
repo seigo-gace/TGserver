@@ -55,9 +55,11 @@ export class BotChunkFileTransport implements UserStorageTransport {
     private readonly telegram: BotFileTransportDeps,
   ) {}
 
-  private async readManifest(fileId: string) {
+  private async readManifest(fileId: string, expectedTopicId: number) {
     const stream = await this.rl.wrap(async () => this.telegram.getFileStream(fileId));
-    return parseStorageManifest(await streamToUtf8(stream));
+    const manifest = parseStorageManifest(await streamToUtf8(stream));
+    if (manifest.topic_id !== expectedTopicId) throw new Error("STORAGE_MANIFEST_TOPIC_MISMATCH");
+    return manifest;
   }
 
   async sendFile(
@@ -80,7 +82,7 @@ export class BotChunkFileTransport implements UserStorageTransport {
         chunks.push({ index, message_id: sent.messageId, file_id: sent.fileId, bytes });
       }
 
-      const manifest = buildStorageManifest(fileSize, chunks);
+      const manifest = buildStorageManifest(topicId, fileSize, chunks);
       const manifestBody = Buffer.from(JSON.stringify(manifest), "utf8");
       const sentManifest = await this.rl.wrap(() =>
         this.telegram.sendDocument(chatId, topicId, manifestBody, "astera-storage-manifest.json"));
@@ -93,9 +95,9 @@ export class BotChunkFileTransport implements UserStorageTransport {
     }
   }
 
-  async downloadFile(chatId: string, fileId: string, outputPath: string): Promise<void> {
+  async downloadFile(chatId: string, topicId: number, fileId: string, outputPath: string): Promise<void> {
     void chatId;
-    const manifest = await this.readManifest(fileId);
+    const manifest = await this.readManifest(fileId, topicId);
     const output = createWriteStream(outputPath, { flags: "wx" });
     let total = 0;
     try {
@@ -114,8 +116,8 @@ export class BotChunkFileTransport implements UserStorageTransport {
     }
   }
 
-  async deleteFile(chatId: string, messageId: number, fileId: string): Promise<void> {
-    const manifest = await this.readManifest(fileId);
+  async deleteFile(chatId: string, topicId: number, messageId: number, fileId: string): Promise<void> {
+    const manifest = await this.readManifest(fileId, topicId);
     for (const chunk of manifest.chunks) {
       await this.rl.wrap(() => this.telegram.deleteMessage(chatId, chunk.message_id));
     }
