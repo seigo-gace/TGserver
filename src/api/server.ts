@@ -30,7 +30,12 @@ import { LogIndexer } from "../ingest/indexer";
 import { IngestPipeline } from "../ingest/pipeline";
 import { TelegramRateLimiter } from "../telegram/ratelimiter";
 import { redis } from "../cache/cache";
-import { createUserStorageTopic } from "../telegram/client";
+import {
+  createUserStorageTopic,
+  deleteStorageMessage,
+  getStorageFileStream,
+  sendStorageDocument,
+} from "../telegram/client";
 import { BotChunkFileTransport } from "../telegram/bot-file-transport";
 import { MAX_STORAGE_FILE_BYTES, RedisLike, UserStorageService } from "../storage/user-storage";
 
@@ -125,7 +130,11 @@ async function main() {
         redis as unknown as RedisLike,
         config.telegram.appStorageChatId,
         createUserStorageTopic,
-        new BotChunkFileTransport(rl),
+        new BotChunkFileTransport(rl, {
+          sendDocument: sendStorageDocument,
+          getFileStream: getStorageFileStream,
+          deleteMessage: deleteStorageMessage,
+        }),
         config.tgs.maxWaitMs,
       )
     : null;
