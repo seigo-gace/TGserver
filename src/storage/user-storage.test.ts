@@ -1,7 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
+import { tmpdir } from "os";
+import { join } from "path";
+import { Readable } from "stream";
 import { buildStorageManifest, parseStorageManifest, STORAGE_CHUNK_BYTES } from "./chunk-manifest";
 import { MAX_STORAGE_FILE_BYTES, RedisLike, UserStorageService, UserStorageTransport } from "./user-storage";
+import { BotChunkFileTransport, type BotFileTransportDeps } from "../telegram/bot-file-transport";
+import type { TelegramRateLimiter } from "../telegram/ratelimiter";
 
 class FakeRedis implements RedisLike {
   values = new Map<string, string>();
@@ -40,6 +46,20 @@ class FakeTransport implements UserStorageTransport {
   async deleteFile(chatId: string, messageId: number, fileId: string): Promise<void> {
     this.deletes.push([chatId, messageId, fileId]);
   }
+}
+
+function passthroughRateLimiter(): TelegramRateLimiter {
+  return { wrap: async <T>(fn: () => Promise<T>) => fn() } as unknown as TelegramRateLimiter;
+}
+
+async function documentBuffer(document: string | Buffer | Readable): Promise<Buffer> {
+  if (Buffer.isBuffer(document)) return Buffer.from(document);
+  if (typeof document === "string") return Buffer.from(document);
+  const chunks: Buffer[] = [];
+  for await (const value of document as AsyncIterable<Buffer | string>) {
+    chunks.push(Buffer.isBuffer(value) ? value : Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
 }
 
 test("one user receives one stable topic even under concurrent allocation", async () => {
@@ -146,4 +166,86 @@ test("chunk manifest preserves order and exact file size", () => {
   const manifest = buildStorageManifest(STORAGE_CHUNK_BYTES + 7, chunks);
   assert.deepEqual(parseStorageManifest(JSON.stringify(manifest)), manifest);
   assert.throws(() => parseStorageManifest(JSON.stringify({ ...manifest, file_size: manifest.file_size + 1 })), /STORAGE_MANIFEST_INVALID/);
+});
+
+test("Bot chunk transport splits, manifests, reassembles, and deletes exact messages", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tgs-bot-chunk-test-"));
+  try {
+    const inputPath = join(dir, "input.bin");
+    const outputPath = join(dir, "output.bin");
+    const payload = Buffer.concat([Buffer.alloc(STORAGE_CHUNK_BYTES, 0x41), Buffer.alloc(7, 0x42)]);
+    await writeFile(inputPath, payload);
+
+    let nextMessageId = 100;
+    const files = new Map<string, Buffer>();
+    const sent: Array<{ messageId: number; fileId: string; fileName: string; bytes: number }> = [];
+    const deleted: number[] = [];
+    const deps: BotFileTransportDeps = {
+      async sendDocument(_chatId, _topicId, document, fileName) {
+        const body = await documentBuffer(document);
+        const messageId = nextMessageId++;
+        const fileId = `file-${messageId}`;
+        files.set(fileId, body);
+        sent.push({ messageId, fileId, fileName, bytes: body.length });
+        return { messageId, fileId };
+      },
+      getFileStream(fileId) {
+        const body = files.get(fileId);
+        if (!body) throw new Error("FAKE_FILE_NOT_FOUND");
+        return Readable.from([body]);
+      },
+      async deleteMessage(_chatId, messageId) {
+        if (!deleted.includes(messageId)) deleted.push(messageId);
+      },
+    };
+
+    const transport = new BotChunkFileTransport(passthroughRateLimiter(), deps);
+    const stored = await transport.sendFile("-1001", 55, inputPath, "payload.bin", payload.length);
+    assert.equal(sent.length, 3);
+    assert.deepEqual(sent.slice(0, 2).map((x) => x.bytes), [STORAGE_CHUNK_BYTES, 7]);
+    assert.equal(sent[2]!.fileName, "astera-storage-manifest.json");
+
+    const manifest = parseStorageManifest(files.get(stored.fileId)!.toString("utf8"));
+    assert.deepEqual(manifest.chunks.map((x) => x.bytes), [STORAGE_CHUNK_BYTES, 7]);
+
+    await transport.downloadFile("-1001", stored.fileId, outputPath);
+    assert.deepEqual(await readFile(outputPath), payload);
+
+    await transport.deleteFile("-1001", stored.messageId, stored.fileId);
+    assert.deepEqual(deleted, [100, 101, 102]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Bot chunk transport rolls back uploaded chunks when manifest send fails", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tgs-bot-chunk-rollback-"));
+  try {
+    const inputPath = join(dir, "input.bin");
+    const payload = Buffer.alloc(STORAGE_CHUNK_BYTES + 3, 0x33);
+    await writeFile(inputPath, payload);
+    let nextMessageId = 200;
+    let sends = 0;
+    const deleted: number[] = [];
+    const deps: BotFileTransportDeps = {
+      async sendDocument(_chatId, _topicId, document, fileName) {
+        sends += 1;
+        if (fileName === "astera-storage-manifest.json") throw new Error("FAKE_MANIFEST_SEND_FAILED");
+        await documentBuffer(document);
+        const messageId = nextMessageId++;
+        return { messageId, fileId: `file-${messageId}` };
+      },
+      getFileStream() { throw new Error("UNUSED"); },
+      async deleteMessage(_chatId, messageId) { deleted.push(messageId); },
+    };
+    const transport = new BotChunkFileTransport(passthroughRateLimiter(), deps);
+    await assert.rejects(
+      () => transport.sendFile("-1001", 55, inputPath, "payload.bin", payload.length),
+      /FAKE_MANIFEST_SEND_FAILED/,
+    );
+    assert.equal(sends, 3);
+    assert.deepEqual(deleted, [201, 200]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
