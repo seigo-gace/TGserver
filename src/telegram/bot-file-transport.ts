@@ -33,6 +33,15 @@ export interface DeletionStateStore {
   set(key: string, value: string, ...args: Array<string | number>): Promise<unknown>;
 }
 
+class InMemoryDeletionStateStore implements DeletionStateStore {
+  private readonly values = new Map<string, string>();
+  async get(key: string): Promise<string | null> { return this.values.get(key) ?? null; }
+  async set(key: string, value: string): Promise<unknown> {
+    this.values.set(key, value);
+    return "OK";
+  }
+}
+
 type CachedDeletionState = {
   version: 1;
   topic_id: number;
@@ -107,7 +116,7 @@ export class BotChunkFileTransport implements UserStorageTransport {
   constructor(
     private readonly rl: TelegramRateLimiter,
     private readonly telegram: BotFileTransportDeps,
-    private readonly deletionStateStore: DeletionStateStore,
+    private readonly deletionStateStore: DeletionStateStore = new InMemoryDeletionStateStore(),
   ) {}
 
   private async readManifest(fileId: string, expectedTopicId: number) {
