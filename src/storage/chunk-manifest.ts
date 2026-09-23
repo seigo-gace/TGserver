@@ -10,6 +10,7 @@ export type StorageChunkRef = {
 
 export type StorageChunkManifest = {
   schema: typeof STORAGE_MANIFEST_SCHEMA;
+  topic_id: number;
   file_size: number;
   chunk_size: number;
   chunks: StorageChunkRef[];
@@ -21,7 +22,8 @@ function positiveInt(value: unknown, code: string): number {
   return parsed;
 }
 
-export function buildStorageManifest(fileSize: number, chunks: StorageChunkRef[]): StorageChunkManifest {
+export function buildStorageManifest(topicId: number, fileSize: number, chunks: StorageChunkRef[]): StorageChunkManifest {
+  const normalizedTopicId = positiveInt(topicId, "STORAGE_MANIFEST_INVALID");
   if (!Number.isSafeInteger(fileSize) || fileSize < 0) throw new Error("FILE_SIZE_INVALID");
   const normalized = chunks.map((chunk, offset) => {
     const index = positiveInt(chunk.index, "STORAGE_MANIFEST_INVALID");
@@ -38,6 +40,7 @@ export function buildStorageManifest(fileSize: number, chunks: StorageChunkRef[]
   }
   return {
     schema: STORAGE_MANIFEST_SCHEMA,
+    topic_id: normalizedTopicId,
     file_size: fileSize,
     chunk_size: STORAGE_CHUNK_BYTES,
     chunks: normalized,
@@ -57,11 +60,13 @@ export function parseStorageManifest(raw: string): StorageChunkManifest {
   if (
     manifest.schema !== STORAGE_MANIFEST_SCHEMA ||
     manifest.chunk_size !== STORAGE_CHUNK_BYTES ||
+    !Number.isSafeInteger(manifest.topic_id) ||
+    Number(manifest.topic_id) <= 0 ||
     !Number.isSafeInteger(manifest.file_size) ||
     Number(manifest.file_size) < 0 ||
     !Array.isArray(manifest.chunks)
   ) {
     throw new Error("STORAGE_MANIFEST_INVALID");
   }
-  return buildStorageManifest(Number(manifest.file_size), manifest.chunks as StorageChunkRef[]);
+  return buildStorageManifest(Number(manifest.topic_id), Number(manifest.file_size), manifest.chunks as StorageChunkRef[]);
 }
