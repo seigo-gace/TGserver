@@ -7,7 +7,9 @@
       "projects": [
         "P001",
         "P002",
-        "P003"
+        "P003",
+        "P004",
+        "P005"
       ],
       "capacity": {
         "max_projects": 10,
@@ -36,6 +38,20 @@
       "topic_prefix": "P003_",
       "created_at": "2026-07-10T06:23:00Z",
       "assigned_at": "2026-07-10T06:23:00Z"
+    },
+    "P004": {
+      "name": "debug-ai-runtime",
+      "storage_group_id": "G001",
+      "topic_prefix": "P004_",
+      "created_at": "2026-09-25T15:47:29Z",
+      "assigned_at": "2026-09-25T15:47:29Z"
+    },
+    "P005": {
+      "name": "debug-ai-kb",
+      "storage_group_id": "G001",
+      "topic_prefix": "P005_",
+      "created_at": "2026-09-25T15:47:29Z",
+      "assigned_at": "2026-09-25T15:47:29Z"
     }
   }
 }
