@@ -22,6 +22,16 @@ TGserverを理解し、利用するために、以下のドキュメントを順
 4.  `docs/DESIGN_DECISIONS.md`
 5.  `AGENT.md`
 
+## server-core Workspace Integration
+
+TGserver is a **Project Integration service** for the G-ACE Workspace. It is not implemented inside `server-core`.
+
+The common adoption contract is maintained by `G-ACE-inc/server-core/docs/PROJECT_INTEGRATION_RULES.md`. Project-specific TGserver implementation, topic behavior, storage behavior, tests, and runtime operation remain owned by this repository.
+
+Project integration details and verification boundary are recorded in `docs/SERVER_CORE_INTEGRATION.md`.
+
+Do not place Secret / Token values in this repository's integration documentation.
+
 ## 重要な固定設定と制約
 
 | 項目                 | 値                                      |
