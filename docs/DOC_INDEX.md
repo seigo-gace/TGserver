@@ -7,6 +7,12 @@
 - `docs/DESIGN_DECISIONS.md` — なぜその設計になったかのKB根拠
 - `AGENT.md` — Cursor/Codex向け実装契約
 
+## vNext強化（`feat/tgserver-vnext-capability-20261002` Branch限定）
+- `docs/VNEXT_TELEGRAM_CAPABILITY_AUDIT_2026-10-02.md` — 2026-10-02時点Telegram公式仕様・current code・Gap監査
+- `docs/VNEXT_ARCHITECTURE_BASELINE.md` — Consumer非依存vNext Architecture Baseline。機能選定完了まではDRAFT
+
+> vNext文書は現行main/v1.5稼働正本を上書きしない。完成・検証・Master承認後に正式切替範囲を確定する。
+
 ## 運用
 - `docs/WORK_REPORT.md` — 作業履歴。追記専用
 - `docs/runbooks/VPS_INIT.md` — VPS初期化ランブック
