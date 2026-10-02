@@ -10,8 +10,14 @@ import {
 import { ProviderDeliveryError } from "../providers/provider-errors";
 import { LogDocument, LogEntry, RoutingDestination } from "../types";
 
+export type VNextRouteScope = {
+  tenantId: string;
+  namespaceId: string;
+  routeKey: string;
+};
+
 export interface VNextRouteResolver {
-  resolve(projectId: string, severity: LogEntry["severity"]): RoutingDestination | Promise<RoutingDestination>;
+  resolve(scope: VNextRouteScope): RoutingDestination | Promise<RoutingDestination>;
 }
 
 export type EventCommitReceipt = {
@@ -37,6 +43,7 @@ export interface EventIndexWriter {
 export type VNextIngestInput = {
   tenantId: string;
   namespaceId: string;
+  routeKey: string;
   idempotencyKey: string;
   entry: LogEntry;
 };
@@ -78,6 +85,7 @@ function requestHash(input: VNextIngestInput): string {
   return hashOperationRequest({
     tenant_id: input.tenantId,
     namespace_id: input.namespaceId,
+    route_key: input.routeKey,
     entry: input.entry,
   });
 }
@@ -91,7 +99,7 @@ function requireLocator(record: OperationRecord): TelegramLocator | null {
  *
  * Ordering contract:
  * 1) reserve idempotency/operation state;
- * 2) resolve route;
+ * 2) resolve the generic tenant/namespace/route binding;
  * 3) persist DELIVERING before provider I/O;
  * 4) await Telegram/provider acknowledgement;
  * 5) persist TELEGRAM_COMMITTED + exact locator;
@@ -181,7 +189,11 @@ export class VNextIngestCoordinator {
   ): Promise<VNextIngestResult> {
     let destination: RoutingDestination;
     try {
-      destination = await this.routes.resolve(input.entry.project_id, input.entry.severity);
+      destination = await this.routes.resolve({
+        tenantId: input.tenantId,
+        namespaceId: input.namespaceId,
+        routeKey: input.routeKey,
+      });
     } catch {
       const failed = await this.safeTransitionToRetryable(record, "ROUTE_RESOLUTION_FAILED");
       return {

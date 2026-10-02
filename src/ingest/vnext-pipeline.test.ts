@@ -20,7 +20,7 @@ const entry: LogEntry = {
 const destination: RoutingDestination = {
   chatId: "-100900",
   topicId: 42,
-  topicName: "P900_info",
+  topicName: "route-x#g2",
 };
 
 const locator = {
@@ -31,22 +31,29 @@ const locator = {
   messageId: 12345,
 };
 
-function routeResolver(): VNextRouteResolver {
-  return { resolve: () => destination };
+function routeResolver(scopes: Array<Record<string, string>> = []): VNextRouteResolver {
+  return {
+    resolve(scope) {
+      scopes.push(scope);
+      return destination;
+    },
+  };
 }
 
 function input(idempotencyKey: string) {
   return {
     tenantId: "tenant-a",
     namespaceId: "logs",
+    routeKey: "route-x",
     idempotencyKey,
     entry,
   };
 }
 
-test("vNext ingest commits Telegram before writing the derived index", async () => {
+test("vNext ingest resolves generic tenant/namespace/route and commits Telegram before derived index", async () => {
   const ledger = new InMemoryOperationLedger();
   const order: string[] = [];
+  const scopes: Array<Record<string, string>> = [];
   const committer: EventCommitter = {
     async commit() {
       order.push("telegram");
@@ -61,7 +68,7 @@ test("vNext ingest commits Telegram before writing the derived index", async () 
   };
   const coordinator = new VNextIngestCoordinator(
     ledger,
-    routeResolver(),
+    routeResolver(scopes),
     committer,
     indexer,
   );
@@ -69,10 +76,30 @@ test("vNext ingest commits Telegram before writing the derived index", async () 
   const result = await coordinator.ingest(input("telegram-first"));
   assert.equal(result.status, "committed");
   assert.deepEqual(order, ["telegram", "index"]);
+  assert.deepEqual(scopes, [{
+    tenantId: "tenant-a",
+    namespaceId: "logs",
+    routeKey: "route-x",
+  }]);
 
   const operation = await ledger.get(result.operationId);
   assert.equal(operation?.state, "COMPLETED");
   assert.equal(operation?.locator?.messageId, locator.messageId);
+});
+
+test("route key participates in idempotency payload identity", async () => {
+  const ledger = new InMemoryOperationLedger();
+  const coordinator = new VNextIngestCoordinator(
+    ledger,
+    routeResolver(),
+    { async commit() { return { locator }; } },
+    { async add() {} },
+  );
+  await coordinator.ingest(input("route-hash"));
+  await assert.rejects(
+    () => coordinator.ingest({ ...input("route-hash"), routeKey: "route-y" }),
+    (error: unknown) => error instanceof Error && error.name === "IdempotencyConflictError",
+  );
 });
 
 test("index failure never resends an already committed Telegram event", async () => {
