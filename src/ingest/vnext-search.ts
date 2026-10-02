@@ -85,7 +85,7 @@ function nonNegativeInt(value: unknown, code: string): number {
 }
 
 function filterLiteral(value: string): string {
-  return JSON.stringify(value);
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
 function documentFromHit(value: unknown): VNextEventDocument {
