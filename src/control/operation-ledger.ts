@@ -106,6 +106,13 @@ const ALLOWED_TRANSITIONS: Record<OperationState, ReadonlySet<OperationState>> =
   AMBIGUOUS_PROVIDER_ACK: new Set(["TELEGRAM_COMMITTED", "FAILED_RETRYABLE"]),
 };
 
+export function isOperationTransitionAllowed(
+  from: OperationState,
+  to: OperationState,
+): boolean {
+  return ALLOWED_TRANSITIONS[from].has(to);
+}
+
 function required(value: string, code: string): string {
   const normalized = value.trim();
   if (!normalized) throw new Error(code);
@@ -124,7 +131,7 @@ function cloneRecord(record: OperationRecord): OperationRecord {
   };
 }
 
-function validateLocator(locator: TelegramLocator): TelegramLocator {
+export function normalizeTelegramLocator(locator: TelegramLocator): TelegramLocator {
   const providerId = required(locator.providerId, "PROVIDER_ID_REQUIRED");
   const botSlotId = required(locator.botSlotId, "BOT_SLOT_ID_REQUIRED");
   const chatId = required(locator.chatId, "CHAT_ID_REQUIRED");
@@ -136,6 +143,18 @@ function validateLocator(locator: TelegramLocator): TelegramLocator {
     && (!Number.isSafeInteger(locator.messageThreadId) || locator.messageThreadId <= 0)
   ) {
     throw new Error("MESSAGE_THREAD_ID_INVALID");
+  }
+  if (
+    locator.generation !== undefined
+    && (!Number.isSafeInteger(locator.generation) || locator.generation <= 0)
+  ) {
+    throw new Error("GENERATION_INVALID");
+  }
+  if (
+    locator.manifestVersion !== undefined
+    && (!Number.isSafeInteger(locator.manifestVersion) || locator.manifestVersion <= 0)
+  ) {
+    throw new Error("MANIFEST_VERSION_INVALID");
   }
   return {
     ...locator,
@@ -240,7 +259,7 @@ export class InMemoryOperationLedger implements OperationLedger {
     if (!expected.includes(current.state)) {
       throw new OperationStateConflictError(current.operationId, current.state, expected);
     }
-    if (!ALLOWED_TRANSITIONS[current.state].has(input.to)) {
+    if (!isOperationTransitionAllowed(current.state, input.to)) {
       throw new Error(`OPERATION_TRANSITION_INVALID:${current.state}->${input.to}`);
     }
 
@@ -252,7 +271,9 @@ export class InMemoryOperationLedger implements OperationLedger {
       ...current,
       state: input.to,
       attemptCount: current.attemptCount + (input.incrementAttempt ? 1 : 0),
-      locator: input.locator ? validateLocator(input.locator) : cloneLocator(current.locator),
+      locator: input.locator
+        ? normalizeTelegramLocator(input.locator)
+        : cloneLocator(current.locator),
       lastErrorCode: failureState
         ? required(input.errorCode ?? current.lastErrorCode ?? "OPERATION_FAILED", "ERROR_CODE_REQUIRED")
         : undefined,
