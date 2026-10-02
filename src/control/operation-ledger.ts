@@ -68,9 +68,16 @@ export type TransitionOperationInput = {
   incrementAttempt?: boolean;
 };
 
+export type ListOperationsInput = {
+  states: OperationState[];
+  updatedBefore?: string;
+  limit?: number;
+};
+
 export interface OperationLedger {
   begin(input: BeginOperationInput): Promise<BeginOperationResult>;
   get(operationId: string): Promise<OperationRecord | null>;
+  list(input: ListOperationsInput): Promise<OperationRecord[]>;
   transition(input: TransitionOperationInput): Promise<OperationRecord>;
 }
 
@@ -207,6 +214,28 @@ function idempotencyScopeKey(input: BeginOperationInput): string {
   ].join("\u001f");
 }
 
+export function normalizeListOperationsInput(input: ListOperationsInput): {
+  states: OperationState[];
+  updatedBefore?: string;
+  limit: number;
+} {
+  if (!Array.isArray(input.states) || input.states.length === 0) {
+    throw new Error("OPERATION_STATES_REQUIRED");
+  }
+  const states = [...new Set(input.states)];
+  const limit = input.limit ?? 100;
+  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 1000) {
+    throw new Error("OPERATION_LIST_LIMIT_INVALID");
+  }
+  let updatedBefore: string | undefined;
+  if (input.updatedBefore !== undefined) {
+    const parsed = new Date(input.updatedBefore);
+    if (Number.isNaN(parsed.getTime())) throw new Error("UPDATED_BEFORE_INVALID");
+    updatedBefore = parsed.toISOString();
+  }
+  return { states, updatedBefore, limit };
+}
+
 /**
  * Deterministic test/reference implementation only.
  * Production vNext must use a durable ControlStore adapter (PostgreSQL target).
@@ -250,6 +279,20 @@ export class InMemoryOperationLedger implements OperationLedger {
   async get(operationId: string): Promise<OperationRecord | null> {
     const record = this.records.get(operationId);
     return record ? cloneRecord(record) : null;
+  }
+
+  async list(input: ListOperationsInput): Promise<OperationRecord[]> {
+    const normalized = normalizeListOperationsInput(input);
+    const before = normalized.updatedBefore ? Date.parse(normalized.updatedBefore) : null;
+    return [...this.records.values()]
+      .filter((record) => normalized.states.includes(record.state))
+      .filter((record) => before === null || Date.parse(record.updatedAt) <= before)
+      .sort((left, right) => {
+        const time = left.updatedAt.localeCompare(right.updatedAt);
+        return time !== 0 ? time : left.operationId.localeCompare(right.operationId);
+      })
+      .slice(0, normalized.limit)
+      .map(cloneRecord);
   }
 
   async transition(input: TransitionOperationInput): Promise<OperationRecord> {
