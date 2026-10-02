@@ -9,7 +9,7 @@
     "start": "node dist/api/server.js",
     "dev": "TGS_ALLOW_HOST_START=1 ts-node src/api/server.ts",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test dist/control/operation-ledger.test.js dist/control/postgres-operation-ledger.test.js dist/ingest/vnext-pipeline.test.js dist/reconcile/operation-reconciler.test.js dist/storage/user-storage.test.js dist/storage/delete-idempotency.test.js dist/storage/registry-config.test.js",
+    "test": "npm run build && node --test dist/control/operation-ledger.test.js dist/control/postgres-operation-ledger.test.js dist/ingest/vnext-pipeline.test.js dist/providers/postgres-provider-receipt-store.test.js dist/providers/telegram/hosted-event-committer.test.js dist/reconcile/operation-reconciler.test.js dist/reconcile/receipt-evidence-resolver.test.js dist/reconcile/reconciliation-worker.test.js dist/storage/user-storage.test.js dist/storage/delete-idempotency.test.js dist/storage/registry-config.test.js",
     "topics:provision": "ts-node scripts/topics-provision.ts"
   },
   "dependencies": {
