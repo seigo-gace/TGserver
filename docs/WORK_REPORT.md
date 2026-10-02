@@ -121,3 +121,17 @@
 - **現行影響:** main変更なし / Mergeなし / Deployなし / Runtime切替なし / 現行Bot/Group変更なし / Provider resource作成なし / Secret変更なし。
 - **未完:** vNext Source実装、schema migration、unit/contract/integration、実Telegram E2E、Benchmark、Reconciliation/Restore drill、Security/License release gate、Handover、Master cutover承認。
 - **次回作業:** 完全設計とDeltaを実装Taskへ分解し、P0 Correctness/FoundationからBranch内で実装・Testを開始する。ただしTelegram Group/Bot作成、Secret投入、Deploy/Runtime切替はMaster承認境界を維持する。
+
+
+### 2026-10-02（vNext Correctness/Foundation実装開始）
+
+- **作業内容:** Masterの実装開始指示に従い、現行Runtimeへ接続せずに検証できるP0 Correctness/Foundationを実装。Operation Ledger、Idempotency、Structured Telegram Locator、Telegram-first ingest coordinator、PostgreSQL target schema/adapter、ambiguous provider acknowledgementのno-blind-retryをBranch内へ追加した。
+- **変更ファイル:** `src/control/operation-ledger.ts` / `src/control/operation-ledger.test.ts` / `src/control/postgres-operation-ledger.ts` / `src/control/postgres-operation-ledger.test.ts` / `src/ingest/hash.ts` / `src/ingest/receipts.ts` / `src/ingest/vnext-pipeline.ts` / `src/ingest/vnext-pipeline.test.ts` / `migrations/0001_vnext_operation_ledger.sql` / `package.json` / `README.md` / `docs/STRUCTURE.md` / `docs/VNEXT_DESIGN_DELTA.md` / `docs/VNEXT_DECISION_LOG_2026-10-02.md` / `docs/WORK_REPORT.md`。
+- **実装:** Operation state=`PENDING/DELIVERING/TELEGRAM_COMMITTED/INDEX_PENDING/COMPLETED/FAILED_RETRYABLE/AMBIGUOUS_PROVIDER_ACK`。IdempotencyはTenant+Namespace+OperationKind+Keyで一意化しRequest Hash不一致を拒否。Telegram LocatorはProvider/Bot/Chat/Thread/Message/File/Generationを構造化。`VNextIngestCoordinator`はProvider commit完了後にのみDerived Indexへ進み、Index失敗はTelegramを再送せずIndexだけ再試行する。Provider応答が不明な場合はblind retryせずReconciliation待ちへ遷移する。
+- **PostgreSQL:** `tgs_operations` migrationを追加し、Scoped Idempotency unique、State CHECK、Attempt/Error、Structured Locator、Recovery/Locator Indexを定義。Adapterは特定Client packageに結合せず`SqlExecutor`境界を採用し、atomic insert、lookup、CAS transition、lost race検出を実装。実DB接続とmigration実行はまだ行っていない。
+- **CI初回:** Draft PR #8のrun #36で21/22 Test PASS、1件FAIL。原因はvNext pipelineが`computeHash`を`receipts.ts`経由でImportし、その結果Runtime `config.ts`が読み込まれCIに`TELEGRAM_BOT_TOKEN`が無いため失敗。SecretをCIへ足す回避はせず、HashをPure Part `src/ingest/hash.ts`へ抽出してDomain→Runtime Config依存を除去した。
+- **最終検証:** Source SHA `2882598210f43001c9a777416369c5bb9b6106bf`、GitHub Actions `TGS CI` run #39=`SUCCESS`。Build、新Ledger Test、PostgreSQL Adapter Contract Test、vNext Ingest Correctness Test、既存Storage TestをPASS。
+- **PR:** Draft PR #8 `vNext: implement durable correctness foundation` OPEN / DRAFT / UNMERGED。
+- **現行影響:** main変更なし / Mergeなし / Deployなし / Runtime切替なし / current `/ingest` wiring変更なし / 現行Bot・Group変更なし / PostgreSQL起動なし / Secret変更なし。
+- **未完:** Concrete PostgreSQL client/runtime wiring、migration実行、Telegram Provider/Batcher receipt adapter、Reconciliation worker、`/v1` Native API、Generic Registry/Route、Hierarchical Scheduler、Object/Manifest v2、Replica/Cache、実Telegram vNext E2E、Benchmark、Security/License Release Gate、Handover、Cutover承認。
+- **次回作業:** Runtimeへ直接切替えず、vNext専用PostgreSQL wiring→Provider commit receipt adapter→Reconciliation workerの順に実装し、各SliceをCIで閉じる。
