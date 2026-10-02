@@ -69,19 +69,21 @@ test("tiered cache promotes an L2 hit to L1", async () => {
   const data = Buffer.from("payload");
   const cacheKey = key("obj", data);
   let l1Value: Buffer | null = null;
+  let l2Gets = 0;
   const l1: VNextObjectCache = {
     async get() { return l1Value ? Buffer.from(l1Value) : null; },
     async put(_key, value) { l1Value = Buffer.from(value); return true; },
     async invalidate() { l1Value = null; },
   };
   const l2: VNextObjectCache = {
-    async get() { return Buffer.from(data); },
+    async get() { l2Gets += 1; return Buffer.from(data); },
     async put() { return true; },
     async invalidate() {},
   };
   const cache = new TieredVNextObjectCache(l1, l2);
   assert.equal((await cache.get(cacheKey))?.toString(), "payload");
-  assert.equal(l1Value?.toString(), "payload");
+  assert.equal((await cache.get(cacheKey))?.toString(), "payload");
+  assert.equal(l2Gets, 1);
 });
 
 test("bounded ordered map never exceeds injected concurrency and preserves result order", async () => {
