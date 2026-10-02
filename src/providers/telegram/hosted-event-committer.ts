@@ -1,6 +1,7 @@
 import { TelegramLocator } from "../../control/operation-ledger";
-import { ProviderDeliveryError } from "../provider-errors";
 import { LogEntry, RoutingDestination } from "../../types";
+import { ProviderDeliveryError } from "../provider-errors";
+import { ProviderReceiptStore } from "../provider-receipt-store";
 
 export type TopicMessageSender = (
   chatId: string,
@@ -8,11 +9,16 @@ export type TopicMessageSender = (
   text: string,
 ) => Promise<number>;
 
+export type EventCommitContext = {
+  operationId: string;
+};
+
 export type HostedTelegramEventCommitterOptions = {
   providerId: string;
   botSlotId: string;
   maxTextLength: number;
   sender: TopicMessageSender;
+  receipts: ProviderReceiptStore;
 };
 
 function required(value: string, code: string): string {
@@ -48,15 +54,21 @@ export function classifyHostedTelegramFailure(error: unknown): ProviderDeliveryE
 /**
  * Hosted Bot API event committer for single-message vNext events.
  *
- * A successful commit is defined only by a validated Telegram message_id.
- * Errors that prove request rejection are retryable; network/5xx/invalid receipt
- * remain ambiguous because Telegram may have committed the message already.
+ * Commit order:
+ * 1) Telegram returns a valid message_id;
+ * 2) exact locator is durably journaled by operation_id;
+ * 3) locator is returned to the Operation Ledger coordinator.
+ *
+ * If step 2 fails after Telegram accepted the message, the result is ambiguous,
+ * never safe-to-retry. A durable receipt lets reconciliation repair a crash that
+ * occurs between steps 2 and 3 without re-sending the Telegram message.
  */
 export class HostedTelegramEventCommitter {
   private readonly providerId: string;
   private readonly botSlotId: string;
   private readonly maxTextLength: number;
   private readonly sender: TopicMessageSender;
+  private readonly receipts: ProviderReceiptStore;
 
   constructor(options: HostedTelegramEventCommitterOptions) {
     this.providerId = required(options.providerId, "PROVIDER_ID_REQUIRED");
@@ -66,12 +78,15 @@ export class HostedTelegramEventCommitter {
     }
     this.maxTextLength = options.maxTextLength;
     this.sender = options.sender;
+    this.receipts = options.receipts;
   }
 
   async commit(
     entry: LogEntry,
     destination: RoutingDestination,
+    context: EventCommitContext,
   ): Promise<{ locator: TelegramLocator }> {
+    const operationId = required(context.operationId, "OPERATION_ID_REQUIRED");
     const chatId = required(destination.chatId, "CHAT_ID_REQUIRED");
     if (!Number.isSafeInteger(destination.topicId) || destination.topicId <= 0) {
       throw new ProviderDeliveryError("MESSAGE_THREAD_ID_INVALID", "NOT_COMMITTED");
@@ -91,14 +106,20 @@ export class HostedTelegramEventCommitter {
       throw new ProviderDeliveryError("TELEGRAM_RECEIPT_INVALID", "AMBIGUOUS");
     }
 
-    return {
-      locator: {
-        providerId: this.providerId,
-        botSlotId: this.botSlotId,
-        chatId,
-        messageThreadId: destination.topicId,
-        messageId,
-      },
+    const locator: TelegramLocator = {
+      providerId: this.providerId,
+      botSlotId: this.botSlotId,
+      chatId,
+      messageThreadId: destination.topicId,
+      messageId,
     };
+
+    try {
+      await this.receipts.record(operationId, locator);
+    } catch {
+      throw new ProviderDeliveryError("PROVIDER_RECEIPT_PERSIST_FAILED", "AMBIGUOUS");
+    }
+
+    return { locator };
   }
 }
