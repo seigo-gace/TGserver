@@ -1,6 +1,6 @@
 # TGserver vNext — Design Delta
 
-Status: ACTIVE DESIGN DELTA / IMPLEMENTATION PENDING
+Status: ACTIVE DESIGN DELTA / IMPLEMENTATION IN_PROGRESS
 Date: 2026-10-02 JST
 Baseline: `docs/SPEC_v1.5.md` + `docs/DESIGN_DECISIONS.md` + current main `499d8077612a6acb6c34917f69ecb0ba77b5a2fe`
 Target: `docs/VNEXT_ADDITIONAL_IMPROVEMENT_DESIGN.md`
@@ -165,9 +165,23 @@ Design commits are not implementation commits.
 
 | Delta | Applied Source Commit | Verification | Status |
 |---|---|---|---|
-| D-001..D-025 | PENDING | PENDING | NOT_IMPLEMENTED |
+| D-001 | `2882598210f43001c9a777416369c5bb9b6106bf` | GitHub Actions `TGS CI` run #39 SUCCESS | PARTIAL — `VNextIngestCoordinator` implements Telegram commit before derived index; current `/ingest` is intentionally not wired yet |
+| D-002 | `2882598210f43001c9a777416369c5bb9b6106bf` | GitHub Actions `TGS CI` run #39 SUCCESS | PARTIAL — Operation Ledger, canonical request hash, idempotency conflict, PostgreSQL schema/adapter implemented; concrete DB client/runtime wiring pending |
+| D-024 | `2882598210f43001c9a777416369c5bb9b6106bf` | GitHub Actions `TGS CI` run #39 SUCCESS | PARTIAL — ambiguous provider acknowledgement state and no-blind-retry behavior implemented; reconciliation worker pending |
+| D-003..D-023 except D-024, D-025 | PENDING | PENDING | NOT_IMPLEMENTED |
 
-Each implementation change updates this table or an implementation tracking document without rewriting the original Delta reason.
+Implementation files in the first correctness slice:
+
+- `src/control/operation-ledger.ts`
+- `src/control/postgres-operation-ledger.ts`
+- `src/control/operation-ledger.test.ts`
+- `src/control/postgres-operation-ledger.test.ts`
+- `src/ingest/hash.ts`
+- `src/ingest/vnext-pipeline.ts`
+- `src/ingest/vnext-pipeline.test.ts`
+- `migrations/0001_vnext_operation_ledger.sql`
+
+The implementation deliberately does not alter current main/runtime, current Bot/Group resources, or the legacy HTTP route wiring.
 
 ## 9. Documentation Gate
 
