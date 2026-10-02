@@ -70,11 +70,12 @@ test("vNext ingest resolves generic route, passes scheduler context and commits 
   const indexer: EventIndexWriter = {
     async add(document) {
       order.push("index");
-      assert.equal(document.telegram_message_id, locator.messageId);
       assert.equal(document.tenant_id, "tenant-a");
       assert.equal(document.namespace_id, "logs");
       assert.equal(document.route_key, "route-x");
       assert.equal("project_id" in document, false);
+      assert.equal("telegram_message_id" in document, false);
+      assert.equal("chat_id" in document, false);
     },
   };
   const coordinator = new VNextIngestCoordinator(
