@@ -257,9 +257,6 @@ export class PostgresVNextObjectReplicaStore {
          HAVING count(*) = t.chunk_count
             AND count(*) = (SELECT count(*) FROM input)
             AND bool_and(i.bytes = p.bytes AND i.sha256 = p.sha256)
-       ), removed AS (
-         DELETE FROM tgs_object_replica_chunks c USING checked x
-         WHERE c.replica_id = x.replica_id
        )
        INSERT INTO tgs_object_replica_chunks (
          replica_id, chunk_index, bytes, sha256, provider_id, bot_slot_id, chat_id,
@@ -269,6 +266,16 @@ export class PostgresVNextObjectReplicaStore {
               i.chat_id, i.message_thread_id, i.message_id, i.telegram_file_id,
               i.telegram_file_unique_id
        FROM checked x CROSS JOIN input i
+       ON CONFLICT (replica_id, chunk_index) DO UPDATE SET
+         bytes = EXCLUDED.bytes,
+         sha256 = EXCLUDED.sha256,
+         provider_id = EXCLUDED.provider_id,
+         bot_slot_id = EXCLUDED.bot_slot_id,
+         chat_id = EXCLUDED.chat_id,
+         message_thread_id = EXCLUDED.message_thread_id,
+         message_id = EXCLUDED.message_id,
+         telegram_file_id = EXCLUDED.telegram_file_id,
+         telegram_file_unique_id = EXCLUDED.telegram_file_unique_id
        RETURNING replica_id`,
       [replicaId, chunksJson(chunks)],
     );
