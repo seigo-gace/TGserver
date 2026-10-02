@@ -48,7 +48,7 @@ function manifest(): VNextObjectManifest {
 }
 
 test("object registration is scoped to active tenant and namespace", async () => {
-  const sql = new ScriptedSql([[]]);
+  const sql = new ScriptedSql([[], []]);
   const store = new PostgresVNextObjectStore(sql);
   await assert.rejects(
     () => store.registerObject({
@@ -64,9 +64,9 @@ test("object registration is scoped to active tenant and namespace", async () =>
 });
 
 test("stage version writes version and all physical chunk locators in one locked SQL statement", async () => {
-  const sql = new ScriptedSql([[[
+  const sql = new ScriptedSql([[
     { object_id: objectId, version: "1", inserted_chunk_count: "1" },
-  ]].flat()]);
+  ]]);
   const store = new PostgresVNextObjectStore(sql);
   const staged = await store.stageVersion({
     tenantId: "tenant-a",
@@ -84,7 +84,7 @@ test("stage version writes version and all physical chunk locators in one locked
 });
 
 test("commit version verifies durable chunk count and byte sum before atomic visibility", async () => {
-  const sql = new ScriptedSql([[[
+  const sql = new ScriptedSql([[
     {
       object_id: objectId,
       tenant_id: "tenant-a",
@@ -93,7 +93,7 @@ test("commit version verifies durable chunk count and byte sum before atomic vis
       state: "ACTIVE",
       current_version: "1",
     },
-  ]].flat()]);
+  ]]);
   const store = new PostgresVNextObjectStore(sql);
   const committed = await store.commitVersion({
     tenantId: "tenant-a",
