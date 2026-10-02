@@ -12,6 +12,21 @@ VPS (Virtual Private Server) は一時的な処理層として機能し、ログ
 *   **ステータス**: 設計確定済み、Phase 2a 実装進行中
 *   **親プロジェクト**: LibralCore
 
+### vNext強化Branch（設計中・現行Runtime未反映）
+
+`feat/tgserver-vnext-capability-20261002`では、現行main/runtimeを変更せずTGserverの汎用Event / Object / Search / Recovery / Commercial API基盤への強化を設計・開発します。
+
+- 完全追加改善設計: `docs/VNEXT_ADDITIONAL_IMPROVEMENT_DESIGN.md`
+- v1.5/currentとの差分: `docs/VNEXT_DESIGN_DELTA.md`
+- Telegram最新Capability監査: `docs/VNEXT_TELEGRAM_CAPABILITY_AUDIT_2026-10-02.md`
+- 公開Source/再利用調査: `docs/VNEXT_PUBLIC_REFERENCE_SURVEY_2026-10-02.md`
+- API-first初期構成: `docs/VNEXT_BOOTSTRAP_TOPOLOGY.md`
+- Commercial API設計: `docs/VNEXT_COMMERCIAL_API_BASELINE.md`
+- 外部販売Control Plane境界: `docs/VNEXT_SALES_CONTROL_PLANE_CONTRACT.md`
+- Turn/Decision履歴: `docs/VNEXT_DECISION_LOG_2026-10-02.md`
+
+vNextは現時点で**Design Baseline**です。Source実装・実Telegram E2E・Benchmark・Handover・切替は未完で、main merge / Deploy / Runtime switch / 現行Bot・Group変更は行っていません。
+
 ## はじめに (主要ドキュメント)
 
 TGserverを理解し、利用するために、以下のドキュメントを順に参照してください。
@@ -22,7 +37,11 @@ TGserverを理解し、利用するために、以下のドキュメントを順
 4.  `docs/DESIGN_DECISIONS.md`
 5.  `AGENT.md`
 
+vNext Branchで作業する場合は上記Current Authorityを読んだ後、`docs/VNEXT_ADDITIONAL_IMPROVEMENT_DESIGN.md`と`docs/VNEXT_DESIGN_DELTA.md`を追加Authorityとして読みます。
+
 ## 重要な固定設定と制約
+
+以下はcurrent v1.5/runtime側の制約です。vNext Target値は実測・Benchmarkなしにこの表へ上書きしません。
 
 | 項目                 | 値                                      |
 | :------------------- | :-------------------------------------- |
@@ -58,9 +77,11 @@ TGS_ALLOW_HOST_START=1 npm run dev
 
 ## セキュリティと運用に関する注意
 
-`TELEGRAM_APP_STORAGE_CHAT_ID` は Astera App のユーザ向けストレージ専用 private Forum グループ ID です。システムログ用の `TELEGRAM_CHAT_ID`（G001 等）とは用途が異なり、severity topic や ingest レーンとは混在させません。Astera App から TGserver 経由でユーザーストレージを扱う際は `UserStorageService` がこの環境変数を参照します。
+以下はcurrent実装の互換境界です。vNext CoreではConsumer固有モデルを汎用Tenant / Namespace / Routeへ置き換えるTarget Designですが、完成・Migration承認前にcurrent経路を削除しません。
 
-ユーザストレージは **1 Telegram forum topic = 1 user** をコードで強制します。topic 名は `sha256(userId)` 由来（`U-<先頭16hex>`）で `UserStorageService` が作成・Redis にマッピングします。`storage-registry.json` は system log / ingest 用であり、ユーザストレージの topic 解決には使いません。
+`TELEGRAM_APP_STORAGE_CHAT_ID` は現行ユーザ向けストレージ専用 private Forum グループ ID です。システムログ用の `TELEGRAM_CHAT_ID`（G001 等）とは用途が異なり、severity topic や ingest レーンとは混在させません。現行User Storage経路では `UserStorageService` がこの環境変数を参照します。
+
+現行ユーザストレージは **1 Telegram forum topic = 1 user** をコードで強制します。topic 名は `sha256(userId)` 由来（`U-<先頭16hex>`）で `UserStorageService` が作成・Redis にマッピングします。`storage-registry.json` は system log / ingest 用であり、現行ユーザストレージの topic 解決には使いません。
 
 *   `.env`ファイルはGitリポジトリに含めないでください。
 *   Bot Token、APIキー、SSH秘密鍵などの機密情報をコード、ログ、KB（知識ベース）に直接記述しないでください。
