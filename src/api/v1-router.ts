@@ -1,5 +1,9 @@
 import { Router } from "express";
 import {
+  createV1ControlRouter,
+  V1ControlApi,
+} from "./v1-control";
+import {
   createV1EventRouter,
   V1EventApi,
 } from "./v1-events";
@@ -8,13 +12,13 @@ import {
   V1ObjectApi,
 } from "./v1-objects";
 import {
+  createV1OperationalRouter,
+  V1OperationalApi,
+} from "./v1-operational";
+import {
   createV1EventSearchRouter,
   V1EventSearchApi,
 } from "./v1-search";
-import {
-  createV1ControlRouter,
-  V1ControlApi,
-} from "./v1-control";
 import { VNextRuntimeGate } from "../runtime/vnext-runtime";
 
 export type V1ApiBundle = {
@@ -22,6 +26,7 @@ export type V1ApiBundle = {
   objects: V1ObjectApi;
   search: V1EventSearchApi;
   control: V1ControlApi;
+  operational: V1OperationalApi;
   maxObjectBytes: number;
 };
 
@@ -37,6 +42,7 @@ export type V1MountResult = {
 /** Builds the canonical v1 HTTP surface from already-composed services. */
 export function createV1Router(bundle: V1ApiBundle): Router {
   const router = Router();
+  router.use(createV1OperationalRouter(bundle.operational));
   router.use(createV1EventRouter(bundle.events));
   router.use(createV1EventSearchRouter(bundle.search));
   router.use(createV1ObjectRouter(bundle.objects, bundle.maxObjectBytes));

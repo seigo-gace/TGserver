@@ -4,6 +4,7 @@ import { Router } from "express";
 import { V1ControlApi } from "./v1-control";
 import { V1EventApi } from "./v1-events";
 import { V1ObjectApi } from "./v1-objects";
+import { V1OperationalApi } from "./v1-operational";
 import { V1EventSearchApi } from "./v1-search";
 import {
   createV1Router,
@@ -17,6 +18,7 @@ function bundle(): V1ApiBundle {
     objects: {} as V1ObjectApi,
     search: {} as V1EventSearchApi,
     control: {} as V1ControlApi,
+    operational: {} as V1OperationalApi,
     maxObjectBytes: 1024,
   };
 }
