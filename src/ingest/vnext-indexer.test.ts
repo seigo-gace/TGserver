@@ -46,7 +46,6 @@ const document: VNextEventDocument = {
   message: "hello",
   timestamp: "2026-10-03T00:00:00.000Z",
   hash: "hash-1",
-  telegram_message_id: 901,
 };
 
 test("vNext index settings use generic tenant namespace route dimensions", async () => {
@@ -70,7 +69,9 @@ test("vNext index writer persists only generic document fields", async () => {
   await writer.add(document);
   assert.deepEqual(client.idx.added, [[document]]);
   assert.equal("project_id" in client.idx.added[0][0], false);
+  assert.equal("telegram_message_id" in client.idx.added[0][0], false);
   assert.equal("chat_id" in client.idx.added[0][0], false);
+  assert.equal("message_id" in client.idx.added[0][0], false);
 });
 
 test("existing index is tolerated but unrelated initialization errors fail closed", async () => {
