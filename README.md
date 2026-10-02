@@ -12,12 +12,12 @@ VPS (Virtual Private Server) は一時的な処理層として機能し、ログ
 *   **ステータス**: 設計確定済み、Phase 2a 実装進行中
 *   **親プロジェクト**: LibralCore
 
-### vNext強化Branch（設計中・現行Runtime未反映）
+### vNext強化Branch（実装開始・現行Runtime未反映）
 
-`feat/tgserver-vnext-capability-20261002`では、現行main/runtimeを変更せずTGserverの汎用Event / Object / Search / Recovery / Commercial API基盤への強化を設計・開発します。
+`feat/tgserver-vnext-capability-20261002`では、現行main/runtimeを変更せずTGserverの汎用Event / Object / Search / Recovery / Commercial API基盤への強化を設計・実装します。
 
 - 完全追加改善設計: `docs/VNEXT_ADDITIONAL_IMPROVEMENT_DESIGN.md`
-- v1.5/currentとの差分: `docs/VNEXT_DESIGN_DELTA.md`
+- v1.5/currentとの差分・実装追跡: `docs/VNEXT_DESIGN_DELTA.md`
 - Telegram最新Capability監査: `docs/VNEXT_TELEGRAM_CAPABILITY_AUDIT_2026-10-02.md`
 - 公開Source/再利用調査: `docs/VNEXT_PUBLIC_REFERENCE_SURVEY_2026-10-02.md`
 - API-first初期構成: `docs/VNEXT_BOOTSTRAP_TOPOLOGY.md`
@@ -25,7 +25,24 @@ VPS (Virtual Private Server) は一時的な処理層として機能し、ログ
 - 外部販売Control Plane境界: `docs/VNEXT_SALES_CONTROL_PLANE_CONTRACT.md`
 - Turn/Decision履歴: `docs/VNEXT_DECISION_LOG_2026-10-02.md`
 
-vNextは現時点で**Design Baseline**です。Source実装・実Telegram E2E・Benchmark・Handover・切替は未完で、main merge / Deploy / Runtime switch / 現行Bot・Group変更は行っていません。
+#### vNext実装済みの最初のCorrectness Foundation
+
+- Operation Ledger state machine
+- canonical request hash / idempotency conflict detection
+- exact Telegram Locator validation
+- PostgreSQL Operation Ledger schema
+- PostgreSQL Ledger Adapter（generic SQL executor境界）
+- Telegram commit → Derived Indexの順序を強制する`VNextIngestCoordinator`
+- ambiguous provider acknowledgement時のno-blind-retry
+- Telegram commit済み・Index失敗時のIndex-only retry
+- runtime Secretを読まないPure `ingest/hash.ts`
+- focused unit/contract tests
+
+Implementation source SHA `2882598210f43001c9a777416369c5bb9b6106bf` はGitHub Actions `TGS CI` run #39でSUCCESS。既存Storage Testを含めてPASSしています。
+
+ただし、**vNextはまだRuntime未接続**です。具体的なPostgreSQL client接続、Migration実行、Telegram Provider/Batcher Adapter、Reconciliation worker、`/v1` API、実Telegram E2E、Benchmark、Handover、切替は未完です。current `/ingest` / user storage runtimeは変更していません。
+
+main merge / Deploy / Runtime switch / 現行Bot・Group変更は行っていません。Draft PR #8で隔離して検証しています。
 
 ## はじめに (主要ドキュメント)
 
