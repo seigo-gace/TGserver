@@ -16,7 +16,6 @@ export type VNextEventDocument = {
   message: string;
   timestamp: string;
   hash: string;
-  telegram_message_id?: number;
 };
 
 export class VNextEventValidationError extends Error {
