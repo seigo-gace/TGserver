@@ -129,7 +129,7 @@ function requireLocator(record: OperationRecord): TelegramLocator | null {
  * 3) persist DELIVERING before provider I/O;
  * 4) await Telegram/provider acknowledgement;
  * 5) persist TELEGRAM_COMMITTED + exact locator;
- * 6) write derived index;
+ * 6) write derived index without Telegram physical locator fields;
  * 7) persist COMPLETED.
  *
  * If a process dies while DELIVERING, a subsequent duplicate must not blindly
@@ -342,7 +342,6 @@ export class VNextIngestCoordinator {
       message: input.entry.message,
       timestamp: input.entry.timestamp,
       hash,
-      telegram_message_id: locator.messageId,
     };
 
     try {
