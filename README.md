@@ -12,7 +12,7 @@ VPS (Virtual Private Server) は一時的な処理層として機能し、ログ
 *   **ステータス**: 設計確定済み、Phase 2a 実装進行中
 *   **親プロジェクト**: LibralCore
 
-### vNext強化Branch（実装開始・現行Runtime未反映）
+### vNext強化Branch（実装進行中・現行Runtime未反映）
 
 `feat/tgserver-vnext-capability-20261002`では、現行main/runtimeを変更せずTGserverの汎用Event / Object / Search / Recovery / Commercial API基盤への強化を設計・実装します。
 
@@ -25,22 +25,29 @@ VPS (Virtual Private Server) は一時的な処理層として機能し、ログ
 - 外部販売Control Plane境界: `docs/VNEXT_SALES_CONTROL_PLANE_CONTRACT.md`
 - Turn/Decision履歴: `docs/VNEXT_DECISION_LOG_2026-10-02.md`
 
-#### vNext実装済みの最初のCorrectness Foundation
+#### vNext実装済みのCorrectness / Reconciliation Foundation
 
 - Operation Ledger state machine
 - canonical request hash / idempotency conflict detection
 - exact Telegram Locator validation
 - PostgreSQL Operation Ledger schema
 - PostgreSQL Ledger Adapter（generic SQL executor境界）
+- stale `DELIVERING` / `AMBIGUOUS_PROVIDER_ACK` recovery query
 - Telegram commit → Derived Indexの順序を強制する`VNextIngestCoordinator`
 - ambiguous provider acknowledgement時のno-blind-retry
 - Telegram commit済み・Index失敗時のIndex-only retry
+- evidence-based `OperationReconciler`
+  - explicit `COMMITTED` evidenceだけでTelegram commit確定
+  - explicit `NOT_COMMITTED` evidenceだけでretryable化
+  - `UNKNOWN` / resolver errorでは状態を推測変更しない
+  - concurrent worker更新はCAS raceとして上書きしない
 - runtime Secretを読まないPure `ingest/hash.ts`
-- focused unit/contract tests
+- focused unit/contract/reconciliation tests
 
-Implementation source SHA `2882598210f43001c9a777416369c5bb9b6106bf` はGitHub Actions `TGS CI` run #39でSUCCESS。既存Storage Testを含めてPASSしています。
+First correctness source SHA `2882598210f43001c9a777416369c5bb9b6106bf` はGitHub Actions `TGS CI` run #39でSUCCESS。
+Reconciliation source SHA `6ae1afd5c802548b08b16f03e50ee300cf099dd4` は`TGS CI` run #50でSUCCESS。`npm ci` / `npm test`を含むJob全体がPASSしています。
 
-ただし、**vNextはまだRuntime未接続**です。具体的なPostgreSQL client接続、Migration実行、Telegram Provider/Batcher Adapter、Reconciliation worker、`/v1` API、実Telegram E2E、Benchmark、Handover、切替は未完です。current `/ingest` / user storage runtimeは変更していません。
+ただし、**vNextはまだRuntime未接続**です。Concrete PostgreSQL client接続、Migration実行、Telegram Provider/Batcher Commit Receipt Adapter、Concrete Telegram Evidence Resolver、Reconciliation Scheduler、`/v1` API、実Telegram E2E、Benchmark、Handover、切替は未完です。current `/ingest` / user storage runtimeは変更していません。
 
 main merge / Deploy / Runtime switch / 現行Bot・Group変更は行っていません。Draft PR #8で隔離して検証しています。
 
