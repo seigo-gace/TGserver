@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { resolve } from "node:path";
 import { SqlExecutor, SqlQueryResult } from "../control/postgres-operation-ledger";
+import { PostgresProviderBotRegistry } from "../providers/postgres-provider-registry";
 import {
   PostgresRoutingRegistry,
   RoutingRegistryConflictError,
@@ -120,6 +121,9 @@ const IDS = {
 
 async function resetDatabase(): Promise<void> {
   await psql(`
+    DROP TABLE IF EXISTS tgs_group_bot_slots CASCADE;
+    DROP TABLE IF EXISTS tgs_bot_slots CASCADE;
+    DROP TABLE IF EXISTS tgs_providers CASCADE;
     DROP TABLE IF EXISTS tgs_topic_provision_attempts CASCADE;
     DROP TABLE IF EXISTS tgs_topic_generations CASCADE;
     DROP TABLE IF EXISTS tgs_routes CASCADE;
@@ -128,7 +132,8 @@ async function resetDatabase(): Promise<void> {
   `);
   const migration3 = await readFile(resolve(process.cwd(), "migrations/0003_vnext_routing_registry.sql"), "utf8");
   const migration4 = await readFile(resolve(process.cwd(), "migrations/0004_vnext_topic_provision_attempts.sql"), "utf8");
-  await psql(`${migration3}\n${migration4}`);
+  const migration5 = await readFile(resolve(process.cwd(), "migrations/0005_vnext_provider_bot_registry.sql"), "utf8");
+  await psql(`${migration3}\n${migration4}\n${migration5}`);
 }
 
 async function seed(sql: SqlExecutor): Promise<void> {
@@ -337,4 +342,72 @@ test("real PostgreSQL topic journal preserves safe retry and reconciliation evid
   const done = await journal.markActivated(IDS.attempt);
   assert.equal(done.state, "ACTIVATED");
   assert.equal((await journal.listReconciliationCandidates(10)).length, 0);
+});
+
+test("real PostgreSQL provider/bot pool stores capability facts, secret refs, assignments and cooldown", { skip }, async () => {
+  await resetDatabase();
+  const sql = new PsqlExecutor();
+  await seed(sql);
+  const registry = new PostgresProviderBotRegistry(sql);
+
+  const provider = await registry.registerProvider({
+    providerId: "hosted-a",
+    mode: "HOSTED_BOT_API",
+  });
+  assert.equal(provider.state, "VERIFYING");
+
+  const verified = await registry.recordProviderVerification({
+    providerId: "hosted-a",
+    expectedRevision: 0,
+    capabilities: {
+      schemaVersion: 1,
+      supportsTopicManagement: true,
+      supportsBatchDelete: true,
+      supportsKnownLocatorLookup: false,
+      maxUploadBytes: 10_000_000,
+    },
+    verifiedAt: "2026-10-02T10:00:00.000Z",
+  });
+  assert.equal(verified.capabilityRevision, 1);
+  assert.equal((await registry.activateProvider("hosted-a")).state, "ACTIVE");
+
+  for (const botSlotId of ["bot-a-vnext", "bot-b-vnext"]) {
+    const slot = await registry.registerBotSlot({
+      botSlotId,
+      providerId: "hosted-a",
+      credentialRef: `vault:tgs/vnext/${botSlotId}`,
+    });
+    assert.equal(slot.state, "VERIFYING");
+    assert.equal((await registry.activateBotSlot(botSlotId)).state, "ACTIVE");
+    await registry.assignBotSlotToGroup({ groupId: IDS.group, botSlotId });
+  }
+
+  let eligible = await registry.listEligibleBotSlotsForGroup(
+    IDS.group,
+    "2026-10-02T10:10:00.000Z",
+  );
+  assert.deepEqual(eligible.map((slot) => slot.botSlotId), ["bot-a-vnext", "bot-b-vnext"]);
+  assert.equal(eligible[0].capabilities.supportsTopicManagement, true);
+  assert.match(eligible[0].credentialRef, /^vault:/);
+
+  await registry.recordBotCooldown({
+    botSlotId: "bot-a-vnext",
+    cooldownUntil: "2026-10-02T10:30:00.000Z",
+    errorCode: "TELEGRAM_429",
+  });
+  eligible = await registry.listEligibleBotSlotsForGroup(
+    IDS.group,
+    "2026-10-02T10:20:00.000Z",
+  );
+  assert.deepEqual(eligible.map((slot) => slot.botSlotId), ["bot-b-vnext"]);
+
+  await registry.clearBotCooldown({
+    botSlotId: "bot-a-vnext",
+    healthyAt: "2026-10-02T10:21:00.000Z",
+  });
+  eligible = await registry.listEligibleBotSlotsForGroup(
+    IDS.group,
+    "2026-10-02T10:22:00.000Z",
+  );
+  assert.deepEqual(eligible.map((slot) => slot.botSlotId), ["bot-a-vnext", "bot-b-vnext"]);
 });
