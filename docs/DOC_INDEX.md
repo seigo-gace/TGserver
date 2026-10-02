@@ -11,7 +11,8 @@
 - `docs/VNEXT_TELEGRAM_CAPABILITY_AUDIT_2026-10-02.md` — 2026-10-02時点Telegram公式仕様・current code・Gap監査
 - `docs/VNEXT_ARCHITECTURE_BASELINE.md` — Consumer非依存vNext Architecture Baseline。機能選定完了まではDRAFT
 - `docs/VNEXT_PUBLIC_REFERENCE_SURVEY_2026-10-02.md` — 公開GitHubのTelegram Storage/API/Recovery/Protocol実装と隣接Storage Architecture比較
-- `docs/VNEXT_COMMERCIAL_API_BASELINE.md` — TGserver汎用API販売を前提にしたNative API、Tenancy、Provider、Ledger、Metering、Control/Data Plane DRAFT
+- `docs/VNEXT_COMMERCIAL_API_BASELINE.md` — TGserver汎用API販売を前提にしたNative API、Tenancy、Provider、Ledger、運用Telemetry、Control/Data Plane DRAFT
+- `docs/VNEXT_BOOTSTRAP_TOPOLOGY.md` — API-first管理契約、初期7 Group、vNext専用2 Bot、Group登録/Topic/Route/Failover API、開発隔離のDRAFT
 
 > vNext文書は現行main/v1.5稼働正本を上書きしない。完成・検証・Master承認後に正式切替範囲を確定する。
 
