@@ -7,6 +7,11 @@ export type ObjectRouteBinding = {
   routeKey: string;
 };
 
+export type ObjectRouteBindingResult = {
+  created: boolean;
+  binding: ObjectRouteBinding;
+};
+
 export class ObjectRouteBindingConflictError extends Error {
   constructor(public readonly code: string) {
     super(code);
@@ -43,6 +48,10 @@ export class PostgresObjectRouteBindingStore {
   constructor(private readonly sql: SqlExecutor) {}
 
   async bind(input: ObjectRouteBinding): Promise<ObjectRouteBinding> {
+    return (await this.bindWithStatus(input)).binding;
+  }
+
+  async bindWithStatus(input: ObjectRouteBinding): Promise<ObjectRouteBindingResult> {
     const objectId = uuid(input.objectId, "OBJECT_ID_INVALID");
     const tenantId = text(input.tenantId, "TENANT_ID_REQUIRED");
     const namespaceId = text(input.namespaceId, "NAMESPACE_ID_REQUIRED");
@@ -62,13 +71,13 @@ export class PostgresObjectRouteBindingStore {
        RETURNING object_id, tenant_id, namespace_id, route_key`,
       [objectId, tenantId, namespaceId, routeKey],
     );
-    if (inserted.rows[0]) return fromRow(inserted.rows[0]);
+    if (inserted.rows[0]) return { created: true, binding: fromRow(inserted.rows[0]) };
     const existing = await this.get({ objectId, tenantId, namespaceId });
     if (!existing) throw new ObjectRouteBindingConflictError("OBJECT_ROUTE_BIND_TARGET_INVALID");
     if (existing.routeKey !== routeKey) {
       throw new ObjectRouteBindingConflictError("OBJECT_ROUTE_BIND_MISMATCH");
     }
-    return existing;
+    return { created: false, binding: existing };
   }
 
   async get(input: {
