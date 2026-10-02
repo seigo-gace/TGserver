@@ -263,7 +263,7 @@ Implementation source SHA `2882598210f43001c9a777416369c5bb9b6106bf` then passed
 - Real PostgreSQL runtime: NOT_CONNECTED.
 - Migration execution: NOT_EXECUTED.
 - Telegram Provider/Batcher runtime adapter: NOT_CONNECTED.
-- Reconciliation worker: NOT_IMPLEMENTED.
+- Reconciliation worker: NOT_IMPLEMENTED at this first slice.
 - `/v1` Native API: NOT_IMPLEMENTED.
 - real Telegram vNext E2E: NOT_EXECUTED.
 
@@ -277,4 +277,33 @@ Implementation source SHA `2882598210f43001c9a777416369c5bb9b6106bf` then passed
 - Current Bot/Group mutation: NONE.
 - New Telegram provider resources: NONE.
 
-Next implementation slice is concrete PostgreSQL runtime/client wiring behind an explicit vNext boundary, then provider/batcher commit-receipt adapter and reconciliation worker. Runtime/Telegram resource mutation remains behind the explicit approval boundary.
+## 2026-10-02 — evidence-based reconciliation core implemented
+
+Implementation continued in the same isolated vNext PR after the first correctness slice passed.
+
+- `OperationLedger` gained a bounded, deterministic state-query contract for recovery work.
+- `PostgresOperationLedger.list()` selects stale states by state set + optional `updatedBefore`, ordered by `updated_at, operation_id`, with bounded limit.
+- `src/reconcile/operation-reconciler.ts` was added.
+- Recovery candidates are limited to uncertain `DELIVERING` and `AMBIGUOUS_PROVIDER_ACK` operations.
+- Provider evidence contract returns exactly one of `COMMITTED`, `NOT_COMMITTED`, or `UNKNOWN`.
+- `COMMITTED` evidence requires an exact validated Telegram locator and moves the operation to `TELEGRAM_COMMITTED`.
+- `NOT_COMMITTED` evidence moves the operation to `FAILED_RETRYABLE`.
+- `UNKNOWN` evidence leaves durable state unchanged.
+- Provider evidence resolver failures leave durable state unchanged.
+- Concurrent worker state changes are handled as CAS races and are not overwritten.
+- The core does not infer provider outcome from timeout/error strings.
+
+Focused reconciliation tests cover committed evidence, explicit non-commit evidence, unknown evidence, resolver failure and concurrent-race behavior.
+
+Source SHA `6ae1afd5c802548b08b16f03e50ee300cf099dd4` passed GitHub Actions `TGS CI` run #50. The GitHub Actions build job completed SUCCESS including `npm ci` and `npm test`.
+
+Still pending by design:
+
+- Concrete PostgreSQL driver/runtime wiring and migration execution.
+- Concrete Telegram Provider Evidence Resolver.
+- Reconciliation scheduler/worker loop.
+- Provider/Batcher commit receipt integration.
+- `/v1` API and runtime feature gate.
+- real Telegram vNext E2E and benchmark.
+
+Safety boundary remains unchanged: main merge NO, deploy NONE, runtime switch NONE, current Bot/Group mutation NONE, Secret change NONE.
