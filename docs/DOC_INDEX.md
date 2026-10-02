@@ -20,6 +20,7 @@
 - `docs/VNEXT_COMMERCIAL_API_BASELINE.md` — TGserver汎用API販売を前提にしたNative API、Tenancy、Provider、Ledger、運用Telemetry、Control/Data Plane DRAFT
 - `docs/VNEXT_BOOTSTRAP_TOPOLOGY.md` — API-first管理契約、初期7 Group、vNext専用2 Bot、Group登録/Topic/Route/Failover API、開発隔離
 - `docs/VNEXT_SALES_CONTROL_PLANE_CONTRACT.md` — 外部Applicationを販売入口とし、TGserverが購入後の汎用Provisioning/Entitlement/Credential/Route APIを担う境界契約
+- `docs/VNEXT_CREDENTIAL_RUNTIME_WIRING.md` — `credential_ref`→server-local Secret→Hosted sender境界。vNext Bot A/Bのenv参照、Secret非永続化、Runtime接続境界を定義
 - `docs/VNEXT_DECISION_LOG_2026-10-02.md` — vNext各substantive turnの決定・境界・未完事項を追記するDecision/Turn Log
 
 > vNext文書は現行main/v1.5稼働正本を履歴消去で上書きしない。Current source、v1.5 Baseline、vNext Delta、vNext Targetを分離する。Source実装・Test・Deploy・Runtime切替は各DocumentのDesign状態とは別に判定する。
