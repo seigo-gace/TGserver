@@ -135,3 +135,15 @@
 - **現行影響:** main変更なし / Mergeなし / Deployなし / Runtime切替なし / current `/ingest` wiring変更なし / 現行Bot・Group変更なし / PostgreSQL起動なし / Secret変更なし。
 - **未完:** Concrete PostgreSQL client/runtime wiring、migration実行、Telegram Provider/Batcher receipt adapter、Reconciliation worker、`/v1` Native API、Generic Registry/Route、Hierarchical Scheduler、Object/Manifest v2、Replica/Cache、実Telegram vNext E2E、Benchmark、Security/License Release Gate、Handover、Cutover承認。
 - **次回作業:** Runtimeへ直接切替えず、vNext専用PostgreSQL wiring→Provider commit receipt adapter→Reconciliation workerの順に実装し、各SliceをCIで閉じる。
+
+
+### 2026-10-02（vNext Evidence-based Reconciliation Core実装）
+
+- **作業内容:** First Correctness Sliceに続き、`DELIVERING` / `AMBIGUOUS_PROVIDER_ACK`の不確定Operationを証拠ベースで解決するReconciliation Coreを実装。推測再送・推測確定を禁止したまま、Durable Ledgerからstale operationを抽出してProvider Evidenceへ接続できる境界を作った。
+- **変更ファイル:** `src/control/operation-ledger.ts` / `src/control/postgres-operation-ledger.ts` / `src/control/postgres-operation-ledger.test.ts` / `src/reconcile/operation-reconciler.ts` / `src/reconcile/operation-reconciler.test.ts` / `package.json` / `README.md` / `docs/STRUCTURE.md` / `docs/VNEXT_DESIGN_DELTA.md` / `docs/VNEXT_DECISION_LOG_2026-10-02.md` / `docs/WORK_REPORT.md`。
+- **実装:** Ledgerにbounded/deterministic `list()`を追加。PostgreSQLではState Set、optional `updatedBefore`、limitでRecovery対象を抽出し`updated_at, operation_id`順に処理。`ProviderEvidenceResolver`は`COMMITTED` / `NOT_COMMITTED` / `UNKNOWN`だけを返す契約。`COMMITTED`のみexact Locator付きで`TELEGRAM_COMMITTED`、`NOT_COMMITTED`のみ`FAILED_RETRYABLE`、`UNKNOWN`とResolver ErrorはState不変。Concurrent worker更新はCAS raceとして扱い上書きしない。
+- **Test:** committed evidence、explicit non-commit、unknown evidence、resolver failure、concurrent state raceを追加。PostgreSQL stale recovery queryのContract Testも追加。
+- **検証:** Source SHA `6ae1afd5c802548b08b16f03e50ee300cf099dd4`、GitHub Actions `TGS CI` run #50 build job=`SUCCESS`。`npm ci`=`PASS`、`npm test`=`PASS`、新Reconciliation Test＋既存Testを同一GateでPASS。
+- **現行影響:** main変更なし / Mergeなし / Deployなし / Runtime切替なし / 現行Bot・Group変更なし / PostgreSQL起動なし / Secret変更なし。
+- **未完:** Concrete PostgreSQL driver/runtime wiring、Migration実行、Concrete Telegram Provider Evidence Resolver、Reconciliation Scheduler/Worker Loop、Provider/Batcher Commit Receipt Adapter、`/v1` API、実Telegram vNext E2E、Benchmark。
+- **次回作業:** Provider/BatcherがExact Telegram Message Locatorを返すCommit Receipt境界を実装し、そのReceiptとReconciliation Evidence Resolverを同じProvider abstractionへ接続する。Runtime resource変更は引き続き承認境界を維持する。
