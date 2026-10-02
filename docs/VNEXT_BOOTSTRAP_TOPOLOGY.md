@@ -40,6 +40,20 @@ Create seven new Telegram forum supergroups for vNext. Current main/runtime grou
 | `TGS-VN-SPARE-01` | unassigned hot spare capacity | STANDBY |
 | `TGS-VN-SPARE-02` | unassigned hot spare capacity | STANDBY |
 
+### 3.1 Created Telegram resources / observed chat IDs
+
+As of 2026-10-02 22:34 JST, Master reported the following Telegram supergroups as created. These are bootstrap evidence and are not yet an activation result. Forum state, Bot A/B membership and administrator capabilities must be verified separately before Registry activation.
+
+| Logical ID | Telegram chat ID | Bootstrap state |
+|---|---:|---|
+| `TGS-VN-OPS-01` | `-1004328917736` | CREATED / VERIFY_PENDING |
+| `TGS-VN-EVENT-01` | `-1003921210114` | CREATED / VERIFY_PENDING |
+| `TGS-VN-OBJECT-01` | `-1003909135302` | CREATED / VERIFY_PENDING |
+| `TGS-VN-REPLICA-01` | `-1003910948105` | CREATED / VERIFY_PENDING |
+| `TGS-VN-TEST-01` | `-1003904182050` | CREATED / VERIFY_PENDING |
+| `TGS-VN-SPARE-01` | `-1004355477290` | CREATED / VERIFY_PENDING |
+| `TGS-VN-SPARE-02` | `-1004422263579` | CREATED / VERIFY_PENDING |
+
 Why separate groups:
 
 - Telegram rate/flood control has destination/chat dimensions; object traffic must not starve event/control traffic.
