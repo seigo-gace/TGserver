@@ -27,7 +27,7 @@ class FakeSession implements SqlSession {
       throw new Error("forced migration failure");
     }
     if (compact.startsWith("SELECT migration_id, checksum_sha256")) {
-      return { rows: this.existing.map((row) => ({ ...row })) as T[] };
+      return { rows: this.existing.map((row) => ({ ...row })) as unknown as T[] };
     }
     return { rows: [] };
   }
