@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { TelegramLocator } from "../../control/operation-ledger";
-import { LogEntry } from "../../types";
+import { VNextEventEntry } from "../../ingest/vnext-event";
 import { ProviderReceiptStore } from "../provider-receipt-store";
 import { ProviderDeliveryError } from "../provider-errors";
 import { EligibleBotSlot } from "../provider-registry";
@@ -13,8 +13,7 @@ import {
 } from "../../ingest/vnext-pipeline";
 import { ProviderPoolTelegramEventCommitter } from "./provider-pool-event-committer";
 
-const entry: LogEntry = {
-  project_id: "legacy-index-field",
+const entry: VNextEventEntry = {
   severity: "info",
   message: "provider pool event",
   timestamp: "2026-10-02T12:00:00.000Z",

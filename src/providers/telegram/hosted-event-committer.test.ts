@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { TelegramLocator } from "../../control/operation-ledger";
-import { LogEntry, RoutingDestination } from "../../types";
+import { VNextEventEntry } from "../../ingest/vnext-event";
+import { RoutingDestination } from "../../types";
 import { ProviderDeliveryError } from "../provider-errors";
 import { ProviderReceiptStore } from "../provider-receipt-store";
 import {
@@ -9,8 +10,7 @@ import {
   HostedTelegramEventCommitter,
 } from "./hosted-event-committer";
 
-const entry: LogEntry = {
-  project_id: "P900",
+const entry: VNextEventEntry = {
   severity: "info",
   message: "hello",
   timestamp: "2026-10-02T09:00:00.000Z",
@@ -19,7 +19,7 @@ const entry: LogEntry = {
 const destination: RoutingDestination = {
   chatId: "-100900",
   topicId: 77,
-  topicName: "P900_info",
+  topicName: "route-x#g2",
 };
 
 class MemoryReceipts implements ProviderReceiptStore {

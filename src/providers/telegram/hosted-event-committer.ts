@@ -1,5 +1,6 @@
 import { TelegramLocator } from "../../control/operation-ledger";
-import { LogEntry, RoutingDestination } from "../../types";
+import { VNextEventEntry } from "../../ingest/vnext-event";
+import { RoutingDestination } from "../../types";
 import { ProviderDeliveryError } from "../provider-errors";
 import { ProviderReceiptStore } from "../provider-receipt-store";
 
@@ -22,7 +23,7 @@ export type HostedTelegramEventCommitterOptions = {
 };
 
 export type SingleTelegramTextCommitInput = HostedTelegramEventCommitterOptions & {
-  entry: LogEntry;
+  entry: VNextEventEntry;
   destination: RoutingDestination;
   context: EventCommitContext;
 };
@@ -151,7 +152,7 @@ export class HostedTelegramEventCommitter {
   }
 
   async commit(
-    entry: LogEntry,
+    entry: VNextEventEntry,
     destination: RoutingDestination,
     context: EventCommitContext,
   ): Promise<{ locator: TelegramLocator }> {

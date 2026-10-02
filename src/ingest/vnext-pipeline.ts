@@ -1,4 +1,3 @@
-import { computeHash } from "./hash";
 import {
   hashOperationRequest,
   IdempotencyConflictError,
@@ -9,7 +8,8 @@ import {
 } from "../control/operation-ledger";
 import { ProviderDeliveryError } from "../providers/provider-errors";
 import type { SchedulerOperationClass } from "../scheduler/operation-class";
-import { LogDocument, LogEntry, RoutingDestination } from "../types";
+import { RoutingDestination } from "../types";
+import { VNextEventDocument, VNextEventEntry } from "./vnext-event";
 
 export type VNextRouteScope = {
   tenantId: string;
@@ -42,14 +42,14 @@ export type EventCommitContext = {
 
 export interface EventCommitter {
   commit(
-    entry: LogEntry,
+    entry: VNextEventEntry,
     destination: VNextRoutingDestination,
     context: EventCommitContext,
   ): Promise<EventCommitReceipt>;
 }
 
 export interface EventIndexWriter {
-  add(document: LogDocument): Promise<void>;
+  add(document: VNextEventDocument): Promise<void>;
 }
 
 export type VNextIngestInput = {
@@ -59,7 +59,7 @@ export type VNextIngestInput = {
   operationClass: SchedulerOperationClass;
   priority?: number;
   idempotencyKey: string;
-  entry: LogEntry;
+  entry: VNextEventEntry;
 };
 
 export type VNextIngestResult =
@@ -107,6 +107,15 @@ function requestHash(input: VNextIngestInput): string {
   });
 }
 
+function eventHash(input: VNextIngestInput): string {
+  return hashOperationRequest({
+    tenant_id: input.tenantId,
+    namespace_id: input.namespaceId,
+    route_key: input.routeKey,
+    entry: input.entry,
+  });
+}
+
 function requireLocator(record: OperationRecord): TelegramLocator | null {
   return record.locator ? { ...record.locator } : null;
 }
@@ -136,20 +145,20 @@ export class VNextIngestCoordinator {
   ) {}
 
   async ingest(input: VNextIngestInput): Promise<VNextIngestResult> {
-    const legacyHash = computeHash(input.entry);
+    const hash = eventHash(input);
     const begin = await this.ledger.begin({
       kind: "EVENT_INGEST",
       scope: { tenantId: input.tenantId, namespaceId: input.namespaceId },
       idempotencyKey: input.idempotencyKey,
       requestHash: requestHash(input),
     });
-    return this.resume(begin.record, input, legacyHash, !begin.created);
+    return this.resume(begin.record, input, hash, !begin.created);
   }
 
   private async resume(
     record: OperationRecord,
     input: VNextIngestInput,
-    legacyHash: string,
+    hash: string,
     duplicate: boolean,
   ): Promise<VNextIngestResult> {
     switch (record.state) {
@@ -159,38 +168,38 @@ export class VNextIngestCoordinator {
           return {
             status: "reconciliation_required",
             operationId: record.operationId,
-            hash: legacyHash,
+            hash,
             code: "DELIVERY_STATE_UNRESOLVED",
           };
         }
         return {
           status: "committed",
           operationId: record.operationId,
-          hash: legacyHash,
+          hash,
           duplicate: true,
           locator,
         };
       }
       case "TELEGRAM_COMMITTED":
       case "INDEX_PENDING":
-        return this.finishIndex(record, input.entry, legacyHash, duplicate);
+        return this.finishIndex(record, input, hash, duplicate);
       case "DELIVERING":
         return {
           status: "reconciliation_required",
           operationId: record.operationId,
-          hash: legacyHash,
+          hash,
           code: "DELIVERY_STATE_UNRESOLVED",
         };
       case "AMBIGUOUS_PROVIDER_ACK":
         return {
           status: "reconciliation_required",
           operationId: record.operationId,
-          hash: legacyHash,
+          hash,
           code: "AMBIGUOUS_PROVIDER_ACK",
         };
       case "PENDING":
       case "FAILED_RETRYABLE":
-        return this.deliver(record, input, legacyHash, duplicate);
+        return this.deliver(record, input, hash, duplicate);
       default: {
         const exhaustive: never = record.state;
         throw new Error(`OPERATION_STATE_UNHANDLED:${exhaustive}`);
@@ -201,7 +210,7 @@ export class VNextIngestCoordinator {
   private async deliver(
     record: OperationRecord,
     input: VNextIngestInput,
-    legacyHash: string,
+    hash: string,
     duplicate: boolean,
   ): Promise<VNextIngestResult> {
     let destination: VNextRoutingDestination;
@@ -216,7 +225,7 @@ export class VNextIngestCoordinator {
       return {
         status: "retryable_failure",
         operationId: failed.operationId,
-        hash: legacyHash,
+        hash,
         code: "ROUTE_RESOLUTION_FAILED",
       };
     }
@@ -233,7 +242,7 @@ export class VNextIngestCoordinator {
       if (error instanceof OperationStateConflictError) {
         const latest = await this.ledger.get(record.operationId);
         if (!latest) throw new Error("OPERATION_NOT_FOUND");
-        return this.resume(latest, input, legacyHash, true);
+        return this.resume(latest, input, hash, true);
       }
       throw error;
     }
@@ -259,7 +268,7 @@ export class VNextIngestCoordinator {
         return {
           status: "retryable_failure",
           operationId: failed.operationId,
-          hash: legacyHash,
+          hash,
           code: error.code,
           ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
         };
@@ -274,7 +283,7 @@ export class VNextIngestCoordinator {
       return {
         status: "reconciliation_required",
         operationId: ambiguous.operationId,
-        hash: legacyHash,
+        hash,
         code: "AMBIGUOUS_PROVIDER_ACK",
       };
     }
@@ -285,7 +294,7 @@ export class VNextIngestCoordinator {
       to: "TELEGRAM_COMMITTED",
       locator: receipt.locator,
     });
-    return this.finishIndex(committed, input.entry, legacyHash, duplicate);
+    return this.finishIndex(committed, input, hash, duplicate);
   }
 
   private async safeTransitionToRetryable(
@@ -310,8 +319,8 @@ export class VNextIngestCoordinator {
 
   private async finishIndex(
     record: OperationRecord,
-    entry: LogEntry,
-    legacyHash: string,
+    input: VNextIngestInput,
+    hash: string,
     duplicate: boolean,
   ): Promise<VNextIngestResult> {
     const locator = requireLocator(record);
@@ -319,18 +328,20 @@ export class VNextIngestCoordinator {
       return {
         status: "reconciliation_required",
         operationId: record.operationId,
-        hash: legacyHash,
+        hash,
         code: "DELIVERY_STATE_UNRESOLVED",
       };
     }
 
-    const document: LogDocument = {
-      id: legacyHash,
-      project_id: entry.project_id,
-      severity: entry.severity,
-      message: entry.message,
-      timestamp: entry.timestamp,
-      hash: legacyHash,
+    const document: VNextEventDocument = {
+      id: hash,
+      tenant_id: input.tenantId,
+      namespace_id: input.namespaceId,
+      route_key: input.routeKey,
+      severity: input.entry.severity,
+      message: input.entry.message,
+      timestamp: input.entry.timestamp,
+      hash,
       telegram_message_id: locator.messageId,
     };
 
@@ -344,7 +355,7 @@ export class VNextIngestCoordinator {
       return {
         status: "committed",
         operationId: completed.operationId,
-        hash: legacyHash,
+        hash,
         duplicate,
         locator,
       };
@@ -365,7 +376,7 @@ export class VNextIngestCoordinator {
           return {
             status: "committed",
             operationId: latest.operationId,
-            hash: legacyHash,
+            hash,
             duplicate: true,
             locator: latest.locator,
           };
@@ -375,7 +386,7 @@ export class VNextIngestCoordinator {
       return {
         status: "committed_index_pending",
         operationId: pending.operationId,
-        hash: legacyHash,
+        hash,
         duplicate,
         locator,
       };

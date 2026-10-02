@@ -3,7 +3,7 @@ import {
   EventCommitter,
   VNextRoutingDestination,
 } from "../../ingest/vnext-pipeline";
-import { LogEntry } from "../../types";
+import { VNextEventEntry } from "../../ingest/vnext-event";
 import {
   EligibleBotSlot,
   ProviderBotRegistry,
@@ -85,7 +85,7 @@ export class ProviderPoolTelegramEventCommitter implements EventCommitter {
   }
 
   async commit(
-    entry: LogEntry,
+    entry: VNextEventEntry,
     destination: VNextRoutingDestination,
     context: EventCommitContext,
   ) {

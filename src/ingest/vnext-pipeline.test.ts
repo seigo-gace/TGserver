@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { InMemoryOperationLedger } from "../control/operation-ledger";
-import { LogEntry } from "../types";
+import { VNextEventEntry } from "./vnext-event";
 import {
   EventCommitContext,
   EventCommitter,
@@ -12,8 +12,7 @@ import {
   VNextRoutingDestination,
 } from "./vnext-pipeline";
 
-const entry: LogEntry = {
-  project_id: "P900",
+const entry: VNextEventEntry = {
   severity: "info",
   message: "vNext correctness test",
   timestamp: "2026-10-02T08:00:00.000Z",
@@ -72,6 +71,10 @@ test("vNext ingest resolves generic route, passes scheduler context and commits 
     async add(document) {
       order.push("index");
       assert.equal(document.telegram_message_id, locator.messageId);
+      assert.equal(document.tenant_id, "tenant-a");
+      assert.equal(document.namespace_id, "logs");
+      assert.equal(document.route_key, "route-x");
+      assert.equal("project_id" in document, false);
     },
   };
   const coordinator = new VNextIngestCoordinator(
