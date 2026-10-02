@@ -1,6 +1,6 @@
 # TGS — STRUCTURE（Current構成・Navigation Authority）
 
-> Current source treeと主要責務を示す。Design履歴は`SPEC_v1.5.md` / `DESIGN_DECISIONS.md`、vNext Targetは`VNEXT_ADDITIONAL_IMPROVEMENT_DESIGN.md`、差分は`VNEXT_DESIGN_DELTA.md`を正とする。
+> Current source treeと主要責務を示す。Design履歴は`SPEC_v1.5.md` / `DESIGN_DECISIONS.md`、vNext Targetは`VNEXT_ADDITIONAL_IMPROVEMENT_DESIGN.md`、差分・適用状況は`VNEXT_DESIGN_DELTA.md`を正とする。
 
 ## 1. Currentディレクトリ構造
 
@@ -28,7 +28,11 @@ tgs/
 │   ├── runbooks/
 │   └── raw/
 ├── migrations/
-│   └── 0001_vnext_operation_ledger.sql
+│   ├── 0001_vnext_operation_ledger.sql
+│   ├── 0002_vnext_provider_receipts.sql
+│   ├── 0003_vnext_routing_registry.sql
+│   ├── 0004_vnext_topic_provision_attempts.sql
+│   └── 0005_vnext_provider_bot_registry.sql
 ├── src/
 │   ├── types.ts
 │   ├── config.ts
@@ -37,9 +41,39 @@ tgs/
 │   │   ├── operation-ledger.test.ts
 │   │   ├── postgres-operation-ledger.ts
 │   │   └── postgres-operation-ledger.test.ts
+│   ├── providers/
+│   │   ├── provider-errors.ts
+│   │   ├── provider-receipt-store.ts
+│   │   ├── postgres-provider-receipt-store.ts
+│   │   ├── postgres-provider-receipt-store.test.ts
+│   │   ├── provider-registry.ts
+│   │   ├── postgres-provider-registry.ts
+│   │   ├── postgres-provider-registry.test.ts
+│   │   └── telegram/
+│   │       ├── hosted-event-committer.ts
+│   │       └── hosted-event-committer.test.ts
+│   ├── registry/
+│   │   ├── postgres-routing-registry.ts
+│   │   ├── postgres-routing-registry.test.ts
+│   │   ├── postgres-routing-registry.integration.test.ts
+│   │   ├── topic-provisioning-journal.ts
+│   │   ├── postgres-topic-provisioning-journal.ts
+│   │   ├── postgres-topic-provisioning-journal.test.ts
+│   │   ├── topic-provisioner.ts
+│   │   └── topic-provisioner.test.ts
+│   ├── routing/
+│   │   ├── group-placement.ts
+│   │   └── group-placement.test.ts
 │   ├── reconcile/
 │   │   ├── operation-reconciler.ts
-│   │   └── operation-reconciler.test.ts
+│   │   ├── operation-reconciler.test.ts
+│   │   ├── receipt-evidence-resolver.ts
+│   │   ├── receipt-evidence-resolver.test.ts
+│   │   ├── reconciliation-worker.ts
+│   │   └── reconciliation-worker.test.ts
+│   ├── runtime/
+│   │   ├── vnext-runtime.ts
+│   │   └── vnext-runtime.test.ts
 │   ├── perf/
 │   │   └── perf.ts
 │   ├── cache/
@@ -73,6 +107,7 @@ tgs/
 ├── clients/
 │   └── ide-conversation-bridge/
 ├── scripts/
+│   └── topics-provision.ts
 ├── storage-registry.json
 ├── .tgs-state/topics.json
 ├── archive/
@@ -88,7 +123,7 @@ Build output、`node_modules`、runtime log/cache、Secret実値はNavigation tr
 
 ## 2. Current依存方向
 
-Legacy/current lane:
+### Legacy/current lane
 
 ```text
 api/server
@@ -109,7 +144,9 @@ api/server
      -> Redis
 ```
 
-vNext correctness/reconciliation foundation, not yet wired to HTTP/runtime:
+Legacy/current laneはvNext Branchの実装中も本番互換のため残す。`src/api/server.ts`、現行`/ingest`、current Bot/Group、current Docker runtimeはvNext Coreへまだ切り替えていない。
+
+### vNext Correctness / Reconciliation
 
 ```text
 ingest/vnext-pipeline
@@ -122,12 +159,75 @@ ingest/vnext-pipeline
 control/postgres-operation-ledger
   -> control/operation-ledger
   -> generic SqlExecutor boundary
-  -> PostgreSQL schema: migrations/0001_vnext_operation_ledger.sql
+  -> migrations/0001_vnext_operation_ledger.sql
+
+providers/telegram/hosted-event-committer
+  -> provider receipt store
+  -> provider error contract
+
+providers/postgres-provider-receipt-store
+  -> generic SqlExecutor boundary
+  -> migrations/0002_vnext_provider_receipts.sql
 
 reconcile/operation-reconciler
   -> control/operation-ledger
   -> provider evidence resolver contract
+
+reconcile/receipt-evidence-resolver
+  -> provider receipt store
+
+reconcile/reconciliation-worker
+  -> operation-reconciler
 ```
+
+### vNext Durable Routing / Topic Provisioning
+
+```text
+registry/postgres-routing-registry
+  -> generic SqlExecutor boundary
+  -> migrations/0003_vnext_routing_registry.sql
+
+registry/topic-provisioner
+  -> TopicRoutingRegistry
+  -> TopicProvisioningJournal
+  -> ForumTopicCreator contract
+
+registry/postgres-topic-provisioning-journal
+  -> routing registry tables
+  -> migrations/0004_vnext_topic_provision_attempts.sql
+```
+
+Topic Provisioningは外部Telegram副作用を前提に、作成前IntentをDurable Journalへ保存する。`REQUESTED`の結果不明をblind retryせず、明示的`NOT_COMMITTED`だけ再作成可能とする。Thread ID保存後のDB failureはactivation-only retryへ進む。
+
+### vNext Group Placement / Provider-Bot Pool
+
+```text
+routing/group-placement
+  -> ActiveGroup candidate facts
+  -> caller-injected measured-pressure scorer
+
+providers/provider-registry
+  -> Provider/Bot domain contract + capability schema
+
+providers/postgres-provider-registry
+  -> generic SqlExecutor boundary
+  -> migrations/0005_vnext_provider_bot_registry.sql
+```
+
+Group Placementは固定weight/thresholdを持たない。Provider/Bot health、write allowed、cooldown、measurement presenceをhard exclusionし、残ったcandidateのscoreはBenchmark/Policy側から注入する。
+
+Provider/Bot Registryはraw Telegram Bot Tokenを保持しない。Durable Storeには`credential_ref`のみ保存する。現行`groups.provider_id` / `groups.bot_slot_id`は互換字段として残し、新Provider/Bot Poolはまだruntime dispatchへ接続しない。
+
+### vNext Runtime Gate Foundation
+
+```text
+runtime/vnext-runtime
+  -> VNext ingest contract
+  -> reconciliation worker contract
+  -> injected readiness contract
+```
+
+`GatedVNextRuntime`はdefault OFF。disabled時はcomponent factoryを呼ばないため、PostgreSQL / Telegram / Meili / Credential / timerへ副作用を起こさない。現時点で有効化できるprofileは`isolated`のみ。Legacy HTTP routeへの接続とproduction DB driverは未実装。
 
 下位Moduleから`api/server`やLegacy `pipeline`への逆依存を増やさない。vNext Domainはruntime config/SecretをImportせずUnit Test可能に保つ。
 
@@ -140,32 +240,45 @@ reconcile/operation-reconciler
 | `ingest/receipts` | legacy dedup / receipt state | filesystem / perf / config |
 | `ingest/classifier` | deterministic severity classification | none |
 | `ingest/router` | current static Project→Group→Topic解決 | registry/state |
-| `ingest/batcher` | text batching / flush | rate limiter |
-| `ingest/indexer` | `logs` Meili index/search | Meilisearch |
+| `ingest/batcher` | current text batching / flush | rate limiter |
+| `ingest/indexer` | current `logs` Meili index/search | Meilisearch |
 | `ingest/pipeline` | current ingest orchestration | ingest modules |
-| `control/operation-ledger` | vNext Operation state machine / idempotency / locator invariant / recovery query contract | none for domain; in-memory impl is test/reference only |
-| `control/postgres-operation-ledger` | vNext durable Ledger adapter / CAS transition / row mapping / stale-state query | generic SQL executor, PostgreSQL target |
-| `ingest/vnext-pipeline` | vNext Telegram-first correctness orchestration / no-blind-retry / index recovery | Ledger + route/commit/index contracts |
-| `reconcile/operation-reconciler` | uncertain Provider outcomeのevidence-based reconciliation | Ledger + ProviderEvidenceResolver contract |
+| `control/operation-ledger` | vNext operation state / idempotency / locator / recovery query contract | pure domain; in-memory impl is test/reference |
+| `control/postgres-operation-ledger` | durable Ledger adapter / CAS transition / stale-state query | generic SQL executor / PostgreSQL target |
+| `ingest/vnext-pipeline` | Telegram-first correctness / no-blind-retry / index-only recovery | Ledger + route/commit/index contracts |
+| `providers/postgres-provider-receipt-store` | durable Provider receipt evidence | generic SQL executor / PostgreSQL target |
+| `providers/telegram/hosted-event-committer` | Hosted commit receipt boundary | injected Telegram sender + receipt store |
+| `reconcile/operation-reconciler` | uncertain Provider outcomeのevidence-based state resolution | Ledger + evidence resolver |
+| `reconcile/receipt-evidence-resolver` | Provider receiptをReconcile evidenceへ変換 | receipt store |
+| `reconcile/reconciliation-worker` | bounded periodic reconcile cycle | reconciler + timer |
+| `registry/postgres-routing-registry` | Route/Pool/Group/Topic Generation durable resolution, reservation, activation | PostgreSQL target |
+| `registry/postgres-topic-provisioning-journal` | Topic external-side-effectのpre/post durable evidence | PostgreSQL target |
+| `registry/topic-provisioner` | reserve→journal→create→receipt→activateの安全なTopic作成 | Registry + Journal + creator contract |
+| `routing/group-placement` | measured candidate exclusion + deterministic selection | externally supplied measurements/scorer |
+| `providers/provider-registry` | Provider/Bot capability/state domain contract | none |
+| `providers/postgres-provider-registry` | Provider/Bot/Group assignment durable registry + cooldown | PostgreSQL target |
+| `runtime/vnext-runtime` | default-off isolated vNext lifecycle gate | injected components only |
 | `telegram/client` | current single-Bot Bot API wrapper | Telegram Bot API |
 | `telegram/ratelimiter` | current single token bucket + 429 `retry_after` | Telegram response |
 | `telegram/bot-file-transport` | chunk upload/download/rollback/restart-safe delete | Telegram + deletion state |
 | `storage/chunk-manifest` | current 19MiB manifest v1 validation | none |
-| `storage/user-storage` | current Consumer-specific one-user/one-topic storage orchestration | Redis + Telegram transport |
+| `storage/user-storage` | current Consumer-specific one-user/one-topic storage | Redis + Telegram transport |
 | `storage/registry` | current JSON registry/topic-state loader | JSON files |
-| `api/server` | Express entry, ingest/search/internal storage HTTP | all current runtime modules |
+| `api/server` | Legacy Express entry, ingest/search/internal storage HTTP | current runtime modules |
 
 ## 4. Current Sourceとv1.5 Designの既知差分
 
 `DESIGN_DECISIONS.md` KB-2026-0004は`Telegram First, Meili Second`をBaselineとしている。
 
-しかしcurrent `src/ingest/pipeline.ts`は実コード上、Meili `indexer.add()`をTelegram route/deliveryより先に実行し、Telegram deliveryをnon-blocking fire-and-forgetにしている。RouterError時にも`accepted`を返す。
+current `src/ingest/pipeline.ts`は実コード上、Meili `indexer.add()`をTelegram route/deliveryより先に実行し、Telegram deliveryをnon-blocking fire-and-forgetにしている。RouterError時にも`accepted`を返す。
 
-vNext Branchでは`src/ingest/vnext-pipeline.ts`がTelegram/provider commitをLedgerへ`TELEGRAM_COMMITTED`として確定してからDerived Indexを書く順序を実装した。ただしLegacy `/ingest` routeはまだこのCoordinatorへ接続していないため、current Runtimeの差分は解消済み扱いにしない。
+vNext Branchでは`src/ingest/vnext-pipeline.ts`がTelegram/provider commitをLedgerへ`TELEGRAM_COMMITTED`として確定してからDerived Indexを書く順序を実装した。ただしLegacy `/ingest`はまだこのCoordinatorへ接続していないため、current Runtimeの差分は解消済み扱いにしない。
 
-`src/reconcile/operation-reconciler.ts`は`DELIVERING` / `AMBIGUOUS_PROVIDER_ACK`のstale operationをLedgerから取得し、Provider証拠が`COMMITTED`または`NOT_COMMITTED`の場合にだけ状態を確定する。`UNKNOWN`、Provider resolver failure、CAS raceでは推測上書きをしない。Concrete Telegram evidence resolver/runtime scheduleは未接続。
+vNext ReconciliationはReceipt Store、Evidence Resolver、WorkerまでSource実装済みだが、production Provider/runtime接続は未完。
 
-正式修正Targetと進捗は`VNEXT_DESIGN_DELTA.md` D-001/D-002/D-024を正とする。
+vNext Routing Registry / Topic Provisioner / Group Placement / Provider-Bot RegistryはSourceと実PostgreSQL CIまで進んだが、production connection pool、real Telegram topic E2E、actual dispatch wiringは未完。
+
+正式修正Targetと進捗は`VNEXT_DESIGN_DELTA.md`を正とする。
 
 ## 5. vNext Branch Document Authority
 
@@ -187,13 +300,11 @@ README.md
 
 - `VNEXT_ADDITIONAL_IMPROVEMENT_DESIGN.md`
   - complete Target Architecture
-  - 5-tier logical architecture
   - provider/scheduler/registry/ledger/object/event/search/recovery/security
   - Native API / Control API / S3 / WebDAV
   - commercial/unlimited-storage boundary
   - public-source component reuse/license gate
   - migration/test/cutover
-
 - `VNEXT_DESIGN_DELTA.md`
   - v1.5/currentからvNextへの意図的差分
   - reason/evidence/compatibility/rollback
@@ -211,54 +322,47 @@ README.md
 
 ## 6. vNext Source Navigation
 
-Correctness/Reconciliation実装Sliceとして次が実在する。
+### Implemented foundation
 
 ```text
-src/control/
-├── operation-ledger.ts
-├── operation-ledger.test.ts
-├── postgres-operation-ledger.ts
-└── postgres-operation-ledger.test.ts
-
-src/ingest/
-├── hash.ts
-├── vnext-pipeline.ts
-└── vnext-pipeline.test.ts
-
-src/reconcile/
-├── operation-reconciler.ts
-└── operation-reconciler.test.ts
-
 migrations/
-└── 0001_vnext_operation_ledger.sql
+├── 0001_vnext_operation_ledger.sql
+├── 0002_vnext_provider_receipts.sql
+├── 0003_vnext_routing_registry.sql
+├── 0004_vnext_topic_provision_attempts.sql
+└── 0005_vnext_provider_bot_registry.sql
+
+src/control/                    # operation ledger domain + PostgreSQL adapter
+src/ingest/vnext-pipeline*      # Telegram-first coordinator
+src/providers/                  # receipt + provider/bot registry foundations
+src/providers/telegram/         # Hosted event commit boundary
+src/reconcile/                  # evidence resolver + reconciler + worker
+src/registry/                   # routing registry + topic provisioning
+src/routing/                    # measured Group Placement
+src/runtime/                    # default-off isolated runtime gate
 ```
 
-Target全体は引き続き以下で、未実装Directoryを空で量産しない。
+### Target / pending major areas
 
 ```text
 src/
-├── api/{native,control,admin}              # target / pending
-├── auth/                                   # target / pending
-├── control/                                # foundation implemented, runtime driver pending
-├── registry/                               # target / pending
-├── routing/                                # target / pending
-├── scheduler/                              # target / pending
-├── providers/telegram/{hosted,local}       # target / pending
-├── ingest/vnext-pipeline                   # foundation implemented, runtime wiring pending
-├── objects/                                # target / pending
-├── manifests/                              # target / pending
-├── integrity/                              # target / pending
-├── replicas/                               # target / pending
-├── search/                                 # target / pending
-├── reconcile/operation-reconciler          # core implemented, evidence adapter/runtime schedule pending
-├── cache/                                  # current cache exists; vNext object cache pending
-├── protocols/{s3,webdav}                   # target / pending
-├── observability/                          # target / pending
-├── operator/                               # target / pending
-└── legacy/                                 # target / pending
+├── api/{native,control,admin}              # pending
+├── auth/                                   # pending
+├── scheduler/                              # hierarchical scheduler pending
+├── providers/telegram/{hosted,local}       # concrete full providers pending
+├── objects/                                # pending
+├── manifests/                              # pending v2
+├── integrity/                              # pending
+├── replicas/                               # pending
+├── search/                                 # vNext search pending
+├── cache/                                  # vNext object cache pending
+├── protocols/{s3,webdav}                   # pending
+├── observability/                          # pending
+├── operator/                               # pending
+└── legacy/                                 # compatibility adapter target / pending
 ```
 
-server-coreのReuse/Module条件を満たす単位だけ物理分離する。
+未実装Directoryを空で量産しない。server-coreのReuse/Module条件を満たす単位だけ物理分離する。
 
 ## 7. External Component Boundary
 
@@ -280,36 +384,43 @@ License不明RepoやNo-License RepoはDesign比較だけに使い、Code copy/ve
 - vNext Production常駐TargetもDocker Composeを標準とする。
 - Initial vNext Provider/Group/Botはcurrentと隔離する。
 - Runtime値は実測なしにcarry-forwardしない。
-- Deploy / Runtime switch / Provider resource mutationはMaster承認境界。
-- Correctness/Reconciliation foundationはRuntime未接続。PostgreSQL client wiring、migration execution、provider/evidence adapter、HTTP route接続は別Gate。
+- Deploy / Runtime switch / Secret change / Provider resource mutationはMaster承認境界。
+- `runtime/vnext-runtime.ts`はdefault OFFのSource Gateであり、Production接続完了を意味しない。
+- production PostgreSQL driver、migration runner、HTTP `/v1` route、actual provider dispatchは別Gate。
 
 ## 9. Verification
 
-First correctness foundation implementation SHA:
+Latest verified source before this Documentation update:
 
-`2882598210f43001c9a777416369c5bb9b6106bf`
+`e6273fd3270a2293cb4a23fb191212511d558893`
 
-GitHub Actions `TGS CI` run #39: SUCCESS.
-
-Reconciliation core implementation SHA:
-
-`6ae1afd5c802548b08b16f03e50ee300cf099dd4`
-
-GitHub Actions `TGS CI` run #50:
+GitHub Actions `TGS CI` run #80: SUCCESS.
 
 ```text
-RESULT=SUCCESS
 NPM_CI=PASS
 NPM_TEST=PASS
 BUILD=PASS
-LEDGER_TESTS=PASS
-POSTGRES_ADAPTER_TESTS=PASS
-VNEXT_INGEST_TESTS=PASS
-RECONCILIATION_TESTS=PASS
-EXISTING_STORAGE_TESTS=PASS
+POSTGRESQL_SERVICE=PASS
+REAL_POSTGRES_INTEGRATION=PASS
+GROUP_PLACEMENT_TESTS=PASS
+PROVIDER_BOT_REGISTRY_TESTS=PASS
+VNEXT_RUNTIME_GATE_TESTS=PASS
 ```
 
-The first CI attempt in the earlier slice exposed a runtime-config coupling because `vnext-pipeline` imported hash logic through `receipts.ts`. `computeHash` was extracted to the secret-free `ingest/hash.ts` Pure Part, then run #39 passed. This was a correctness/architecture fix, not a hidden test bypass.
+Real PostgreSQL Integration covers routing reservation/activation/idempotency/concurrency, Topic Provision Journal recovery evidence, and Provider/Bot capability/assignment/cooldown behavior.
+
+Not yet verified:
+
+```text
+PRODUCTION_POSTGRES_DRIVER=NOT_IMPLEMENTED
+PRODUCTION_MIGRATION_EXECUTION=NOT_EXECUTED
+REAL_TELEGRAM_VNEXT_E2E=NOT_EXECUTED
+VNEXT_HTTP_API=NOT_IMPLEMENTED
+BENCHMARK=NOT_EXECUTED
+DEPLOY=NO
+RUNTIME_SWITCH=NO
+MAIN_MERGE=NO
+```
 
 ## 10. Documentation Gate
 

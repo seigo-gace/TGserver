@@ -147,3 +147,18 @@
 - **現行影響:** main変更なし / Mergeなし / Deployなし / Runtime切替なし / 現行Bot・Group変更なし / PostgreSQL起動なし / Secret変更なし。
 - **未完:** Concrete PostgreSQL driver/runtime wiring、Migration実行、Concrete Telegram Provider Evidence Resolver、Reconciliation Scheduler/Worker Loop、Provider/Batcher Commit Receipt Adapter、`/v1` API、実Telegram vNext E2E、Benchmark。
 - **次回作業:** Provider/BatcherがExact Telegram Message Locatorを返すCommit Receipt境界を実装し、そのReceiptとReconciliation Evidence Resolverを同じProvider abstractionへ接続する。Runtime resource変更は引き続き承認境界を維持する。
+
+
+### 2026-10-02（vNext Durable Routing / Topic Provisioning / Placement / Provider-Bot / Runtime Gate継続）
+
+- **作業内容:** 新CHATでNotion大原則全文→server-core→TGserver最優先Authority→GitHub実状態の順に復元して作業を継続。実PostgreSQL Integration、Crash-safe Topic Provisioning、Measured Group Placement、Provider/Bot Durable Registry、default-off Runtime Gateまで同一Draft PR #8上で実装・検証した。
+- **変更ファイル:** `.github/workflows/ci.yml` / `package.json` / `migrations/0004_vnext_topic_provision_attempts.sql` / `migrations/0005_vnext_provider_bot_registry.sql` / `src/registry/topic-provisioning-journal.ts` / `src/registry/postgres-topic-provisioning-journal.ts` / `src/registry/topic-provisioner.ts` / `src/registry/*test.ts` / `src/routing/group-placement.ts` / `src/routing/group-placement.test.ts` / `src/providers/provider-registry.ts` / `src/providers/postgres-provider-registry.ts` / `src/providers/postgres-provider-registry.test.ts` / `src/runtime/vnext-runtime.ts` / `src/runtime/vnext-runtime.test.ts` / `README.md` / `docs/STRUCTURE.md` / `docs/VNEXT_DESIGN_DELTA.md` / `docs/VNEXT_DECISION_LOG_2026-10-02.md` / `docs/WORK_REPORT.md`。
+- **実PostgreSQL:** GitHub Actionsにephemeral PostgreSQL 16を追加。Routing reservation/replay/concurrency、generation activation/seal、Topic Provision Journal、Provider/Bot capability/assignment/cooldownを実DBで検証。Production PostgreSQLへは未接続。
+- **Topic Provisioning:** Telegram Topic作成前IntentをDurable Journalへ保存。explicit `NOT_COMMITTED`だけ再作成可能。unknown/ambiguous outcomeはblind retry禁止。thread ID保存後のDB activation failureはactivation-only retry。
+- **Group Placement:** health/write/cooldown/missing measurementをhard exclusion。score関数は外部注入し、weight/thresholdを推測固定しない。同点は`shard_key -> group_id`で決定論的選択。
+- **Provider/Bot Pool:** `HOSTED_BOT_API` / `LOCAL_BOT_API` capability identity、revision CAS、Provider/Bot activation、Group↔Bot assignment、cooldownをDurable Registryへ追加。raw Bot Tokenは保存せず`credential_ref`のみ保持。Runtime dispatchには未接続。
+- **Runtime Gate:** `TGS_VNEXT_RUNTIME_ENABLED=1` + `TGS_VNEXT_RUNTIME_PROFILE=isolated`のみを現時点の明示Gateとし、default OFF。disabled時はcomponent factory自体を呼ばずPostgreSQL/Telegram/Meili/Credential/Worker timerへ触れない。Legacy `/ingest`は未変更。
+- **検証:** `791ef50...`=CI #77 SUCCESS、`6aa9d26...`=CI #78 SUCCESS、`ab6b48d...`=CI #79 SUCCESS、`e6273fd...`=CI #80 SUCCESS。CI #80では`npm ci` / `npm test` / real PostgreSQL integrationを全PASS。
+- **現行影響:** main変更なし / Mergeなし / Deployなし / Runtime切替なし / current Bot・Group変更なし / new Telegram resource作成なし / Secret変更なし。
+- **未完:** production PostgreSQL driver/connection pool、production migration execution/rollback、Provider/Bot runtime scheduler、concrete Hosted/Local provider dispatch、`/v1` API、実Telegram vNext E2E、Benchmark、Object/Manifest v2、Replica/Cache、S3/WebDAV、Security/License Release Gate、Handover、Cutover承認。
+- **次回作業:** Productionへ触れず、Concrete PostgreSQL driver/runtime compositionをBranch内で実装可能な形にし、その後Provider/Bot scheduler/dispatchと`/v1` isolated APIへ接続する。依存追加でlockfile更新が必要な場合は再現可能なpackage更新手順を使い、推測編集しない。

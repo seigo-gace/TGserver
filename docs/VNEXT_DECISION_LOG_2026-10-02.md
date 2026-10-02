@@ -307,3 +307,92 @@ Still pending by design:
 - real Telegram vNext E2E and benchmark.
 
 Safety boundary remains unchanged: main merge NO, deploy NONE, runtime switch NONE, current Bot/Group mutation NONE, Secret change NONE.
+
+## 2026-10-02 — durable routing / provisioning / placement / provider pool continuation
+
+The new CHAT resumed only after full read of the Notion operating principle, server-core authority, TGserver handoff authority, parent vNext authority, and exact GitHub PR/HEAD/CI state. Work continued on the same isolated Branch and Draft PR #8.
+
+### real PostgreSQL verification and crash-safe Topic provisioning
+
+Source commit `791ef50db52351501bc551b2b039ffb370a93fcf` added:
+
+- CI-only ephemeral PostgreSQL 16 service and real SQL integration gate;
+- real routing-registry verification for resolve/reserve/replay/competing reservation/activation/seal/thread mismatch;
+- `migrations/0004_vnext_topic_provision_attempts.sql`;
+- `TopicProvisioningJournal` + PostgreSQL adapter;
+- `TopicProvisioner`.
+
+Topic create safety is fixed as follows:
+
+- Create intent and Provider/Bot/Chat/Topic target are persisted before Telegram side effect.
+- Existing `REQUESTED` with unknown outcome cannot acquire a second create claim.
+- Only explicit `NOT_COMMITTED` can be reopened for one create retry owner.
+- Telegram creation success persists exact thread ID before generation activation.
+- If activation fails after thread ID is durable, retry is activation-only and does not recreate the topic.
+- Ambiguous outcome remains reconciliation/operator-evidence territory rather than guessed resend.
+
+GitHub Actions `TGS CI` run #77 completed SUCCESS including `npm ci`, all Unit/Regression tests and real PostgreSQL integration.
+
+### measured Group Placement
+
+Source commit `6aa9d26a488c590e7f0c8c078fa7a83d3bc8243c` added `src/routing/group-placement.ts`.
+
+- hard exclusion uses explicit provider health, bot health, write permission, cooldown and measurement presence;
+- missing measurement is fail-closed rather than pressure zero;
+- pressure score is injected by caller;
+- no production weight/threshold is guessed into Source;
+- equal score is resolved deterministically by `shard_key`, then `group_id`.
+
+`TGS CI` run #78 completed SUCCESS and re-ran the real PostgreSQL gate.
+
+### durable Provider/Bot Pool registry
+
+Source commit `ab6b48d7fc98e936082c228ed98377c774d01501` added:
+
+- `migrations/0005_vnext_provider_bot_registry.sql`;
+- Provider Registry with `HOSTED_BOT_API` / `LOCAL_BOT_API` mode;
+- versioned capability facts with revision CAS;
+- Provider/Bot lifecycle activation gates;
+- Bot Slot registry with opaque `credential_ref` only;
+- Group↔Bot Slot assignment;
+- cooldown / last healthy / error evidence;
+- eligible Bot lookup that excludes inactive/cooldown resources.
+
+Raw Telegram Bot Token is not persisted by this registry. Existing `tgs_groups.provider_id` / `bot_slot_id` fields remain untouched for compatibility; the new pool is not silently made runtime authority.
+
+`TGS CI` run #79 completed SUCCESS including real PostgreSQL Provider/Bot assignment/cooldown integration.
+
+### isolated vNext Runtime Gate foundation
+
+Source commit `e6273fd3270a2293cb4a23fb191212511d558893` added `src/runtime/vnext-runtime.ts`.
+
+- default state is disabled;
+- only explicit `TGS_VNEXT_RUNTIME_ENABLED=1` + `TGS_VNEXT_RUNTIME_PROFILE=isolated` is currently accepted;
+- disabled mode never invokes the component factory and therefore does not touch PostgreSQL, Telegram, Meili, Credential material or worker timers;
+- enabled runtime has explicit start/stop/readiness/ingest lifecycle;
+- Legacy `src/api/server.ts` and `/ingest` remain unchanged.
+
+`TGS CI` run #80 completed SUCCESS including `npm ci`, Unit/Regression tests and real PostgreSQL integration.
+
+### current boundary after this continuation
+
+Implemented/tested:
+
+- real PostgreSQL CI semantics for durable registry slices;
+- crash-safe Topic provisioning journal/core;
+- measured Group Placement core;
+- durable Provider/Bot capability + assignment registry;
+- default-off isolated Runtime Gate foundation.
+
+Still not completed:
+
+- production PostgreSQL client/connection pool;
+- production migration execution and rollback rehearsal;
+- Provider/Bot Pool runtime scheduler/dispatch;
+- concrete Hosted/Local provider selection and real Topic creator/evidence wiring;
+- `/v1` Native/Data/Control/Admin HTTP API;
+- real isolated Telegram vNext E2E;
+- benchmark-derived runtime weights/thresholds;
+- Object/Manifest v2, replication/cache, S3/WebDAV, security/release/handover/cutover.
+
+Safety state remains: main merge NO, deploy NO, runtime switch NO, current Bot/Group mutation NONE, new Telegram resource creation NONE, Secret change NONE.

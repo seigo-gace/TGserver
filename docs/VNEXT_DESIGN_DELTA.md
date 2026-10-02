@@ -10,7 +10,7 @@ Branch: `feat/tgserver-vnext-capability-20261002`
 
 v1.5/currentを履歴消去で上書きせず、vNextで意図的に変えるArchitecture / Contract / Ownershipを記録する。
 
-本Documentは実装完了記録ではない。Applied commitは各Delta実装後に追記する。
+本Documentは実装完了記録ではない。Applied commitとVerificationは実Source/Testで確認できた範囲だけを追記する。
 
 ## 2. Delta Summary
 
@@ -56,9 +56,33 @@ v1.5/currentを履歴消去で上書きせず、vNextで意図的に変えるArc
 
 This conflicts with `DESIGN_DECISIONS.md` KB-2026-0004, which defines Telegram as first durable write and Meili second.
 
+vNext `src/ingest/vnext-pipeline.ts` implements Telegram/provider commit before derived index but is intentionally not wired to Legacy `/ingest` yet.
+
 ### D-003 single limiter
 
 `src/telegram/ratelimiter.ts` owns one token count/queue and catches 429/retry_after. The good 429 behavior is retained, while resource hierarchy is added around it.
+
+`src/routing/group-placement.ts` now adds measured Group selection without embedding guessed weights/thresholds. Full Provider→Bot→Group→Class→Tenant scheduler is still pending.
+
+### D-004 / D-005 durable routing registry
+
+`migrations/0003_vnext_routing_registry.sql` and `src/registry/postgres-routing-registry.ts` implement durable Group Pool / Group / Route / Topic Generation state. Successor generation reservation is idempotent and competing reservations are serialized by PostgreSQL state/lock behavior. Activation seals the old generation and makes the successor active.
+
+Real PostgreSQL integration tests now validate reserve/replay/competing reservation/activation/seal/thread mismatch behavior.
+
+### D-006 / D-007 provider/bot pool foundation
+
+`migrations/0005_vnext_provider_bot_registry.sql` plus `src/providers/{provider-registry,postgres-provider-registry}.ts` implement:
+
+- Provider mode (`HOSTED_BOT_API` / `LOCAL_BOT_API`) as durable capability identity;
+- versioned capability facts with CAS revision;
+- Provider and Bot lifecycle activation gates;
+- raw Token非保持、opaque `credential_ref`のみ保存;
+- Group↔Bot Slot many-to-many assignment;
+- cooldown / last healthy / error evidence;
+- eligible Bot Slot lookup excluding inactive/cooldown resources.
+
+Concrete Hosted/Local runtime provider selection is not wired yet.
 
 ### D-008/D-009 current object transport
 
@@ -77,6 +101,23 @@ vNext reuses these mechanics and adds generic object identity, checksum, provide
 
 `src/storage/user-storage.ts` explicitly enforces one Topic per user and keys Redis with a Consumer-specific prefix. The generic concurrency/ownership logic is retained; entity naming/model is not.
 
+### D-012 durable Topic provisioning
+
+`migrations/0004_vnext_topic_provision_attempts.sql`, `postgres-topic-provisioning-journal.ts`, and `topic-provisioner.ts` add a durable external-side-effect protocol:
+
+1. reserve successor generation;
+2. snapshot Provider/Bot/Chat/Topic create target before Telegram I/O;
+3. create only when the caller owns the create claim;
+4. persist exact thread ID;
+5. activate generation;
+6. mark journal activated.
+
+Explicit `NOT_COMMITTED` can be retried. Unknown/ambiguous outcomes cannot be blindly recreated. If Telegram creation succeeds but DB activation fails, a later attempt reuses the stored thread ID and retries activation only.
+
+### D-018 default-off runtime gate foundation
+
+`src/runtime/vnext-runtime.ts` introduces an isolated lifecycle gate. Default state is disabled and does not construct components. Current supported profile is explicit `isolated`; Legacy HTTP routes remain untouched. This is not the canonical `/v1` API and not production wiring.
+
 ## 4. Public Source Reuse Delta
 
 v1.5 mostly implements Telegram logic in-project. vNext changes reuse policy to use verified external components where they reduce implementation/maintenance cost.
@@ -86,7 +127,7 @@ v1.5 mostly implements Telegram logic in-project. vNext changes reuse policy to 
 - `tdlib/telegram-bot-api` — BSL-1.0 — Local Bot API sidecar.
 - `yagop/node-telegram-bot-api` — MIT — Hosted/Local HTTP Bot API client candidate inside provider adapter.
 - `tgdrive/teldrive` — MIT — exact file-level reusable Part candidate after compatibility review.
-- `golang-design/tgstore` — MIT — exact file-level reusable object/concurrency Part candidate after compatibility review.
+- `golang-design/tgstore` — MIT — exact file-level reusable object/concurrency Part candidate after review.
 - `apache/opendal` — Apache-2.0 — capability/layer architecture and optional component candidate.
 
 ### Reference only by default
@@ -145,6 +186,8 @@ Existing physical Telegram objects/messages are not moved just to make the schem
 
 Legacy object manifests remain readable. New writes use vNext manifest after cutover.
 
+Current `tgs_groups.provider_id` / `bot_slot_id` remain present as compatibility/bootstrap fields while the new many-to-many Provider/Bot Pool registry is developed. Runtime authority is not switched merely because the new tables exist.
+
 ## 7. Rollback Contract
 
 Before cutover:
@@ -161,32 +204,85 @@ No destructive rewrite of old Telegram history is part of vNext migration.
 
 ## 8. Applied Commit Tracking
 
-Design commits are not implementation commits.
+Design commits are not implementation commits. `verified boundary` means the feature is confirmed present at that exact Source SHA even when the earlier introducing commit is not restated here.
 
-| Delta | Applied Source Commit | Verification | Status |
+| Delta | Applied Source Commit / Verified Boundary | Verification | Status |
 |---|---|---|---|
-| D-001 | `2882598210f43001c9a777416369c5bb9b6106bf` | GitHub Actions `TGS CI` run #39 SUCCESS | PARTIAL — `VNextIngestCoordinator` implements Telegram commit before derived index; current `/ingest` is intentionally not wired yet |
-| D-002 | `6ae1afd5c802548b08b16f03e50ee300cf099dd4` | GitHub Actions `TGS CI` run #50 SUCCESS | PARTIAL — Operation Ledger, canonical request hash, idempotency conflict, PostgreSQL schema/adapter and recoverable-state query implemented; concrete DB client/runtime wiring pending |
-| D-024 | `6ae1afd5c802548b08b16f03e50ee300cf099dd4` | GitHub Actions `TGS CI` run #50 SUCCESS | PARTIAL — ambiguous state, no-blind-retry and evidence-based reconciliation core implemented; concrete Telegram evidence resolver/runtime scheduling pending |
-| D-003..D-023 except D-024, D-025 | PENDING | PENDING | NOT_IMPLEMENTED |
+| D-001 | `2882598210f43001c9a777416369c5bb9b6106bf` | TGS CI #39 SUCCESS | PARTIAL — `VNextIngestCoordinator` enforces Telegram commit before derived index; current `/ingest` intentionally not wired |
+| D-002 | `6ae1afd5c802548b08b16f03e50ee300cf099dd4` | TGS CI #50 SUCCESS | PARTIAL — durable Ledger/idempotency/PostgreSQL adapter/recovery query implemented; production DB driver/runtime wiring pending |
+| D-003 | `6aa9d26a488c590e7f0c8c078fa7a83d3bc8243c` | TGS CI #78 SUCCESS, revalidated #80 | PARTIAL — measured Group Placement implemented; full hierarchical scheduler pending |
+| D-004 | `2ee918ec0720385452c24603ee9d9b5c8d1fc68f` verified boundary + `791ef50db52351501bc551b2b039ffb370a93fcf` integration verification | old HEAD CI #76 SUCCESS; real PostgreSQL CI #77 SUCCESS | PARTIAL — durable Route/Group Pool/Group/Topic Generation exists and real DB semantics verified; runtime resolver wiring pending |
+| D-005 | `2ee918ec0720385452c24603ee9d9b5c8d1fc68f` verified boundary + `791ef50db52351501bc551b2b039ffb370a93fcf` | real PostgreSQL CI #77 SUCCESS | PARTIAL — durable routing + provisioning registry exists; production migration runner/driver pending |
+| D-006 | `ab6b48d7fc98e936082c228ed98377c774d01501` | TGS CI #79 SUCCESS, real PostgreSQL integration PASS | PARTIAL — Provider/Bot/Group assignment registry + cooldown implemented; runtime bot scheduler/failover pending |
+| D-007 | `ab6b48d7fc98e936082c228ed98377c774d01501` | TGS CI #79 SUCCESS | PARTIAL — capability/versioned Provider modes modeled; concrete Hosted/Local provider runtime pending |
+| D-012 | `791ef50db52351501bc551b2b039ffb370a93fcf` | TGS CI #77 SUCCESS + real PostgreSQL | PARTIAL — crash-safe Topic Provisioner and journal implemented; external API and real Telegram Topic E2E pending |
+| D-018 | `e6273fd3270a2293cb4a23fb191212511d558893` | TGS CI #80 SUCCESS | PARTIAL — default-off isolated runtime lifecycle gate implemented; canonical `/v1` HTTP API not implemented |
+| D-022 | `e6273fd3270a2293cb4a23fb191212511d558893` | TGS CI #80 SUCCESS | PARTIAL — injected readiness contract exists; OpenMetrics/live/capabilities/admin surfaces pending |
+| D-024 | `6ae1afd5c802548b08b16f03e50ee300cf099dd4` + `791ef50db52351501bc551b2b039ffb370a93fcf` | TGS CI #50 / #77 SUCCESS | PARTIAL — no-blind-retry/evidence reconciliation plus Topic create ambiguity barrier implemented; concrete Telegram evidence runtime/E2E pending |
+| Other deltas | PENDING | PENDING | NOT_IMPLEMENTED or design-only |
 
-Implementation files in the correctness/reconciliation slices:
+Current implemented vNext foundation files include:
 
 - `src/control/operation-ledger.ts`
 - `src/control/postgres-operation-ledger.ts`
-- `src/control/operation-ledger.test.ts`
-- `src/control/postgres-operation-ledger.test.ts`
-- `src/ingest/hash.ts`
 - `src/ingest/vnext-pipeline.ts`
-- `src/ingest/vnext-pipeline.test.ts`
+- `src/providers/provider-receipt-store.ts`
+- `src/providers/postgres-provider-receipt-store.ts`
+- `src/providers/provider-registry.ts`
+- `src/providers/postgres-provider-registry.ts`
+- `src/providers/telegram/hosted-event-committer.ts`
 - `src/reconcile/operation-reconciler.ts`
-- `src/reconcile/operation-reconciler.test.ts`
+- `src/reconcile/receipt-evidence-resolver.ts`
+- `src/reconcile/reconciliation-worker.ts`
+- `src/registry/postgres-routing-registry.ts`
+- `src/registry/topic-provisioning-journal.ts`
+- `src/registry/postgres-topic-provisioning-journal.ts`
+- `src/registry/topic-provisioner.ts`
+- `src/routing/group-placement.ts`
+- `src/runtime/vnext-runtime.ts`
 - `migrations/0001_vnext_operation_ledger.sql`
+- `migrations/0002_vnext_provider_receipts.sql`
+- `migrations/0003_vnext_routing_registry.sql`
+- `migrations/0004_vnext_topic_provision_attempts.sql`
+- `migrations/0005_vnext_provider_bot_registry.sql`
 
-`OperationReconciler` only changes uncertain operations when the Provider evidence resolver returns explicit `COMMITTED` or `NOT_COMMITTED` evidence. `UNKNOWN` evidence and resolver errors do not mutate the uncertain durable state. Concurrent worker state changes are treated as CAS races rather than overwritten.
+The implementation deliberately does not alter current main/runtime, current Bot/Group resources, or the Legacy HTTP route wiring.
 
-The implementation deliberately does not alter current main/runtime, current Bot/Group resources, or the legacy HTTP route wiring.
+## 9. Verification Boundary after 2026-10-02 continuation
 
-## 9. Documentation Gate
+Latest verified Source before this Documentation update:
+
+`e6273fd3270a2293cb4a23fb191212511d558893`
+
+`TGS CI` run #80: SUCCESS.
+
+Verified:
+
+```text
+BUILD=PASS
+UNIT_CONTRACT_REGRESSION=PASS
+REAL_POSTGRES_INTEGRATION=PASS
+ROUTING_CONCURRENCY=PASS
+TOPIC_PROVISION_DURABILITY=PASS
+GROUP_PLACEMENT=PASS
+PROVIDER_BOT_REGISTRY=PASS
+VNEXT_RUNTIME_GATE=PASS
+```
+
+Not verified / not implemented:
+
+```text
+PRODUCTION_POSTGRES_DRIVER=NOT_IMPLEMENTED
+PRODUCTION_MIGRATION_EXECUTION=NOT_EXECUTED
+PROVIDER_BOT_RUNTIME_DISPATCH=NOT_IMPLEMENTED
+VNEXT_HTTP_V1=NOT_IMPLEMENTED
+REAL_TELEGRAM_VNEXT_E2E=NOT_EXECUTED
+BENCHMARK=NOT_EXECUTED
+MAIN_MERGE=NO
+DEPLOY=NO
+RUNTIME_SWITCH=NO
+```
+
+## 10. Documentation Gate
 
 This Delta exists because vNext intentionally changes architecture relative to v1.5. It must remain linked from README/DOC_INDEX/STRUCTURE while the vNext branch is active.

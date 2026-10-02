@@ -8,9 +8,9 @@ VPS (Virtual Private Server) は一時的な処理層として機能し、ログ
 
 ## 設計ステータス
 
-*   **バージョン**: v1.5
-*   **ステータス**: 設計確定済み、Phase 2a 実装進行中
-*   **親プロジェクト**: LibralCore
+* **バージョン**: v1.5
+* **ステータス**: 設計確定済み、Phase 2a 実装進行中
+* **親プロジェクト**: LibralCore
 
 ### vNext強化Branch（実装進行中・現行Runtime未反映）
 
@@ -25,41 +25,98 @@ VPS (Virtual Private Server) は一時的な処理層として機能し、ログ
 - 外部販売Control Plane境界: `docs/VNEXT_SALES_CONTROL_PLANE_CONTRACT.md`
 - Turn/Decision履歴: `docs/VNEXT_DECISION_LOG_2026-10-02.md`
 
-#### vNext実装済みのCorrectness / Reconciliation Foundation
+#### vNext実装済み・CI検証済みのFoundation
+
+Correctness / Reconciliation:
 
 - Operation Ledger state machine
 - canonical request hash / idempotency conflict detection
 - exact Telegram Locator validation
-- PostgreSQL Operation Ledger schema
-- PostgreSQL Ledger Adapter（generic SQL executor境界）
+- PostgreSQL Operation Ledger schema + generic SQL adapter
 - stale `DELIVERING` / `AMBIGUOUS_PROVIDER_ACK` recovery query
-- Telegram commit → Derived Indexの順序を強制する`VNextIngestCoordinator`
+- Telegram commit → Derived Index順序を強制する`VNextIngestCoordinator`
 - ambiguous provider acknowledgement時のno-blind-retry
 - Telegram commit済み・Index失敗時のIndex-only retry
+- Provider Receipt Store / Hosted Event Committer
 - evidence-based `OperationReconciler`
-  - explicit `COMMITTED` evidenceだけでTelegram commit確定
-  - explicit `NOT_COMMITTED` evidenceだけでretryable化
-  - `UNKNOWN` / resolver errorでは状態を推測変更しない
-  - concurrent worker更新はCAS raceとして上書きしない
-- runtime Secretを読まないPure `ingest/hash.ts`
-- focused unit/contract/reconciliation tests
+- receipt/evidence resolver + Reconciliation Worker foundation
 
-First correctness source SHA `2882598210f43001c9a777416369c5bb9b6106bf` はGitHub Actions `TGS CI` run #39でSUCCESS。
-Reconciliation source SHA `6ae1afd5c802548b08b16f03e50ee300cf099dd4` は`TGS CI` run #50でSUCCESS。`npm ci` / `npm test`を含むJob全体がPASSしています。
+Durable Routing / Provisioning:
 
-ただし、**vNextはまだRuntime未接続**です。Concrete PostgreSQL client接続、Migration実行、Telegram Provider/Batcher Commit Receipt Adapter、Concrete Telegram Evidence Resolver、Reconciliation Scheduler、`/v1` API、実Telegram E2E、Benchmark、Handover、切替は未完です。current `/ingest` / user storage runtimeは変更していません。
+- PostgreSQL Routing Registry (`migrations/0003_vnext_routing_registry.sql`)
+- Route → Group Pool → Group → Topic Generationのdurable state
+- successor generation reservation / activation / old-generation seal
+- competing reservationをDB lock/CASで排他
+- Topic Provision Attempt Journal (`migrations/0004_vnext_topic_provision_attempts.sql`)
+- Topic作成前のProvider/Bot/Chat/Topic snapshot
+- explicit `NOT_COMMITTED`だけ再作成可能
+- ambiguous provider outcomeはblind retryせず停止
+- Telegram Topic作成済み・DB activation失敗時はactivation-only retry
+- `TopicProvisioner` unit/contract test
 
-main merge / Deploy / Runtime switch / 現行Bot・Group変更は行っていません。Draft PR #8で隔離して検証しています。
+Placement / Provider-Bot Pool:
+
+- measured-pressure Group Placement strategy
+- unhealthy/write-disabled/cooldown/missing-measurement hard exclusion
+- benchmark-derived scorer注入。weight/thresholdはSourceへ推測固定しない
+- deterministic `shard_key -> group_id` tie-break
+- Provider / Bot Slot / Group-Bot Assignment Registry (`migrations/0005_vnext_provider_bot_registry.sql`)
+- raw Bot Token非保持。`credential_ref`のみdurable storeへ保持
+- Provider capability schema + revision CAS
+- verified Provider activation / active Provider前提のBot activation
+- Bot cooldown / health evidence
+- eligible Bot Slot query
+
+Runtime Isolation Foundation:
+
+- `src/runtime/vnext-runtime.ts`
+- vNextはdefault OFF
+- `TGS_VNEXT_RUNTIME_ENABLED=1`かつ`TGS_VNEXT_RUNTIME_PROFILE=isolated`だけが現時点の有効化条件
+- disabled時はcomponent factoryを呼ばず、PostgreSQL / Telegram / Meili / Credential / Worker timerへ触れない
+- explicit start/stop/readiness/ingest lifecycle
+- Legacy `/ingest`と`src/api/server.ts`は未変更
+
+#### 実PostgreSQL検証
+
+GitHub Actionsではephemeral PostgreSQL 16を起動し、Unit/Regressionに加えて実DB Integration Gateを実行します。
+
+実DBで確認済み:
+
+- routing resolve / successor reservation / idempotent replay
+- competing successor reservationの排他
+- generation activation / old generation seal / thread-id mismatch rejection
+- Topic Provision JournalのNOT_COMMITTED retry / CREATED evidence / reconciliation candidate
+- Provider/Bot capability・activation・Group assignment・cooldown exclusion
+
+直近Source SHA `e6273fd3270a2293cb4a23fb191212511d558893` はGitHub Actions `TGS CI` run #80でSUCCESS。`npm ci` / `npm test` / PostgreSQL registry integrationを含むJob全体がPASSしています。
+
+#### vNextでまだ未完のもの
+
+**vNextはProduction Runtimeへ未接続です。** 次は以下が未完です。
+
+- production用Concrete PostgreSQL client/connection pool wiring
+- production migration execution / rollback rehearsal
+- Provider/Bot Poolを実dispatchへ接続するscheduler/router
+- Hosted/Local Bot API concrete provider selection
+- concrete Telegram Topic Creator / Evidence ResolverのProvider Pool接続
+- benchmarkからGroup/Bot/Schedulerのweight・threshold・budgetを確定
+- canonical `/v1` Native/Data/Control/Admin HTTP API
+- Object/Manifest v2、Replica/Self-heal、L1/L2 Cache、S3/WebDAV adapter
+- isolated vNext Bot/7 Groupの実resource bootstrap
+- 実Telegram vNext E2E / failure injection / recovery drill / benchmark
+- Security/License Release Gate / Handover / cutover approval
+
+main merge / Deploy / Runtime switch / Secret変更 / 現行Bot・Group変更 / 新Telegram resource作成は行っていません。Draft PR #8で隔離して検証しています。
 
 ## はじめに (主要ドキュメント)
 
 TGserverを理解し、利用するために、以下のドキュメントを順に参照してください。
 
-1.  `PROJECT_INDEX.md`
-2.  `docs/STRUCTURE.md`
-3.  `docs/SPEC_v1.5.md`
-4.  `docs/DESIGN_DECISIONS.md`
-5.  `AGENT.md`
+1. `PROJECT_INDEX.md`
+2. `docs/STRUCTURE.md`
+3. `docs/SPEC_v1.5.md`
+4. `docs/DESIGN_DECISIONS.md`
+5. `AGENT.md`
 
 vNext Branchで作業する場合は上記Current Authorityを読んだ後、`docs/VNEXT_ADDITIONAL_IMPROVEMENT_DESIGN.md`と`docs/VNEXT_DESIGN_DELTA.md`を追加Authorityとして読みます。
 
@@ -67,13 +124,13 @@ vNext Branchで作業する場合は上記Current Authorityを読んだ後、`do
 
 以下はcurrent v1.5/runtime側の制約です。vNext Target値は実測・Benchmarkなしにこの表へ上書きしません。
 
-| 項目                 | 値                                      |
-| :------------------- | :-------------------------------------- |
-| TGS支配制約          | 単一グループあたり 20通/分              |
-| Telegram message上限 | 4096文字                                |
-| G001上限             | 10プロジェクト                          |
-| dedup窓              | 24時間                                  |
-| Topic形式            | `P001_error` / `P001_warn` / ... (`P001_trace`) |
+| 項目 | 値 |
+| :--- | :--- |
+| TGS支配制約 | 単一グループあたり 20通/分 |
+| Telegram message上限 | 4096文字 |
+| G001上限 | 10プロジェクト |
+| dedup窓 | 24時間 |
+| Topic形式 | `P001_error` / `P001_warn` / ... (`P001_trace`) |
 
 **注意**: 旧案の`30 ops/sec`支配設計、`50プロジェクト`、`P001_logs_error`は現在使用されていません。
 
@@ -107,6 +164,7 @@ TGS_ALLOW_HOST_START=1 npm run dev
 
 現行ユーザストレージは **1 Telegram forum topic = 1 user** をコードで強制します。topic 名は `sha256(userId)` 由来（`U-<先頭16hex>`）で `UserStorageService` が作成・Redis にマッピングします。`storage-registry.json` は system log / ingest 用であり、現行ユーザストレージの topic 解決には使いません。
 
-*   `.env`ファイルはGitリポジトリに含めないでください。
-*   Bot Token、APIキー、SSH秘密鍵などの機密情報をコード、ログ、KB（知識ベース）に直接記述しないでください。
-*   本番環境へのデプロイは、必ず人間の確認と承認を経てから実行してください。
+* `.env`ファイルはGitリポジトリに含めないでください。
+* Bot Token、APIキー、SSH秘密鍵などの機密情報をコード、ログ、KB（知識ベース）に直接記述しないでください。
+* vNext Provider/Bot Registryへ保存するのはCredentialの参照IDだけで、Secret実値は保存しません。
+* 本番環境へのデプロイは、必ず人間の確認と承認を経てから実行してください。
