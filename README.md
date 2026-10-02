@@ -23,6 +23,7 @@ VPS (Virtual Private Server) は一時的な処理層として機能し、ログ
 - API-first初期構成: `docs/VNEXT_BOOTSTRAP_TOPOLOGY.md`
 - Commercial API設計: `docs/VNEXT_COMMERCIAL_API_BASELINE.md`
 - 外部販売Control Plane境界: `docs/VNEXT_SALES_CONTROL_PLANE_CONTRACT.md`
+- Bot Credential Runtime Wiring: `docs/VNEXT_CREDENTIAL_RUNTIME_WIRING.md`
 - Turn/Decision履歴: `docs/VNEXT_DECISION_LOG_2026-10-02.md`
 
 #### vNext実装済み・CI検証済みのFoundation
@@ -54,7 +55,7 @@ Durable Routing / Provisioning:
 - Telegram Topic作成済み・DB activation失敗時はactivation-only retry
 - `TopicProvisioner` unit/contract test
 
-Placement / Provider-Bot Pool:
+Placement / Provider-Bot Pool / Scheduler:
 
 - measured-pressure Group Placement strategy
 - unhealthy/write-disabled/cooldown/missing-measurement hard exclusion
@@ -66,6 +67,19 @@ Placement / Provider-Bot Pool:
 - verified Provider activation / active Provider前提のBot activation
 - Bot cooldown / health evidence
 - eligible Bot Slot query
+- measured Bot Selection / Provider Pool Event Committer
+- Provider→Bot→Group→Class→TenantのHierarchical Admission
+- injected budget policy、Telegram `retry_after` cooldown、atomic admission
+- FIFO + injected age boostのstarvation-resistant Work Queue
+- blocked tenant/class/groupが無関係Workをhead-of-line blockしないQueue scan
+
+Credential Runtime Wiring:
+
+- `EnvironmentCredentialResolver`で`env:NAME` opaque refのみを解決
+- `HostedBotApiTextSenderResolver`でHosted Bot sender生成をSecret resolver / transport factory境界へ分離
+- `.env.example`には`TGS_VNEXT_BOT_A_TOKEN` / `TGS_VNEXT_BOT_B_TOKEN`の空Keyとopaque refだけを記載
+- Server実Secret値はGit / PostgreSQL / Notion / Locatorへ保存しない
+- vNext Bot A/Bの実TokenはVPS側へ登録済み、Telegram `getMe`で両方verify済み。Legacy `TELEGRAM_BOT_TOKEN`は変更していない
 
 Runtime Isolation Foundation:
 
@@ -88,7 +102,7 @@ GitHub Actionsではephemeral PostgreSQL 16を起動し、Unit/Regressionに加�
 - Topic Provision JournalのNOT_COMMITTED retry / CREATED evidence / reconciliation candidate
 - Provider/Bot capability・activation・Group assignment・cooldown exclusion
 
-直近Source SHA `e6273fd3270a2293cb4a23fb191212511d558893` はGitHub Actions `TGS CI` run #80でSUCCESS。`npm ci` / `npm test` / PostgreSQL registry integrationを含むJob全体がPASSしています。
+直近Documentation同期前Source SHA `1ab058b37f95911bcbbfde6dd51e9d6f17c497a0` はGitHub Actions `TGS CI` run #94でSUCCESS。`npm ci` / `npm test` / PostgreSQL registry integrationを含むJob全体がPASSしています。
 
 #### vNextでまだ未完のもの
 
@@ -96,17 +110,17 @@ GitHub Actionsではephemeral PostgreSQL 16を起動し、Unit/Regressionに加�
 
 - production用Concrete PostgreSQL client/connection pool wiring
 - production migration execution / rollback rehearsal
-- Provider/Bot Poolを実dispatchへ接続するscheduler/router
-- Hosted/Local Bot API concrete provider selection
+- Provider/Bot Pool sender factoryのactual Hosted Bot API runtime composition
+- Local Bot API concrete provider
 - concrete Telegram Topic Creator / Evidence ResolverのProvider Pool接続
 - benchmarkからGroup/Bot/Schedulerのweight・threshold・budgetを確定
 - canonical `/v1` Native/Data/Control/Admin HTTP API
 - Object/Manifest v2、Replica/Self-heal、L1/L2 Cache、S3/WebDAV adapter
-- isolated vNext Bot/7 Groupの実resource bootstrap
-- 実Telegram vNext E2E / failure injection / recovery drill / benchmark
+- isolated vNext 7 Forum Groupの実resource bootstrap
+- 実Telegram vNext send/E2E / failure injection / recovery drill / benchmark
 - Security/License Release Gate / Handover / cutover approval
 
-main merge / Deploy / Runtime switch / Secret変更 / 現行Bot・Group変更 / 新Telegram resource作成は行っていません。Draft PR #8で隔離して検証しています。
+main merge / Deploy / Runtime switch / 現行Bot・Group変更は行っていません。vNext専用Bot Secret登録だけをMaster承認のもとVPS側で行い、Draft PR #8でSourceを隔離して検証しています。
 
 ## はじめに (主要ドキュメント)
 
@@ -167,4 +181,5 @@ TGS_ALLOW_HOST_START=1 npm run dev
 * `.env`ファイルはGitリポジトリに含めないでください。
 * Bot Token、APIキー、SSH秘密鍵などの機密情報をコード、ログ、KB（知識ベース）に直接記述しないでください。
 * vNext Provider/Bot Registryへ保存するのはCredentialの参照IDだけで、Secret実値は保存しません。
+* vNext専用Bot Tokenの実値はVPS上のSecret領域だけに置き、Repositoryでは`env:TGS_VNEXT_BOT_A_TOKEN` / `env:TGS_VNEXT_BOT_B_TOKEN`という参照だけを扱います。
 * 本番環境へのデプロイは、必ず人間の確認と承認を経てから実行してください。
