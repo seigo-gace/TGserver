@@ -64,12 +64,20 @@ test("hosted committer journals exact locator before returning success", async (
   assert.deepEqual(await receipts.get(context().operationId), receipt.locator);
 });
 
-test("Telegram 4xx response is classified as definitely not committed", async () => {
-  const error = { response: { body: { error_code: 429 } } };
+test("Telegram 429 preserves provider retry-after as definitely not committed", async () => {
+  const error = {
+    response: {
+      body: {
+        error_code: 429,
+        parameters: { retry_after: 7 },
+      },
+    },
+  };
   const classified = classifyHostedTelegramFailure(error);
   assert.ok(classified instanceof ProviderDeliveryError);
   assert.equal(classified.certainty, "NOT_COMMITTED");
   assert.equal(classified.code, "TELEGRAM_HTTP_429");
+  assert.equal(classified.retryAfterMs, 7000);
 });
 
 test("network or 5xx response remains ambiguous", async () => {

@@ -8,6 +8,7 @@ import {
   TelegramLocator,
 } from "../control/operation-ledger";
 import { ProviderDeliveryError } from "../providers/provider-errors";
+import type { SchedulerOperationClass } from "../scheduler/operation-class";
 import { LogDocument, LogEntry, RoutingDestination } from "../types";
 
 export type VNextRouteScope = {
@@ -16,8 +17,14 @@ export type VNextRouteScope = {
   routeKey: string;
 };
 
+export type VNextRoutingDestination = RoutingDestination & {
+  routeId: string;
+  groupId: string;
+  generation: number;
+};
+
 export interface VNextRouteResolver {
-  resolve(scope: VNextRouteScope): RoutingDestination | Promise<RoutingDestination>;
+  resolve(scope: VNextRouteScope): VNextRoutingDestination | Promise<VNextRoutingDestination>;
 }
 
 export type EventCommitReceipt = {
@@ -26,12 +33,17 @@ export type EventCommitReceipt = {
 
 export type EventCommitContext = {
   operationId: string;
+  tenantId: string;
+  namespaceId: string;
+  routeKey: string;
+  operationClass: SchedulerOperationClass;
+  priority?: number;
 };
 
 export interface EventCommitter {
   commit(
     entry: LogEntry,
-    destination: RoutingDestination,
+    destination: VNextRoutingDestination,
     context: EventCommitContext,
   ): Promise<EventCommitReceipt>;
 }
@@ -44,6 +56,8 @@ export type VNextIngestInput = {
   tenantId: string;
   namespaceId: string;
   routeKey: string;
+  operationClass: SchedulerOperationClass;
+  priority?: number;
   idempotencyKey: string;
   entry: LogEntry;
 };
@@ -68,6 +82,7 @@ export type VNextIngestResult =
       operationId: string;
       hash: string;
       code: string;
+      retryAfterMs?: number;
     }
   | {
       status: "reconciliation_required";
@@ -86,6 +101,8 @@ function requestHash(input: VNextIngestInput): string {
     tenant_id: input.tenantId,
     namespace_id: input.namespaceId,
     route_key: input.routeKey,
+    operation_class: input.operationClass,
+    priority: input.priority ?? null,
     entry: input.entry,
   });
 }
@@ -187,7 +204,7 @@ export class VNextIngestCoordinator {
     legacyHash: string,
     duplicate: boolean,
   ): Promise<VNextIngestResult> {
-    let destination: RoutingDestination;
+    let destination: VNextRoutingDestination;
     try {
       destination = await this.routes.resolve({
         tenantId: input.tenantId,
@@ -225,6 +242,11 @@ export class VNextIngestCoordinator {
     try {
       receipt = await this.committer.commit(input.entry, destination, {
         operationId: delivering.operationId,
+        tenantId: input.tenantId,
+        namespaceId: input.namespaceId,
+        routeKey: input.routeKey,
+        operationClass: input.operationClass,
+        priority: input.priority,
       });
     } catch (error) {
       if (error instanceof ProviderDeliveryError && error.certainty === "NOT_COMMITTED") {
@@ -239,6 +261,7 @@ export class VNextIngestCoordinator {
           operationId: failed.operationId,
           hash: legacyHash,
           code: error.code,
+          ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
         };
       }
 

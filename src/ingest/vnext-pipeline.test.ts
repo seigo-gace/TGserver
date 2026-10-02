@@ -1,13 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { InMemoryOperationLedger } from "../control/operation-ledger";
-import { LogEntry, RoutingDestination } from "../types";
+import { LogEntry } from "../types";
 import {
+  EventCommitContext,
   EventCommitter,
   EventIndexWriter,
   ProviderDeliveryError,
   VNextIngestCoordinator,
   VNextRouteResolver,
+  VNextRoutingDestination,
 } from "./vnext-pipeline";
 
 const entry: LogEntry = {
@@ -17,7 +19,10 @@ const entry: LogEntry = {
   timestamp: "2026-10-02T08:00:00.000Z",
 };
 
-const destination: RoutingDestination = {
+const destination: VNextRoutingDestination = {
+  routeId: "route-1",
+  groupId: "group-1",
+  generation: 2,
   chatId: "-100900",
   topicId: 42,
   topicName: "route-x#g2",
@@ -45,17 +50,20 @@ function input(idempotencyKey: string) {
     tenantId: "tenant-a",
     namespaceId: "logs",
     routeKey: "route-x",
+    operationClass: "EVENT_NORMAL" as const,
     idempotencyKey,
     entry,
   };
 }
 
-test("vNext ingest resolves generic tenant/namespace/route and commits Telegram before derived index", async () => {
+test("vNext ingest resolves generic route, passes scheduler context and commits Telegram before derived index", async () => {
   const ledger = new InMemoryOperationLedger();
   const order: string[] = [];
   const scopes: Array<Record<string, string>> = [];
+  const contexts: EventCommitContext[] = [];
   const committer: EventCommitter = {
-    async commit() {
+    async commit(_entry, _destination, context) {
+      contexts.push(context);
       order.push("telegram");
       return { locator };
     },
@@ -81,13 +89,18 @@ test("vNext ingest resolves generic tenant/namespace/route and commits Telegram 
     namespaceId: "logs",
     routeKey: "route-x",
   }]);
+  assert.equal(contexts.length, 1);
+  assert.equal(contexts[0].tenantId, "tenant-a");
+  assert.equal(contexts[0].namespaceId, "logs");
+  assert.equal(contexts[0].routeKey, "route-x");
+  assert.equal(contexts[0].operationClass, "EVENT_NORMAL");
 
   const operation = await ledger.get(result.operationId);
   assert.equal(operation?.state, "COMPLETED");
   assert.equal(operation?.locator?.messageId, locator.messageId);
 });
 
-test("route key participates in idempotency payload identity", async () => {
+test("route key and operation class participate in idempotency payload identity", async () => {
   const ledger = new InMemoryOperationLedger();
   const coordinator = new VNextIngestCoordinator(
     ledger,
@@ -98,6 +111,10 @@ test("route key participates in idempotency payload identity", async () => {
   await coordinator.ingest(input("route-hash"));
   await assert.rejects(
     () => coordinator.ingest({ ...input("route-hash"), routeKey: "route-y" }),
+    (error: unknown) => error instanceof Error && error.name === "IdempotencyConflictError",
+  );
+  await assert.rejects(
+    () => coordinator.ingest({ ...input("route-hash"), operationClass: "EVENT_HIGH" }),
     (error: unknown) => error instanceof Error && error.name === "IdempotencyConflictError",
   );
 });
@@ -169,7 +186,7 @@ test("ambiguous provider acknowledgement is not blindly retried", async () => {
   assert.equal(operation?.state, "AMBIGUOUS_PROVIDER_ACK");
 });
 
-test("definite non-commit can be retried with the same idempotency key", async () => {
+test("definite non-commit can be retried and preserves transient retry-after for the caller", async () => {
   const ledger = new InMemoryOperationLedger();
   let commitCalls = 0;
   let indexCalls = 0;
@@ -177,7 +194,12 @@ test("definite non-commit can be retried with the same idempotency key", async (
     async commit() {
       commitCalls += 1;
       if (commitCalls === 1) {
-        throw new ProviderDeliveryError("PROVIDER_REJECTED", "NOT_COMMITTED");
+        throw new ProviderDeliveryError(
+          "PROVIDER_REJECTED",
+          "NOT_COMMITTED",
+          "PROVIDER_REJECTED",
+          250,
+        );
       }
       return { locator };
     },
@@ -197,6 +219,7 @@ test("definite non-commit can be retried with the same idempotency key", async (
   const first = await coordinator.ingest(input("safe-retry"));
   assert.equal(first.status, "retryable_failure");
   assert.equal(first.code, "PROVIDER_REJECTED");
+  if (first.status === "retryable_failure") assert.equal(first.retryAfterMs, 250);
 
   const second = await coordinator.ingest(input("safe-retry"));
   assert.equal(second.status, "committed");

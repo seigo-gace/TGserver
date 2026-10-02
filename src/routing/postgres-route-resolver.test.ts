@@ -17,7 +17,7 @@ const binding: ActiveRouteBinding = {
   generation: 3,
 };
 
-test("resolver hides physical placement behind generic tenant/namespace/route scope", async () => {
+test("resolver hides public placement while retaining internal route/group/generation for dispatch", async () => {
   const calls: unknown[][] = [];
   const resolver = new PostgresVNextRouteResolver({
     async resolveActive(...args: [string, string, string]) {
@@ -32,6 +32,9 @@ test("resolver hides physical placement behind generic tenant/namespace/route sc
   });
   assert.deepEqual(calls, [["tenant-a", "logs", "route-x"]]);
   assert.deepEqual(result, {
+    routeId: "route-1",
+    groupId: "group-1",
+    generation: 3,
     chatId: "-1001",
     topicId: 77,
     topicName: "route-x#g3",

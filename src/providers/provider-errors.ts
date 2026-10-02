@@ -5,8 +5,15 @@ export class ProviderDeliveryError extends Error {
     public readonly code: string,
     public readonly certainty: ProviderFailureCertainty,
     message = code,
+    public readonly retryAfterMs?: number,
   ) {
     super(message);
     this.name = "ProviderDeliveryError";
+    if (
+      retryAfterMs !== undefined
+      && (!Number.isSafeInteger(retryAfterMs) || retryAfterMs <= 0)
+    ) {
+      throw new Error("PROVIDER_RETRY_AFTER_INVALID");
+    }
   }
 }
