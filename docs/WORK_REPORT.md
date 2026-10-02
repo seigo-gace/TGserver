@@ -96,3 +96,14 @@
 - **結果:** Asteraは1コンテナのみ稼働、health正常、`ASTERA_TGS_PROJECT_ID=P002`を確認。起動ログ4件がP002へ入り、切替後のP001 Asteraログは0件、outboxは送達後0件を確認。
 - **懸念事項:** P001に過去の検証ログは残るが、Telegram原本のため削除・再送は行わない。
 - **次回作業:** P002の流量と10秒batch効率を実運用で監視する。
+
+
+### 2026-10-02（vNext強化開始・記録監査補完）
+
+- **作業内容:** 現行mainを維持した別Branch `feat/tgserver-vnext-capability-20261002` でTGserver vNext強化を開始。Telegram 2026公式Capability、current source、公開GitHub prior artを監査し、vNext Architecture / Commercial API / Bootstrap Topology / Decision Logを作成。直近ターンの記録漏れを監査しRepository側へ補完した。
+- **変更ファイル:** `docs/VNEXT_TELEGRAM_CAPABILITY_AUDIT_2026-10-02.md` / `docs/VNEXT_ARCHITECTURE_BASELINE.md` / `docs/VNEXT_PUBLIC_REFERENCE_SURVEY_2026-10-02.md` / `docs/VNEXT_COMMERCIAL_API_BASELINE.md` / `docs/VNEXT_BOOTSTRAP_TOPOLOGY.md` / `docs/VNEXT_DECISION_LOG_2026-10-02.md` / `docs/DOC_INDEX.md` / `docs/WORK_REPORT.md`
+- **決定:** TGserver固有の汎用機能だけを対象にし、特定ConsumerのBusiness Logicは持ち込まない。Native APIをCanonical契約とし、S3/WebDAVはAdapter候補。Storage商品は月額/年額定額・無制限。Usage telemetryは課金用ではなく運用・安全・Capacity用。Routine operationはAPI-first。初期vNextは新規Forum Group 7個（OPS/EVENT/OBJECT/REPLICA/TEST/SPARE×2）と新規Bot 2個（Primary/Secondary）で開発隔離する。販売入口は外部Application/Control Planeとし、TGserverはCheckout/Paymentを持たず、購入後のTenant/Namespace/Credential/Entitlement/Route provisioningを汎用Control APIで提供する。
+- **結果:** vNext専用Decision/Turn Logを新設。今後、各substantive turnは専用Notion正本＋Decision Logへ記録し、Architecture/Commercial/Bootstrap等の責務別Documentに影響する場合は同ターンで更新する運用へ固定。
+- **現行影響:** main変更なし / Deployなし / Runtime切替なし / 現行Bot変更なし / 現行Group変更なし。
+- **未完:** Feature selection最終確定、API schema FINAL、Persistence schema、実装、Test、実Telegram E2E、Benchmark、Handover、切替承認。
+- **次回作業:** Commercial provisioning APIとvNext Control/Data Plane契約をFINAL候補へ落とし込み、採用機能をP0/P1/P2で固定して実装Gateへ進む。
