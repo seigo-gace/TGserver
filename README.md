@@ -53,13 +53,13 @@ Durable Routing / Provisioning / Group Catalog:
 - explicit `NOT_COMMITTED`だけ再作成可能
 - ambiguous provider outcomeはblind retryせず停止
 - Telegram Topic作成済み・DB activation失敗時はactivation-only retry
-- `TopicProvisioner` unit/contract test
 - `migrations/0006_vnext_group_catalog.sql`でstable `group_key`を追加
 - one Telegram `chat_id` = one durable Group recordをDB unique indexで強制
 - `PostgresGroupCatalog`でPool/Groupのidempotent registrationとexplicit activationを実装
 - registration時に`ACTIVE`を直接指定してverification lifecycleを飛ばすことは禁止
 - Tenant / Namespace / Entitlement lifecycleをDurable Control Storeへ追加
 - Route registrationは`READ_ONLY`から開始し、ACTIVE Tenant / Namespace / Pool確認後だけ明示activation可能
+- Object→logical Route bindingを`migrations/0013_vnext_object_route_bindings.sql`でdurable化し、物理Telegram配置をCallerへ露出しない
 
 Placement / Provider-Bot Pool / Scheduler:
 
@@ -78,6 +78,8 @@ Placement / Provider-Bot Pool / Scheduler:
 - injected budget policy、Telegram `retry_after` cooldown、atomic admission
 - FIFO + injected age boostのstarvation-resistant Work Queue
 - blocked tenant/class/groupが無関係Workをhead-of-line blockしないQueue scan
+- Object writeもexact resolved Group内でmeasured Bot選択とAdmissionを通す
+- 既存Object read/deleteはdurable Locatorに記録済みの元Provider/Botを解決し、別Botへ勝手に再選択しない
 
 Credential / Telegram Bootstrap:
 
@@ -85,12 +87,43 @@ Credential / Telegram Bootstrap:
 - Credential resolverは明示allow-listで解決し、Registry値から任意Environment Secretを参照できない
 - Hosted Bot API `sendMessage` concrete transportを実装し、timeout / 429 retry_after / invalid receipt / network ambiguityを分類
 - Hosted Forum Topic CreatorをTopic Provision Journalへ接続し、Topic作成の不明結果をblind retryしない
+- Hosted Object transportは`sendDocument` / `getFile` / file download / `deleteMessage`を実装
 - `.env.example`にはvNext Bot Keyの空欄と参照だけを記録し、Secret実値をRepositoryへ保存しない
 - vNext Bot A/Bの実TokenはVPS側へ登録済み、Telegram `getMe`で両方verify済み。Legacy `TELEGRAM_BOT_TOKEN`は変更していない
 - vNext 7 Forum Supergroupは作成済み
 - Bot A/B × 7 Group = 14 bindingすべてでTitle / Forum / Admin / Topic管理 / Delete権限をread-only実測しPASS
 - Group chat IDと論理keyは`docs/VNEXT_BOOTSTRAP_TOPOLOGY.md`にBootstrap Evidenceとして記録
 - Telegram resource verificationは完了したが、Control Store Registry population / route activation / production traffic切替は未実行
+
+Native Object / Replica / Cache Foundation:
+
+- Manifest v2 strict parser/serializer
+  - whole-object / per-chunk checksum
+  - direct / chunked layout
+  - structured locator
+  - encryption profile / key IDだけを保持
+- Durable `Object / ObjectVersion / Chunk` metadataとatomic visibility
+- crash-safe Object chunk attempt journal。結果不明のUploadはblind retryしない
+- crash-safe Object delete attempt journal + tombstone/finalize lifecycle
+- Native Object write coordinator
+  - durable Object→Route binding
+  - Operation Ledger + Chunk Journal
+  - capability-driven direct/chunk planning
+  - Telegram upload後に全Chunkが証明済みの時だけVersionをcommit
+- Native Object read coordinator
+  - Manifestに記録されたChunkだけをdownload
+  - per-chunk bytes/hashとwhole-object bytes/hashを再検証
+  - bounded ordered parallel read + byte range
+- Native Object delete coordinator
+  - per-chunk physical deleteをJournal化
+  - unknown outcomeはblind repeatしない
+  - replica未retire時はlogical finalizeを拒否
+- L1 memory / L2 filesystem rebuildable cache foundation。CacheはAuthorityにしない
+- Durable Replica metadata/integrity lifecycle (`STAGING → HEALTHY → DEGRADED → REPAIRING → HEALTHY`)
+- HEALTHY Replica read viewとPrimary-first verified Replica failover
+- Locator read/delete transport resolverは元Provider/BotのACTIVE/DRAININGを利用し、RETIRED/QUARANTINEDやcooldown resourceをfail closed
+- `VNextNativeObjectRuntime`でregister/write/read/deleteを一つのtransport-neutral実行境界へ統合
+- `GatedVNextRuntime`はEventとNative Object operationを同じdefault-OFF isolated gate配下でのみ実行する
 
 Generic Event / API / Search Foundation:
 
@@ -103,18 +136,21 @@ Generic Event / API / Search Foundation:
   - Event classは`EVENT_HIGH` / `EVENT_NORMAL`だけを許可
   - normal responseへraw Telegram Locatorを露出しない
   - retry/reconciliation状態をHTTP semanticsへ明示変換
+- `/v1/objects` Native Object Data API source boundaryを実装
+  - logical Object registration
+  - binary write
+  - byte-range read
+  - idempotency-protected delete
+  - `object:read` / `object:write` scope
+  - Caller supplied max-object policy
+  - normal responseへraw Telegram locatorを露出しない
 - `/v1/control/*` source boundaryを実装
   - Consumer/Sales固有AuthをCoreへ埋めず、別Control-plane authorizerを注入
   - Tenant / Namespace / Entitlement / Route / API Credential lifecycle
   - API Credential issueはSecretを一度だけ返し、Durable StoreにはHMAC verifierのみ保存
   - API Credential revoke primitiveを実装
   - Control responseにもTelegram物理配置を露出しない
-- Manifest v2 strict parser/serializerを実装
-  - whole-object / per-chunk checksum
-  - direct / chunked layout
-  - structured locator
-  - encryption profile / key IDだけを保持
-- vNext Meili Event Index Adapterを実装
+- `/v1/search` + vNext Meili Event Index Adapterを実装
   - filter dimensionはTenant / Namespace / Route / Severity / Timestamp
   - Consumer `project_id`とTelegram physical locatorをDerived Indexへ混入させない
   - guessed batching thresholdは持たずCorrectness-firstで単一document書込
@@ -127,13 +163,12 @@ Migration / Runtime Isolation Foundation:
   - migration checksum fence
   - database-ahead拒否
   - failure rollback
-- `src/runtime/vnext-runtime.ts`
 - vNextはdefault OFF
 - `TGS_VNEXT_RUNTIME_ENABLED=1`かつ`TGS_VNEXT_RUNTIME_PROFILE=isolated`だけが現時点の有効化条件
 - disabled時はcomponent factoryを呼ばず、PostgreSQL / Telegram / Meili / Credential / Worker timerへ触れない
-- explicit start/stop/readiness/ingest lifecycle
-- Legacy `/ingest`と`src/api/server.ts`は未変更
-- `/v1/events`と`/v1/control/*`はSource/Contractまで実装済みだが、Production Runtimeには未mount
+- explicit start/stop/readiness/Event/Native Object lifecycle
+- Legacy `/ingest`と現行internal storage routeはvNextへ未切替
+- `/v1/*`はSource/Contract/isolated runtime boundaryまで実装済みだが、Production HTTP Runtimeには未mount
 
 #### 実PostgreSQL / CI検証
 
@@ -148,25 +183,31 @@ GitHub Actionsではephemeral PostgreSQL 16を起動し、Unit/Regressionに加�
 - Provider/Bot capability・activation・Group assignment・cooldown exclusion
 - logical `group_key` registration / replay / explicit activation
 - duplicate Telegram `chat_id`のdurable registration拒否
+- Durable Object/ObjectVersion/Chunk metadata
+- Replica create/verify/degrade/repair/reverify integrity lifecycle
 
-Source commit `59959f5fa5e4e5ab3dd4df519447c8d0da995962` はGitHub Actions `TGS CI` run #113でSUCCESS。`npm ci` / `npm test` / PostgreSQL registry integrationを含むJob全体がPASSしています。
+Latest verified Source boundary: `48b3d9d8b397413e483cd71baeef1e2ea090727f`
+
+GitHub Actions `TGS CI` run #166: **SUCCESS**。
+`npm ci` / build / Unit・Contract・Regression / ephemeral PostgreSQL 16 integrationを含むGateがPASSしています。
 
 #### vNextでまだ未完のもの
 
-**vNextはProduction Runtimeへ未接続です。** 次は以下が未完です。
+**vNextはProduction Runtimeへ未接続です。** 現在の主な残作業:
 
 - production用Concrete PostgreSQL client/connection pool wiring
 - production migration execution / rollback rehearsal
 - verified 7 Group / 2 BotをControl Storeへ登録するactual bootstrap execution
 - Group Pool割当とRegistry activation
-- vNext runtime compositionとguarded `/v1` mount
+- vNext runtime compositionとguarded Production `/v1` mount
 - Local Bot API concrete provider
 - concrete Telegram Provider Evidence Resolver runtime wiring
 - real isolated Telegram vNext Event/Object E2E / failure injection / recovery drill
-- durable Object/ObjectVersion/Chunk/Replica metadataとObject Data API（Manifest v2以外）
-- Replica/Self-heal
-- L1/L2 Cache / Range path
+- Replica physical copy/repair worker・automatic degrade/repair/self-heal
+- concrete Redis/NVMe cache composition
+- reindex/restore operational path
 - S3/WebDAV adapter
+- metrics/health/capabilities/operator surfaces
 - benchmarkからGroup/Bot/Schedulerのweight・threshold・budgetを確定
 - Security/License Release Gate / Handover / cutover approval
 

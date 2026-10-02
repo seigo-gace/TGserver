@@ -1,175 +1,49 @@
 # TGserver vNext — Design Delta
 
 Status: ACTIVE DESIGN DELTA / IMPLEMENTATION IN_PROGRESS
-Date: 2026-10-02 JST
+Date: 2026-10-03 JST
 Baseline: `docs/SPEC_v1.5.md` + `docs/DESIGN_DECISIONS.md` + current main `499d8077612a6acb6c34917f69ecb0ba77b5a2fe`
 Target: `docs/VNEXT_ADDITIONAL_IMPROVEMENT_DESIGN.md`
 Branch: `feat/tgserver-vnext-capability-20261002`
 
 ## 1. Purpose
 
-v1.5/currentを履歴消去で上書きせず、vNextで意図的に変えるArchitecture / Contract / Ownershipを記録する。
+v1.5/currentを履歴消去で上書きせず、vNextで意図的に変えるArchitecture / Contract / Ownershipと、そのSource実装到達点を追跡する。
 
-本Documentは実装完了記録ではない。Applied commitとVerificationは実Source/Testで確認できた範囲だけを追記する。
+本DocumentはTarget DesignそのものでもProduction完了宣言でもない。`Applied/Verified Boundary`は実Source/Test/CIで確認できた範囲だけを示し、Deploy / Runtime Switch / Production Migration / Route Activationは別Gateとして扱う。
 
 ## 2. Delta Summary
 
-| ID | v1.5/current | vNext Target | Reason/Evidence | Compatibility / Rollback |
+| ID | v1.5/current | vNext Target | Reason / Evidence | Compatibility / Rollback |
 |---|---|---|---|---|
-| D-001 | ingest current codeはMeili先行、Telegram fire-and-forget | Durable Ledger + Telegram commit first + Index second | v1.5 KB-0004とcurrent `pipeline.ts`が不一致。Ghost index/未送達acceptedを防ぐ | `/ingest` compatibility adapter。old main untouched until cutover |
-| D-002 | Receipt/Bloom/LRU中心のdedup | Durable idempotency key + request hash + operation ledger | Commercial API safe retry、duplicate callback、process restartに耐える | existing receipt importer/legacy adapter維持 |
-| D-003 | 1 global token bucket | Provider→Bot→Group→Class→Tenant hierarchical scheduler | Multi Group/Botの効果を出し、1 destination 429を局所化 | current limiter behaviorをprovider fallback testで維持可能 |
-| D-004 | static Project→Group mapping | Generic Route→Group Pool→Group→Topic Generation | Consumer非依存、Multi Group/Topic、unlimited growth | legacy registry importer。old mapを読める |
-| D-005 | JSON registry + topic state | Durable Registry in Control Store | multi-worker concurrency、API-driven provisioning、recovery | JSONはbootstrap/import source。old runtime untouched |
-| D-006 | one bot client | Bot slot/provider pool | failover、health、cooldown、capacity | Bot A/B isolated。current bot unchanged |
-| D-007 | Hosted Bot API fixed behavior | Provider abstraction: Hosted + Local, optional MTProto audit | Telegram capability差をCoreから分離 | Hosted providerでcurrent相当動作 |
-| D-008 | 19MiB chunk fixed | capability-driven direct or chunk-manifest | Local Bot API等で大きいdirect transferを活用し、Hosted fallback維持 | Manifest v1 read compatibility |
-| D-009 | Manifest v1: topic/file size/chunk refs | Manifest v2: logical object/version/hash/encryption/layout/locator | integrity、generic object、replica、migration | v1 importer。existing Telegram objectsをbulk moveしない |
-| D-010 | 1 user = 1 topic Consumer-specific storage service | generic tenant/namespace/route with N topic generations | TGserver汎用化。Consumer modelをCoreへ持ち込まない | legacy storage API adapter during migration |
-| D-011 | single app storage group config | shared generic group pools + spare groups | throughput/failure isolation/unlimited growth | existing group config stays for old main |
-| D-012 | manual/static topic lifecycle | API-driven provision/seal/rotate/drain/quarantine | API-first operation、operator負荷低減 | group creation itself remains external bootstrap |
-| D-013 | Meili log index only | exact ID + metadata + Meili full text + deterministic rebuild | Object/Event unified search、recovery | current `logs` index can coexist until reindex cutover |
-| D-014 | Redis mapping/locks can carry important runtime state | Redis only cache/lease/coordination | Redis lossでlogical identity/routingを失わない | current Redis keys preserved until legacy retirement |
-| D-015 | delete per message + cached delete state | tombstone-first durable deletion + batch delete + restart-safe cleanup | user-visible atomic delete、recovery、batch efficiency | current delete semantics wrapped as legacy path |
-| D-016 | no generic replica | policy-based replica/failover/self-heal | managed reliability、recovery | replica_count=0 reproduces single-copy behavior |
-| D-017 | no L1/L2 object cache architecture | bounded RAM + NVMe rebuildable cache | download/search efficiency | cache can be disabled without correctness loss |
-| D-018 | current API: `/health`, `/ingest`, `/ingest/bulk`, `/search`, `/internal/storage/*` | canonical `/v1` Native/Data/Control/Admin API | stable commercial API + clear ownership | old endpoints remain adapters until approved deprecation |
-| D-019 | no generic tenant commercial provisioning | external sales plane calls generic TGserver Control API | first sales channel is external Application; TGserver does not own payment | channel-neutral API permits future sales channels |
-| D-020 | no commercial product contract | monthly/annual flat-rate + unlimited storage entitlement | Master decision | usage telemetry not billing; operational limits separate |
-| D-021 | source-specific ad hoc Telegram client | provider contract and capability matrix | library/API evolution isolation | current `node-telegram-bot-api` behind Hosted adapter |
-| D-022 | limited operator visibility | OpenMetrics + health/ready/live/capabilities + human Telegram adapter | operations/API sales require measurable state | operator adapter optional, machine authority unchanged |
-| D-023 | current code paths expose upstream categories via internal responses | versioned safe external error contract + correlation ID | public API must not leak internals/secrets | legacy internal adapter can preserve safe codes where needed |
-| D-024 | no formal ambiguous provider ack state | `AMBIGUOUS_PROVIDER_ACK` + evidence-based reconcile | network timeout cannot prove non-delivery | no blind retry; old main unaffected |
-| D-025 | no S3/WebDAV contract | compatibility adapters over Native Core | adoption from standard tools/SDKs | adapters optional; Native API remains authority |
-| D-026 | physical Group identityはstatic JSON label/chat ID中心 | UUID `group_id` + stable logical `group_key` + unique Telegram `chat_id` + idempotent Group Catalog | verified 7 Group bootstrapをControl Storeへ安全に登録し、operator labelとDB identityを混同しない | old JSON/bootstrap labels remain import evidence; production migration未実行 |
+| D-001 | Meili先行、Telegram fire-and-forgetのcurrent ingest | Durable Ledger + Telegram commit first + Index second | Ghost index/未送達acceptedを防ぐ | Legacy `/ingest`はcutoverまで保持 |
+| D-002 | Receipt/Bloom/LRU中心dedup | Durable idempotency key + request hash + Operation Ledger | restart-safe retry / duplicate防止 | Legacy receipt path保持 |
+| D-003 | 1 global token bucket | Provider→Bot→Group→Class→Tenant scheduler | multi-Bot/Group isolation | current limiter保持 |
+| D-004 | static Project→Group mapping | generic Route→Pool→Group→Topic Generation | Consumer非依存・rotation | old mapはimport/compat evidence |
+| D-005 | JSON registry/topic state | Durable Control Store Registry | concurrency / recovery / API provisioning | JSONはbootstrap evidence |
+| D-006 | one Bot client | Provider/Bot Slot Pool | failover / cooldown / capacity | current Bot unchanged |
+| D-007 | Hosted API固定 | Provider abstraction: Hosted + Local | transport capability差をCoreから分離 | Hosted providerでcurrent相当動作 |
+| D-008 | fixed 19MiB chunk | capability-driven direct/chunk | Provider capability活用 | Manifest v1 legacy readは移行時保持 |
+| D-009 | Manifest v1 | Manifest v2 logical object/version/hash/encryption/layout/locator | integrity / replica / generic Object | old payloadをschema都合で破壊移動しない |
+| D-010 | 1 User = 1 Topic | generic Tenant/Namespace/logical Route | Consumer modelをCoreから除去 | legacy adapterで移行 |
+| D-011 | single app storage Group | generic Group Pools + spare/recovery lanes | throughput/failure isolation | current Group保持 |
+| D-012 | manual/static Topic lifecycle | provision/seal/rotate/drain/quarantine lifecycle | API-first operations | Group作成自体はbootstrap |
+| D-013 | Meili log index only | generic Event index/search + deterministic rebuild | Event/Object/Search統合 | current index共存可 |
+| D-014 | Redis mapping/locksに重要state混在 | Redis only cache/lease/coordination | Redis lossでidentityを失わない | legacy keysはretirementまで保持 |
+| D-015 | per-message delete + cached state | tombstone-first durable delete + attempt journal | crash-safe atomic semantics | current deleteはlegacy adapter |
+| D-016 | no generic replica | independent replica / failover / self-heal | managed reliability | replica_count=0相当でsingle-copy互換 |
+| D-017 | no L1/L2 Object cache architecture | RAM + NVMe rebuildable cache | read効率 | cache lossはcorrectnessに影響させない |
+| D-018 | `/health` `/ingest` `/search` `/internal/storage/*` | canonical `/v1` Data/Control/Search API | stable external contract | old endpointsはapproved deprecationまで保持 |
+| D-019 | no generic commercial provisioning | external Sales Plane→generic Control API | paymentをTGserver Coreへ持たない | channel-neutral |
+| D-020 | no product entitlement contract | monthly/annual flat + storage entitlement mirror | Master decision | usage telemetryはbilling authorityにしない |
+| D-021 | ad-hoc Telegram client | provider contract/capability matrix | API/library evolution isolation | current libraryはadapter behind |
+| D-022 | limited operator visibility | metrics/health/ready/capabilities/operator | measurable operation | operator adapterはoptional |
+| D-023 | internal error category露出余地 | safe versioned external error contract | secret/internal leak防止 | internal diagnosticsはoperator側 |
+| D-024 | no formal uncertain-ack state | `AMBIGUOUS_PROVIDER_ACK` + evidence reconcile | timeout≠non-delivery | blind retry禁止 |
+| D-025 | no S3/WebDAV | adapters over Native Core | standard client adoption | optional adapters |
+| D-026 | physical Group identity中心 | UUID `group_id` + stable `group_key` + unique chat identity | operator labelとDB identity分離 | bootstrap labels remain evidence |
 
-## 3. Current Source Evidence
-
-### D-001 Telegram-first gap
-
-`src/ingest/pipeline.ts` currently:
-
-1. creates `LogDocument`;
-2. awaits `indexer.add()`;
-3. resolves route;
-4. schedules Telegram `batcher.add()` fire-and-forget;
-5. returns `accepted` even for registered-routing failures handled as skip.
-
-This conflicts with `DESIGN_DECISIONS.md` KB-2026-0004, which defines Telegram as first durable write and Meili second.
-
-vNext `src/ingest/vnext-pipeline.ts` implements Telegram/provider commit before derived index but is intentionally not wired to Legacy `/ingest` yet.
-
-### D-003 hierarchical scheduler
-
-`src/telegram/ratelimiter.ts` remains the Legacy single bucket. vNext adds separate scheduler primitives instead of mutating Legacy runtime:
-
-- measured Group Placement;
-- measured Bot Selection;
-- Provider→Bot→Group→Class→Tenant hierarchical admission;
-- injected budget policy with atomic multi-scope acquisition;
-- starvation-resistant Work Queue with deterministic FIFO tie-break and injected age boost;
-- blocked tenant/class/group does not head-of-line block unrelated work;
-- Telegram `retry_after` is preserved as retryable backpressure metadata.
-
-Production weights/budgets remain benchmark-derived and are not hardcoded.
-
-### D-004 / D-005 / D-026 durable routing and group catalog
-
-`migrations/0003_vnext_routing_registry.sql` and `src/registry/postgres-routing-registry.ts` implement durable Group Pool / Group / Route / Topic Generation state. Successor generation reservation is idempotent and competing reservations are serialized by PostgreSQL state/lock behavior. Activation seals the old generation and makes the successor active.
-
-`migrations/0006_vnext_group_catalog.sql` plus `src/registry/postgres-group-catalog.ts` add:
-
-- stable logical `group_key` separated from UUID `group_id`;
-- deterministic backfill key for pre-0006 rows;
-- unique `group_key` and unique Telegram `chat_id`;
-- idempotent Group Pool registration;
-- idempotent Group registration with physical-identity mismatch rejection;
-- explicit Pool/Group activation;
-- registration cannot insert directly as `ACTIVE` and bypass VERIFYING/STANDBY lifecycle.
-
-Real PostgreSQL integration tests validate routing reserve/replay/concurrency/activation plus Group Catalog register/replay/activation and duplicate Telegram chat rejection.
-
-### D-006 / D-007 provider/bot pool and credential boundary
-
-`migrations/0005_vnext_provider_bot_registry.sql` plus `src/providers/{provider-registry,postgres-provider-registry}.ts` implement:
-
-- Provider mode (`HOSTED_BOT_API` / `LOCAL_BOT_API`) as durable capability identity;
-- versioned capability facts with CAS revision;
-- Provider and Bot lifecycle activation gates;
-- raw Token非保持、opaque `credential_ref`のみ保存;
-- Group↔Bot Slot many-to-many assignment;
-- cooldown / last healthy / error evidence;
-- eligible Bot Slot lookup excluding inactive/cooldown resources.
-
-`src/providers/credential-resolver.ts` resolves opaque `env:NAME` references only at the runtime boundary. `hosted-bot-sender-resolver.ts` constructs Hosted sender functions from eligible slots without persisting raw Token values.
-
-`provider-pool-event-committer.ts` now follows an already-resolved durable Group/Topic binding, selects an eligible Bot for that exact Group from measured facts, applies hierarchical admission and records the actual selected Provider/Bot in durable receipt evidence.
-
-Local Bot API concrete provider and production runtime composition remain pending.
-
-### D-008/D-009 current object transport
-
-`src/telegram/bot-file-transport.ts` and `src/storage/chunk-manifest.ts` already provide:
-
-- 19MiB chunks;
-- ordered refs;
-- upload rollback;
-- size validation;
-- restart-safe delete state;
-- manifest-driven reconstruction.
-
-vNext reuses these mechanics and adds generic object identity, checksum, provider locator, version and optional encryption.
-
-### D-010 Consumer-specific topic mapping
-
-`src/storage/user-storage.ts` explicitly enforces one Topic per user and keys Redis with a Consumer-specific prefix. The generic concurrency/ownership logic is retained; entity naming/model is not.
-
-### D-012 durable Topic provisioning
-
-`migrations/0004_vnext_topic_provision_attempts.sql`, `postgres-topic-provisioning-journal.ts`, and `topic-provisioner.ts` add a durable external-side-effect protocol:
-
-1. reserve successor generation;
-2. snapshot Provider/Bot/Chat/Topic create target before Telegram I/O;
-3. create only when the caller owns the create claim;
-4. persist exact thread ID;
-5. activate generation;
-6. mark journal activated.
-
-Explicit `NOT_COMMITTED` can be retried. Unknown/ambiguous outcomes cannot be blindly recreated. If Telegram creation succeeds but DB activation fails, a later attempt reuses the stored thread ID and retries activation only.
-
-### D-018 default-off runtime gate foundation
-
-`src/runtime/vnext-runtime.ts` introduces an isolated lifecycle gate. Default state is disabled and does not construct components. Current supported profile is explicit `isolated`; Legacy HTTP routes remain untouched. This is not the canonical `/v1` API and not production wiring.
-
-## 4. Public Source Reuse Delta
-
-v1.5 mostly implements Telegram logic in-project. vNext changes reuse policy to use verified external components where they reduce implementation/maintenance cost.
-
-### Direct candidates
-
-- `tdlib/telegram-bot-api` — BSL-1.0 — Local Bot API sidecar.
-- `yagop/node-telegram-bot-api` — MIT — Hosted/Local HTTP Bot API client candidate inside provider adapter.
-- `tgdrive/teldrive` — MIT — exact file-level reusable Part candidate after compatibility review.
-- `golang-design/tgstore` — MIT — exact file-level reusable object/concurrency Part candidate after review.
-- `apache/opendal` — Apache-2.0 — capability/layer architecture and optional component candidate.
-
-### Reference only by default
-
-License metadata absent:
-
-- `aahl/tgnas`
-- `mostafa-binesh/TelegramS3`
-- `realldz/tele-drive`
-- `xxxsen/tgfile`
-- prior-audited `hoangvu12/telegram-s3`
-
-LGPL:
-
-- `NonProjects/tgbox` — design/protocol reference by default.
-
-No-License source code is not copied, vendored, ported, or used as an implementation dependency.
-
-## 5. Authority Delta
+## 3. Authority Delta
 
 ### v1.5/current
 
@@ -181,21 +55,174 @@ Meili
 Receipt files/cache
 ```
 
-Authority roles overlap in places.
-
 ### vNext
 
 ```text
 Telegram committed payload = physical durable payload authority
-Control Store = logical identity / registry / ledger authority
-Meili = derived search index
-Redis = cache / lock / lease / coordination
-L1/L2 = rebuildable cache
-External Sales Plane = payment/subscription commercial authority
-TGserver entitlement mirror = service activation authority
+PostgreSQL Control Store = logical identity / registry / ledger authority
+Meili = rebuildable derived search index
+Redis = cache / lock / lease / coordination only
+L1/L2 = rebuildable Object cache only
+External Sales Plane = payment/subscription authority
+TGserver entitlement mirror = generic service activation authority
 ```
 
-## 6. Compatibility Delta
+No derived/index/cache layer may silently become logical identity authority.
+
+## 4. Current Source Evidence
+
+### D-001 / D-002 / D-024 — Correctness / Idempotency / Ambiguous Ack
+
+`src/ingest/vnext-pipeline.ts` + `src/control/{operation-ledger,postgres-operation-ledger}.ts` implement:
+
+1. idempotency reservation;
+2. logical route resolution;
+3. `DELIVERING` persistence before Provider I/O;
+4. Telegram/provider acknowledgement;
+5. exact locator persistence;
+6. derived index;
+7. `COMPLETED`.
+
+Unknown provider outcome becomes reconciliation-required and cannot be blindly resent. `src/reconcile/*` implements evidence-based resolution foundation.
+
+Legacy `src/ingest/pipeline.ts` remains unchanged until explicit cutover.
+
+### D-003 / D-006 / D-007 — Scheduler / Provider-Bot
+
+Implemented:
+
+- measured Group Placement;
+- measured Bot selection;
+- Provider→Bot→Group→Class→Tenant hierarchical admission;
+- starvation-resistant Work Queue;
+- durable Provider/Bot/Group assignment Registry;
+- Provider capability revision CAS;
+- cooldown/health evidence;
+- allow-listed opaque credential resolver;
+- Hosted Event sender;
+- Hosted Forum Topic creator;
+- Hosted Object `sendDocument/getFile/download/deleteMessage` transport;
+- exact historical Locator→original Provider/Bot transport resolver.
+
+Write path selects from active Group assignments. Historical read/delete path does **not** replace stored `bot_slot_id` with another Bot; ACTIVE/DRAINING original resource is resolved from durable state. Local Bot API concrete provider remains pending.
+
+### D-004 / D-005 / D-010 / D-012 / D-026 — Durable Routing / Control
+
+Migrations `0003..0008` and Registry/Control modules implement:
+
+- Group Pool / Group / Route / Topic Generation;
+- stable `group_key` and unique Telegram chat identity;
+- crash-safe Topic provision journal;
+- Tenant / Namespace / Entitlement lifecycle;
+- Route starts READ_ONLY and requires explicit activation;
+- API Credential issue/auth/revoke with one-time secret return and HMAC verifier in DB.
+
+`migrations/0013_vnext_object_route_bindings.sql` adds durable logical Object→Route binding. This deliberately prevents public/native Object identity from becoming physical Telegram Group/Topic identity.
+
+### D-008 / D-009 — Object Transport / Manifest v2
+
+Implemented:
+
+- strict Manifest v2 parser/serializer;
+- direct/chunk planning from verified Provider capability + injected policy;
+- Durable Object/ObjectVersion/Chunk metadata (`0009`);
+- crash-safe Object Chunk Attempt Journal (`0010`);
+- Object→Route durable binding (`0013`);
+- Native Object write coordinator.
+
+Write coordinator makes Object Version visible only after all physical chunks are proven committed and metadata validates count/bytes. Unknown upload outcome is journaled as ambiguous and not blindly resent.
+
+### D-015 — Crash-safe Delete
+
+`0012_vnext_object_delete_attempts.sql` + Object Delete Journal/Lifecycle/Coordinator implement:
+
+- logical tombstone first;
+- per-chunk durable delete intent;
+- explicit NOT_COMMITTED-only retry;
+- unknown delete outcome→reconciliation-required;
+- finalize only after primary physical delete evidence and replica retirement.
+
+### D-016 — Replica / Failover
+
+`0011_vnext_object_replicas.sql` + Replica Store implement independent physical replica metadata and integrity lifecycle:
+
+```text
+STAGING -> HEALTHY -> DEGRADED -> REPAIRING -> HEALTHY
+```
+
+Replica chunk bytes/hash must match canonical primary chunk metadata and may not reuse a primary Telegram message.
+
+`postgres-object-replica-read-store.ts` + `vnext-resilient-object-reader.ts` add Primary-first verified Replica read failover:
+
+- only `HEALTHY` replicas are candidates;
+- candidate chunk order/count must be complete;
+- each replica chunk bytes/hash is checked against canonical Manifest;
+- downloaded chunk bytes/hash and whole-object bytes/hash are reverified;
+- multiple healthy replicas are tried deterministically when one is unreadable/corrupt.
+
+Physical replica copy/repair/self-heal worker is still pending. Therefore D-016 remains PARTIAL.
+
+### D-017 — Rebuildable Object Cache
+
+`cache/vnext-object-cache.ts` implements:
+
+- bounded L1 memory LRU;
+- filesystem/NVMe-compatible L2 with atomic replacement;
+- hash validation;
+- tiered read-through;
+- ordered bounded concurrency helper.
+
+Cache is explicitly non-authoritative. Concrete production Redis/NVMe composition and benchmark sizing remain pending.
+
+### D-013 / D-018 / D-023 — Search and Canonical API
+
+Source boundaries implemented:
+
+- `/v1/events`
+- `/v1/search`
+- `/v1/objects`
+- generic `/v1/control/*`
+
+Credential principal fixes Tenant/Namespace and rejects Caller identity override. Normal Data API responses do not expose raw Telegram chat/topic/message/file locators.
+
+`VNextNativeObjectRuntime` unifies logical Object register/write/read/delete. `GatedVNextRuntime` exposes Event and Native Object operations only behind default-OFF explicit `isolated` runtime gate.
+
+Production Express mount/composition remains pending, so D-018 is PARTIAL.
+
+### Migration Safety
+
+`control/vnext-migration-runner.ts` implements:
+
+- one SQL session;
+- transaction;
+- advisory lock;
+- migration checksum fence;
+- database-ahead rejection;
+- rollback on failure.
+
+Concrete production PostgreSQL Pool/client and actual production migration/rollback rehearsal remain pending.
+
+## 5. Telegram Bootstrap Evidence
+
+Isolated vNext resources are already created and read-only verified:
+
+```text
+Groups = 7/7 verified Forum Supergroups
+Bots = 2/2 verified
+Bot x Group bindings = 14/14 PASS
+```
+
+This verifies Telegram bootstrap capability only. It does **not** imply:
+
+- Production Control Store population;
+- Pool/Group activation;
+- Route activation;
+- production traffic switch;
+- Deploy.
+
+Existing Legacy Groups/Bot remain separate.
+
+## 6. Compatibility / Migration Contract
 
 During migration:
 
@@ -205,120 +232,103 @@ legacy endpoints
      -> vNext Core
 ```
 
-Existing physical Telegram objects/messages are not moved just to make the schema look new.
+Principles:
 
-Legacy object manifests remain readable. New writes use vNext manifest after cutover.
-
-Current `tgs_groups.provider_id` / `bot_slot_id` remain present as compatibility/bootstrap fields while the new many-to-many Provider/Bot Pool registry is developed. Runtime authority is not switched merely because the new tables exist.
-
-`group_key` is additive. Existing rows receive deterministic `legacy:<uuid>` backfill values when migration 0006 is executed; no existing physical Telegram payload is moved.
+- existing physical Telegram history is not destructively rewritten for schema aesthetics;
+- old logical data may be backfilled/migrated when cutover flow is approved;
+- new logical identity is Tenant/Namespace/Object/Event, not User→physical Topic;
+- `group_key` and Object→Route are additive logical identities;
+- current main/runtime/Bot/Group remain unchanged until explicit switch approval;
+- pre-service Test Data may be discarded/re-generated where Authority explicitly permits, but correctness E2E must still pass before activation.
 
 ## 7. Rollback Contract
 
 Before cutover:
 
-- current main runtime unchanged;
-- current main Bot unchanged;
-- current main Group IDs unchanged;
-- vNext Groups/Bots isolated;
+- main unchanged;
+- PR Draft/Open/Unmerged;
+- current Bot/Group unchanged;
+- vNext resources isolated;
+- no production migration;
+- no active production vNext route;
 - no production traffic routed to vNext.
 
-After canary cutover, rollback conditions and dual-read/legacy adapter behavior must be tested before full switch.
-
-No destructive rewrite of old Telegram history is part of vNext migration.
+Canary/rollback procedure must be exercised before full switch. No destructive deletion of Legacy Telegram history is assumed as part of Source implementation.
 
 ## 8. Applied Commit Tracking
 
-Design commits are not implementation commits. `verified boundary` means the feature is confirmed present at that exact Source SHA even when the earlier introducing commit is not restated here.
+`verified boundary` means feature presence is confirmed at that exact Source SHA even if the introducing commit was earlier.
 
-| Delta | Applied Source Commit / Verified Boundary | Verification | Status |
+| Delta | Applied Source / Verified Boundary | Verification | Status |
 |---|---|---|---|
-| D-001 | `2882598210f43001c9a777416369c5bb9b6106bf` | TGS CI #39 SUCCESS | PARTIAL — `VNextIngestCoordinator` enforces Telegram commit before derived index; current `/ingest` intentionally not wired |
-| D-002 | `6ae1afd5c802548b08b16f03e50ee300cf099dd4` | TGS CI #50 SUCCESS | PARTIAL — durable Ledger/idempotency/PostgreSQL adapter/recovery query implemented; production DB driver/runtime wiring pending |
-| D-003 | `23566775cf61049df6ee9d0a4e01d9b6dbd91d39` verified boundary | TGS CI #86 SUCCESS | PARTIAL — hierarchical admission, measured Bot selection, Work Queue and Provider Pool event commit path implemented; production runtime worker/budgets/benchmark pending |
-| D-004 | `cbba4f8be6f43fa81519a5726526d353f2daf5bd` verified boundary | TGS CI #97 SUCCESS + real PostgreSQL | PARTIAL — durable Route/Pool/Group/Generation + stable group_key catalog implemented; production Control Store population pending |
-| D-005 | `cbba4f8be6f43fa81519a5726526d353f2daf5bd` verified boundary | TGS CI #97 SUCCESS + real PostgreSQL | PARTIAL — durable routing/provisioning/group registration exists; production migration runner/driver pending |
-| D-006 | `23566775cf61049df6ee9d0a4e01d9b6dbd91d39` verified boundary | TGS CI #86 SUCCESS | PARTIAL — Provider/Bot registry + measured Bot event dispatch implemented; runtime composition/failover drill pending |
-| D-007 | `1ab058b37f95911bcbbfde6dd51e9d6f17c497a0` verified boundary | TGS CI #94 SUCCESS | PARTIAL — Hosted credential/sender boundary implemented and vNext Bot Tokens externally verified; Local provider/runtime composition pending |
-| D-012 | `791ef50db52351501bc551b2b039ffb370a93fcf` | TGS CI #77 SUCCESS + real PostgreSQL | PARTIAL — crash-safe Topic Provisioner and journal implemented; external API and real Telegram Topic E2E pending |
-| D-018 | `e6273fd3270a2293cb4a23fb191212511d558893` | TGS CI #80 SUCCESS | PARTIAL — default-off isolated runtime lifecycle gate implemented; canonical `/v1` HTTP API not implemented |
-| D-022 | `e6273fd3270a2293cb4a23fb191212511d558893` | TGS CI #80 SUCCESS | PARTIAL — injected readiness contract exists; OpenMetrics/live/capabilities/admin surfaces pending |
-| D-024 | `23566775cf61049df6ee9d0a4e01d9b6dbd91d39` verified boundary | TGS CI #86 SUCCESS | PARTIAL — no-blind-retry/evidence reconciliation plus Telegram 429 retry-after propagation implemented; real send/failure drill pending |
-| D-026 | `cbba4f8be6f43fa81519a5726526d353f2daf5bd` | TGS CI #97 SUCCESS + real PostgreSQL | PARTIAL — stable logical Group Catalog implemented; seven verified Telegram Groups are not yet populated into production Control Store |
-| Other deltas | PENDING | PENDING | NOT_IMPLEMENTED or design-only |
+| D-001 | current vNext boundary `48b3d9d8...` | TGS CI #166 SUCCESS | PARTIAL — vNext Telegram-first coordinator implemented; Legacy `/ingest` not switched |
+| D-002 | `48b3d9d8...` | CI #166 | PARTIAL — durable idempotency/ledger complete in Source; production DB composition pending |
+| D-003 | `48b3d9d8...` | CI #166 | PARTIAL — measured scheduler/admission implemented; benchmark policy pending |
+| D-004 | `48b3d9d8...` | CI #166 + real PostgreSQL | PARTIAL — durable Route/Pool/Group/Generation implemented; actual Control Store activation pending |
+| D-005 | `48b3d9d8...` | CI #166 + real PostgreSQL | PARTIAL — durable Registry/migration safety source implemented; production execution pending |
+| D-006 | `48b3d9d8...` | CI #166 | PARTIAL — Provider/Bot pool + exact historical locator resolution; failover drill pending |
+| D-007 | `48b3d9d8...` | CI #166 + external Bot verification | PARTIAL — Hosted provider concrete transport exists; Local provider pending |
+| D-008 | `48b3d9d8...` | CI #166 | PARTIAL — capability-driven direct/chunk plan + hosted object transport; real Telegram Object E2E pending |
+| D-009 | `48b3d9d8...` | CI #166 + real PostgreSQL object integration | PARTIAL — Manifest v2/Object metadata/write-read-delete Source implemented; migration/cutover pending |
+| D-010 | `48b3d9d8...` | CI #166 | PARTIAL — generic Tenant/Namespace/Route/Object binding implemented; Legacy consumer lane not switched |
+| D-012 | `48b3d9d8...` | CI #166 + real PostgreSQL | PARTIAL — crash-safe Topic provisioning Source complete; real Telegram provisioning E2E pending |
+| D-013 | `48b3d9d8...` | CI #166 | PARTIAL — vNext Meili adapter + `/v1/search`; reindex/restore pending |
+| D-014 | `48b3d9d8...` | Source review + CI #166 | PARTIAL — vNext correctness identity in PostgreSQL; Legacy Redis-dependent lane remains until cutover |
+| D-015 | `48b3d9d8...` | CI #166 | PARTIAL — crash-safe delete Source complete; real Telegram delete/reconcile drill pending |
+| D-016 | `48b3d9d8...` | CI #166 + Replica real PostgreSQL integration | PARTIAL — metadata/integrity + verified read failover; physical copy/repair/self-heal worker pending |
+| D-017 | `48b3d9d8...` | CI #166 | PARTIAL — rebuildable L1/L2 foundation; production composition/benchmark pending |
+| D-018 | `48b3d9d8...` | CI #166 | PARTIAL — `/v1` source/runtime boundaries implemented; Production HTTP mount pending |
+| D-019 | design/control source boundary | docs + CI #166 | PARTIAL — generic Control API exists; external sales provisioning E2E pending |
+| D-020 | design authority | docs | DESIGN FIXED — billing remains external; entitlement runtime activation pending |
+| D-021 | `48b3d9d8...` | CI #166 | PARTIAL — provider/capability boundaries implemented |
+| D-022 | target only | — | PENDING |
+| D-023 | `48b3d9d8...` | API contract tests | PARTIAL — safe public responses present; production operator diagnostics pending |
+| D-024 | `48b3d9d8...` | CI #166 | PARTIAL — ambiguous ack/reconcile foundation implemented; real failure drill pending |
+| D-025 | target only | — | PENDING — S3/WebDAV adapters |
+| D-026 | `48b3d9d8...` | CI #166 + real PostgreSQL + 7/7 external Group verify | PARTIAL — durable group identity exists; production population pending |
 
-Current implemented vNext foundation files include:
-
-- `src/control/operation-ledger.ts`
-- `src/control/postgres-operation-ledger.ts`
-- `src/ingest/vnext-pipeline.ts`
-- `src/providers/credential-resolver.ts`
-- `src/providers/provider-receipt-store.ts`
-- `src/providers/postgres-provider-receipt-store.ts`
-- `src/providers/provider-registry.ts`
-- `src/providers/postgres-provider-registry.ts`
-- `src/providers/telegram/hosted-bot-sender-resolver.ts`
-- `src/providers/telegram/hosted-event-committer.ts`
-- `src/providers/telegram/provider-pool-event-committer.ts`
-- `src/reconcile/operation-reconciler.ts`
-- `src/reconcile/receipt-evidence-resolver.ts`
-- `src/reconcile/reconciliation-worker.ts`
-- `src/registry/postgres-group-catalog.ts`
-- `src/registry/postgres-routing-registry.ts`
-- `src/registry/topic-provisioning-journal.ts`
-- `src/registry/postgres-topic-provisioning-journal.ts`
-- `src/registry/topic-provisioner.ts`
-- `src/routing/group-placement.ts`
-- `src/routing/postgres-route-resolver.ts`
-- `src/scheduler/bot-selection.ts`
-- `src/scheduler/hierarchical-admission.ts`
-- `src/scheduler/work-queue.ts`
-- `src/runtime/vnext-runtime.ts`
-- `migrations/0001_vnext_operation_ledger.sql`
-- `migrations/0002_vnext_provider_receipts.sql`
-- `migrations/0003_vnext_routing_registry.sql`
-- `migrations/0004_vnext_topic_provision_attempts.sql`
-- `migrations/0005_vnext_provider_bot_registry.sql`
-- `migrations/0006_vnext_group_catalog.sql`
-
-The implementation deliberately does not alter current main/runtime, current Bot/Group resources, or the Legacy HTTP route wiring.
-
-## 9. Verification Boundary after 2026-10-02 continuation
+## 9. Current Verification Boundary
 
 Latest verified Source implementation boundary:
 
-`cbba4f8be6f43fa81519a5726526d353f2daf5bd`
+`48b3d9d8b397413e483cd71baeef1e2ea090727f`
 
-`TGS CI` run #97: SUCCESS.
+GitHub Actions `TGS CI` run #166: **SUCCESS**.
 
-Verified:
+Verified in Source/CI:
 
 ```text
 BUILD=PASS
 UNIT_CONTRACT_REGRESSION=PASS
-REAL_POSTGRES_INTEGRATION=PASS
-ROUTING_CONCURRENCY=PASS
-TOPIC_PROVISION_DURABILITY=PASS
-GROUP_CATALOG=PASS
-GROUP_PLACEMENT=PASS
-PROVIDER_BOT_REGISTRY=PASS
-SCHEDULER=PASS
-CREDENTIAL_RESOLVER=PASS
-VNEXT_RUNTIME_GATE=PASS
-TELEGRAM_BOOTSTRAP_GROUPS=7/7 CREATED+VERIFIED
+EPHEMERAL_POSTGRESQL_16=PASS
+ROUTING_GROUP_OBJECT_REPLICA_INTEGRATION=PASS
+NATIVE_EVENT_SEARCH_OBJECT_API_CONTRACTS=PASS
+HOSTED_OBJECT_TRANSPORT=PASS
+OBJECT_WRITE_READ_DELETE_COORDINATORS=PASS
+OBJECT_NO_BLIND_RETRY_JOURNALS=PASS
+HISTORICAL_LOCATOR_TRANSPORT_RESOLUTION=PASS
+VERIFIED_REPLICA_READ_FAILOVER=PASS
+VNEXT_EVENT_AND_OBJECT_RUNTIME_GATE=PASS
+TELEGRAM_BOOTSTRAP_GROUPS=7/7 VERIFIED
 TELEGRAM_BOOTSTRAP_BINDINGS=14/14 PASS
 ```
 
-Not verified / not implemented:
+Not verified/executed:
 
 ```text
-PRODUCTION_POSTGRES_DRIVER=NOT_IMPLEMENTED
+PRODUCTION_POSTGRES_POOL=NOT_IMPLEMENTED
 PRODUCTION_MIGRATION_EXECUTION=NOT_EXECUTED
-VNEXT_GROUP_REGISTRY_POPULATION=NOT_EXECUTED
-VNEXT_ROUTE_ACTIVATION=NOT_EXECUTED
-VNEXT_HTTP_V1=NOT_IMPLEMENTED
-REAL_TELEGRAM_VNEXT_SEND_E2E=NOT_EXECUTED
+PRODUCTION_ROLLBACK_REHEARSAL=NOT_EXECUTED
+VNEXT_CONTROL_STORE_POPULATION=NOT_EXECUTED
+VNEXT_POOL_GROUP_ROUTE_ACTIVATION=NOT_EXECUTED
+PRODUCTION_HTTP_V1_MOUNT=NOT_EXECUTED
+REAL_TELEGRAM_EVENT_OBJECT_E2E=NOT_EXECUTED
+REPLICA_PHYSICAL_COPY_REPAIR_SELF_HEAL=NOT_IMPLEMENTED
+LOCAL_BOT_API=NOT_IMPLEMENTED
+CONCRETE_REINDEX_RESTORE=NOT_IMPLEMENTED
+S3_WEBDAV=NOT_IMPLEMENTED
 BENCHMARK=NOT_EXECUTED
+SECURITY_LICENSE_RELEASE_GATE=NOT_COMPLETE
 MAIN_MERGE=NO
 DEPLOY=NO
 RUNTIME_SWITCH=NO
@@ -326,4 +336,4 @@ RUNTIME_SWITCH=NO
 
 ## 10. Documentation Gate
 
-This Delta exists because vNext intentionally changes architecture relative to v1.5. It must remain linked from README/DOC_INDEX/STRUCTURE while the vNext branch is active.
+This Delta must stay synchronized with `README.md` and `docs/STRUCTURE.md` at meaningful Source checkpoints. Current checkpoint documents Source through `48b3d9d8... / CI #166`; later Source changes must advance this boundary before release/cutover approval.
