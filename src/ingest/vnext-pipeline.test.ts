@@ -1,0 +1,182 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { InMemoryOperationLedger } from "../control/operation-ledger";
+import { LogEntry, RoutingDestination } from "../types";
+import {
+  EventCommitter,
+  EventIndexWriter,
+  ProviderDeliveryError,
+  VNextIngestCoordinator,
+  VNextRouteResolver,
+} from "./vnext-pipeline";
+
+const entry: LogEntry = {
+  project_id: "P900",
+  severity: "info",
+  message: "vNext correctness test",
+  timestamp: "2026-10-02T08:00:00.000Z",
+};
+
+const destination: RoutingDestination = {
+  chatId: "-100900",
+  topicId: 42,
+  topicName: "P900_info",
+};
+
+const locator = {
+  providerId: "hosted",
+  botSlotId: "bot-a",
+  chatId: destination.chatId,
+  messageThreadId: destination.topicId,
+  messageId: 12345,
+};
+
+function routeResolver(): VNextRouteResolver {
+  return { resolve: () => destination };
+}
+
+function input(idempotencyKey: string) {
+  return {
+    tenantId: "tenant-a",
+    namespaceId: "logs",
+    idempotencyKey,
+    entry,
+  };
+}
+
+test("vNext ingest commits Telegram before writing the derived index", async () => {
+  const ledger = new InMemoryOperationLedger();
+  const order: string[] = [];
+  const committer: EventCommitter = {
+    async commit() {
+      order.push("telegram");
+      return { locator };
+    },
+  };
+  const indexer: EventIndexWriter = {
+    async add(document) {
+      order.push("index");
+      assert.equal(document.telegram_message_id, locator.messageId);
+    },
+  };
+  const coordinator = new VNextIngestCoordinator(
+    ledger,
+    routeResolver(),
+    committer,
+    indexer,
+  );
+
+  const result = await coordinator.ingest(input("telegram-first"));
+  assert.equal(result.status, "committed");
+  assert.deepEqual(order, ["telegram", "index"]);
+
+  const operation = await ledger.get(result.operationId);
+  assert.equal(operation?.state, "COMPLETED");
+  assert.equal(operation?.locator?.messageId, locator.messageId);
+});
+
+test("index failure never resends an already committed Telegram event", async () => {
+  const ledger = new InMemoryOperationLedger();
+  let commitCalls = 0;
+  let indexCalls = 0;
+  const committer: EventCommitter = {
+    async commit() {
+      commitCalls += 1;
+      return { locator };
+    },
+  };
+  const indexer: EventIndexWriter = {
+    async add() {
+      indexCalls += 1;
+      if (indexCalls === 1) throw new Error("MEILI_UNAVAILABLE");
+    },
+  };
+  const coordinator = new VNextIngestCoordinator(
+    ledger,
+    routeResolver(),
+    committer,
+    indexer,
+  );
+
+  const first = await coordinator.ingest(input("index-retry"));
+  assert.equal(first.status, "committed_index_pending");
+  assert.equal(commitCalls, 1);
+
+  const second = await coordinator.ingest(input("index-retry"));
+  assert.equal(second.status, "committed");
+  assert.equal(commitCalls, 1);
+  assert.equal(indexCalls, 2);
+  if (second.status === "committed") assert.equal(second.duplicate, true);
+});
+
+test("ambiguous provider acknowledgement is not blindly retried", async () => {
+  const ledger = new InMemoryOperationLedger();
+  let commitCalls = 0;
+  const committer: EventCommitter = {
+    async commit() {
+      commitCalls += 1;
+      throw new Error("socket closed after request write");
+    },
+  };
+  const indexer: EventIndexWriter = {
+    async add() {
+      throw new Error("index must not run");
+    },
+  };
+  const coordinator = new VNextIngestCoordinator(
+    ledger,
+    routeResolver(),
+    committer,
+    indexer,
+  );
+
+  const first = await coordinator.ingest(input("ambiguous"));
+  assert.equal(first.status, "reconciliation_required");
+  assert.equal(first.code, "AMBIGUOUS_PROVIDER_ACK");
+
+  const second = await coordinator.ingest(input("ambiguous"));
+  assert.equal(second.status, "reconciliation_required");
+  assert.equal(commitCalls, 1);
+
+  const operation = await ledger.get(first.operationId);
+  assert.equal(operation?.state, "AMBIGUOUS_PROVIDER_ACK");
+});
+
+test("definite non-commit can be retried with the same idempotency key", async () => {
+  const ledger = new InMemoryOperationLedger();
+  let commitCalls = 0;
+  let indexCalls = 0;
+  const committer: EventCommitter = {
+    async commit() {
+      commitCalls += 1;
+      if (commitCalls === 1) {
+        throw new ProviderDeliveryError("PROVIDER_REJECTED", "NOT_COMMITTED");
+      }
+      return { locator };
+    },
+  };
+  const indexer: EventIndexWriter = {
+    async add() {
+      indexCalls += 1;
+    },
+  };
+  const coordinator = new VNextIngestCoordinator(
+    ledger,
+    routeResolver(),
+    committer,
+    indexer,
+  );
+
+  const first = await coordinator.ingest(input("safe-retry"));
+  assert.equal(first.status, "retryable_failure");
+  assert.equal(first.code, "PROVIDER_REJECTED");
+
+  const second = await coordinator.ingest(input("safe-retry"));
+  assert.equal(second.status, "committed");
+  assert.equal(commitCalls, 2);
+  assert.equal(indexCalls, 1);
+
+  const operation = await ledger.get(second.operationId);
+  assert.equal(operation?.state, "COMPLETED");
+  assert.equal(operation?.attemptCount, 2);
+});
