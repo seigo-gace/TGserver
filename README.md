@@ -58,6 +58,8 @@ Durable Routing / Provisioning / Group Catalog:
 - one Telegram `chat_id` = one durable Group recordをDB unique indexで強制
 - `PostgresGroupCatalog`でPool/Groupのidempotent registrationとexplicit activationを実装
 - registration時に`ACTIVE`を直接指定してverification lifecycleを飛ばすことは禁止
+- Tenant / Namespace / Entitlement lifecycleをDurable Control Storeへ追加
+- Route registrationは`READ_ONLY`から開始し、ACTIVE Tenant / Namespace / Pool確認後だけ明示activation可能
 
 Placement / Provider-Bot Pool / Scheduler:
 
@@ -79,26 +81,61 @@ Placement / Provider-Bot Pool / Scheduler:
 
 Credential / Telegram Bootstrap:
 
-- `EnvironmentCredentialResolver`で`env:NAME` opaque refのみを解決
-- `HostedBotApiTextSenderResolver`でHosted Bot sender生成をSecret resolver / transport factory境界へ分離
-- `.env.example`には`TGS_VNEXT_BOT_A_TOKEN` / `TGS_VNEXT_BOT_B_TOKEN`の空Keyとopaque refだけを記載
-- Server実Secret値はGit / PostgreSQL / Notion / Locatorへ保存しない
+- durable Provider/Bot Registryはraw Bot Tokenを保存せずopaque `credential_ref`だけ保持
+- Credential resolverは明示allow-listで解決し、Registry値から任意Environment Secretを参照できない
+- Hosted Bot API `sendMessage` concrete transportを実装し、timeout / 429 retry_after / invalid receipt / network ambiguityを分類
+- Hosted Forum Topic CreatorをTopic Provision Journalへ接続し、Topic作成の不明結果をblind retryしない
+- `.env.example`にはvNext Bot Keyの空欄と参照だけを記録し、Secret実値をRepositoryへ保存しない
 - vNext Bot A/Bの実TokenはVPS側へ登録済み、Telegram `getMe`で両方verify済み。Legacy `TELEGRAM_BOT_TOKEN`は変更していない
 - vNext 7 Forum Supergroupは作成済み
 - Bot A/B × 7 Group = 14 bindingすべてでTitle / Forum / Admin / Topic管理 / Delete権限をread-only実測しPASS
 - Group chat IDと論理keyは`docs/VNEXT_BOOTSTRAP_TOPOLOGY.md`にBootstrap Evidenceとして記録
 - Telegram resource verificationは完了したが、Control Store Registry population / route activation / production traffic切替は未実行
 
-Runtime Isolation Foundation:
+Generic Event / API / Search Foundation:
 
+- vNext Event Coreはlegacy/Consumer固有`project_id`に依存しない
+- Event identity / derived index documentはgeneric `tenant_id / namespace_id / route_key`を使用
+- `/v1/events` source boundaryを実装
+  - Bearer scoped API credential (`event:write`)
+  - `Idempotency-Key`必須
+  - Tenant / Namespaceはcredential principalから固定しCaller上書きを拒否
+  - Event classは`EVENT_HIGH` / `EVENT_NORMAL`だけを許可
+  - normal responseへraw Telegram Locatorを露出しない
+  - retry/reconciliation状態をHTTP semanticsへ明示変換
+- `/v1/control/*` source boundaryを実装
+  - Consumer/Sales固有AuthをCoreへ埋めず、別Control-plane authorizerを注入
+  - Tenant / Namespace / Entitlement / Route / API Credential lifecycle
+  - API Credential issueはSecretを一度だけ返し、Durable StoreにはHMAC verifierのみ保存
+  - API Credential revoke primitiveを実装
+  - Control responseにもTelegram物理配置を露出しない
+- Manifest v2 strict parser/serializerを実装
+  - whole-object / per-chunk checksum
+  - direct / chunked layout
+  - structured locator
+  - encryption profile / key IDだけを保持
+- vNext Meili Event Index Adapterを実装
+  - filter dimensionはTenant / Namespace / Route / Severity / Timestamp
+  - Consumer `project_id`とTelegram physical locatorをDerived Indexへ混入させない
+  - guessed batching thresholdは持たずCorrectness-firstで単一document書込
+
+Migration / Runtime Isolation Foundation:
+
+- PostgreSQL migration runnerを実装
+  - single-session transaction
+  - advisory lock
+  - migration checksum fence
+  - database-ahead拒否
+  - failure rollback
 - `src/runtime/vnext-runtime.ts`
 - vNextはdefault OFF
 - `TGS_VNEXT_RUNTIME_ENABLED=1`かつ`TGS_VNEXT_RUNTIME_PROFILE=isolated`だけが現時点の有効化条件
 - disabled時はcomponent factoryを呼ばず、PostgreSQL / Telegram / Meili / Credential / Worker timerへ触れない
 - explicit start/stop/readiness/ingest lifecycle
 - Legacy `/ingest`と`src/api/server.ts`は未変更
+- `/v1/events`と`/v1/control/*`はSource/Contractまで実装済みだが、Production Runtimeには未mount
 
-#### 実PostgreSQL検証
+#### 実PostgreSQL / CI検証
 
 GitHub Actionsではephemeral PostgreSQL 16を起動し、Unit/Regressionに加えて実DB Integration Gateを実行します。
 
@@ -112,7 +149,7 @@ GitHub Actionsではephemeral PostgreSQL 16を起動し、Unit/Regressionに加�
 - logical `group_key` registration / replay / explicit activation
 - duplicate Telegram `chat_id`のdurable registration拒否
 
-Source commit `cbba4f8be6f43fa81519a5726526d353f2daf5bd` はGitHub Actions `TGS CI` run #97でSUCCESS。`npm ci` / `npm test` / PostgreSQL integrationを含むJob全体がPASSしています。
+Source commit `59959f5fa5e4e5ab3dd4df519447c8d0da995962` はGitHub Actions `TGS CI` run #113でSUCCESS。`npm ci` / `npm test` / PostgreSQL registry integrationを含むJob全体がPASSしています。
 
 #### vNextでまだ未完のもの
 
@@ -122,16 +159,18 @@ Source commit `cbba4f8be6f43fa81519a5726526d353f2daf5bd` はGitHub Actions `TGS 
 - production migration execution / rollback rehearsal
 - verified 7 Group / 2 BotをControl Storeへ登録するactual bootstrap execution
 - Group Pool割当とRegistry activation
-- Provider/Bot Pool sender factoryのactual Hosted Bot API runtime composition
+- vNext runtime compositionとguarded `/v1` mount
 - Local Bot API concrete provider
-- concrete Telegram Topic Creator / Evidence ResolverのProvider Pool接続
+- concrete Telegram Provider Evidence Resolver runtime wiring
+- real isolated Telegram vNext Event/Object E2E / failure injection / recovery drill
+- durable Object/ObjectVersion/Chunk/Replica metadataとObject Data API（Manifest v2以外）
+- Replica/Self-heal
+- L1/L2 Cache / Range path
+- S3/WebDAV adapter
 - benchmarkからGroup/Bot/Schedulerのweight・threshold・budgetを確定
-- canonical `/v1` Native/Data/Control/Admin HTTP API
-- Object/Manifest v2、Replica/Self-heal、L1/L2 Cache、S3/WebDAV adapter
-- 実Telegram vNext send/E2E / failure injection / recovery drill / benchmark
 - Security/License Release Gate / Handover / cutover approval
 
-main merge / Deploy / Runtime switch / 現行Bot・Group変更は行っていません。vNext専用Bot Secret登録と隔離Forum Group作成・read-only capability確認だけをMaster操作境界で実施し、Draft PR #8でSourceを隔離して検証しています。
+main merge / Deploy / Runtime switch / Production Migration / Production Route activation / 現行Bot・Group変更は行っていません。vNext専用Bot Secret登録と隔離Forum Group作成・read-only capability確認だけをMaster操作境界で実施し、Draft PR #8でSourceを隔離して検証しています。
 
 ## はじめに (主要ドキュメント)
 
@@ -192,5 +231,5 @@ TGS_ALLOW_HOST_START=1 npm run dev
 * `.env`ファイルはGitリポジトリに含めないでください。
 * Bot Token、APIキー、SSH秘密鍵などの機密情報をコード、ログ、KB（知識ベース）に直接記述しないでください。
 * vNext Provider/Bot Registryへ保存するのはCredentialの参照IDだけで、Secret実値は保存しません。
-* vNext専用Bot Tokenの実値はVPS上のSecret領域だけに置き、Repositoryでは`env:TGS_VNEXT_BOT_A_TOKEN` / `env:TGS_VNEXT_BOT_B_TOKEN`という参照だけを扱います。
+* vNext専用Bot Tokenの実値はVPS上のSecret領域だけに置き、Repositoryでは許可済みopaque credential referenceだけを扱います。
 * 本番環境へのデプロイは、必ず人間の確認と承認を経てから実行してください。
