@@ -93,6 +93,38 @@ test("PostgresOperationLedger rejects conflicting idempotency payload", async ()
   );
 });
 
+test("PostgresOperationLedger lists stale recovery states in deterministic order", async () => {
+  const ambiguous = row({
+    operation_id: "22222222-2222-4222-8222-222222222222",
+    state: "AMBIGUOUS_PROVIDER_ACK",
+    updated_at: "2026-10-02T08:02:00.000Z",
+  });
+  const delivering = row({
+    operation_id: "11111111-1111-4111-8111-111111111111",
+    state: "DELIVERING",
+    updated_at: "2026-10-02T08:01:00.000Z",
+  });
+  const sql = new ScriptedSql([[delivering, ambiguous]]);
+  const ledger = new PostgresOperationLedger(sql);
+
+  const result = await ledger.list({
+    states: ["DELIVERING", "AMBIGUOUS_PROVIDER_ACK"],
+    updatedBefore: "2026-10-02T08:05:00.000Z",
+    limit: 25,
+  });
+
+  assert.deepEqual(result.map((item) => item.state), [
+    "DELIVERING",
+    "AMBIGUOUS_PROVIDER_ACK",
+  ]);
+  assert.match(sql.calls[0].text, /ORDER BY updated_at ASC, operation_id ASC/);
+  assert.deepEqual(sql.calls[0].params, [
+    ["DELIVERING", "AMBIGUOUS_PROVIDER_ACK"],
+    "2026-10-02T08:05:00.000Z",
+    25,
+  ]);
+});
+
 test("PostgresOperationLedger transition uses state compare-and-set", async () => {
   const current = row();
   const updated = row({
