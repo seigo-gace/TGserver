@@ -4,6 +4,8 @@ import {
   BeginOperationResult,
   IdempotencyConflictError,
   isOperationTransitionAllowed,
+  ListOperationsInput,
+  normalizeListOperationsInput,
   normalizeTelegramLocator,
   OperationKind,
   OperationLedger,
@@ -260,6 +262,26 @@ export class PostgresOperationLedger implements OperationLedger {
       [id],
     );
     return result.rows[0] ? rowToRecord(result.rows[0]) : null;
+  }
+
+  async list(input: ListOperationsInput): Promise<OperationRecord[]> {
+    const normalized = normalizeListOperationsInput(input);
+    const result = await this.sql.query<OperationRow>(
+      `
+      SELECT ${SELECT_COLUMNS}
+      FROM tgs_operations
+      WHERE state = ANY($1::text[])
+        AND ($2::timestamptz IS NULL OR updated_at <= $2::timestamptz)
+      ORDER BY updated_at ASC, operation_id ASC
+      LIMIT $3
+      `,
+      [
+        normalized.states,
+        normalized.updatedBefore ?? null,
+        normalized.limit,
+      ],
+    );
+    return result.rows.map(rowToRecord);
   }
 
   async transition(input: TransitionOperationInput): Promise<OperationRecord> {
