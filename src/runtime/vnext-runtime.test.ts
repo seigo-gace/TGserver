@@ -20,6 +20,42 @@ function components(calls: string[]): VNextRuntimeComponents {
         };
       },
     },
+    objects: {
+      async register(input) {
+        calls.push("object.register");
+        return {
+          objectId: "11111111-1111-4111-8111-111111111111",
+          state: "STAGING",
+          currentVersion: 0,
+          duplicate: input.idempotencyKey === "duplicate",
+        };
+      },
+      async write(input) {
+        calls.push("object.write");
+        return {
+          status: "committed",
+          objectId: input.objectId,
+          version: 1,
+          logicalBytes: input.bytes.length,
+          sha256: "a".repeat(64),
+          duplicate: false,
+        };
+      },
+      async read(input) {
+        calls.push("object.read");
+        return {
+          objectId: input.objectId,
+          version: 1,
+          logicalBytes: 3,
+          sha256: "a".repeat(64),
+          bytes: Buffer.from("abc"),
+        };
+      },
+      async remove(input) {
+        calls.push("object.remove");
+        return { status: "deleted", objectId: input.objectId, duplicate: false };
+      },
+    },
     reconciliation: {
       start() { calls.push("worker.start"); },
       stop() { calls.push("worker.stop"); },
@@ -77,6 +113,12 @@ test("disabled runtime never constructs components or starts side effects", asyn
     (error: unknown) => error instanceof VNextRuntimeGateError
       && error.code === "VNEXT_RUNTIME_DISABLED",
   );
+  await assert.rejects(
+    () => runtime.readObject({} as never),
+    (error: unknown) => error instanceof VNextRuntimeGateError
+      && error.code === "VNEXT_RUNTIME_DISABLED",
+  );
+  assert.equal(factoryCalls, 0);
 });
 
 test("enabled runtime constructs lazily, starts worker once, and stops cleanly", async () => {
@@ -105,6 +147,56 @@ test("enabled runtime constructs lazily, starts worker once, and stops cleanly",
   runtime.stop();
   assert.equal(runtime.isStarted(), false);
   assert.deepEqual(calls, ["worker.start", "readiness", "ingest", "worker.stop"]);
+});
+
+test("enabled runtime exposes Native Object operations only after explicit start", async () => {
+  const calls: string[] = [];
+  const runtime = new GatedVNextRuntime(
+    { enabled: true, profile: "isolated" },
+    () => components(calls),
+  );
+  await assert.rejects(
+    () => runtime.registerObject({} as never),
+    (error: unknown) => error instanceof VNextRuntimeGateError
+      && error.code === "VNEXT_RUNTIME_NOT_STARTED",
+  );
+
+  runtime.start();
+  const registered = await runtime.registerObject({
+    tenantId: "tenant-a",
+    namespaceId: "objects",
+    objectKey: "a.bin",
+    idempotencyKey: "register-1",
+  });
+  assert.equal(registered.state, "STAGING");
+  const written = await runtime.writeObject({
+    tenantId: "tenant-a",
+    namespaceId: "objects",
+    objectId: registered.objectId,
+    bytes: Buffer.from("abc"),
+    idempotencyKey: "write-1",
+  });
+  assert.equal(written.status, "committed");
+  const read = await runtime.readObject({
+    tenantId: "tenant-a",
+    namespaceId: "objects",
+    objectId: registered.objectId,
+  });
+  assert.equal(read.bytes.toString(), "abc");
+  const removed = await runtime.removeObject({
+    tenantId: "tenant-a",
+    namespaceId: "objects",
+    objectId: registered.objectId,
+    idempotencyKey: "delete-1",
+  });
+  assert.equal(removed.status, "deleted");
+  assert.deepEqual(calls, [
+    "worker.start",
+    "object.register",
+    "object.write",
+    "object.read",
+    "object.remove",
+  ]);
 });
 
 test("enabled runtime rejects ingest until explicitly started", async () => {

@@ -2,6 +2,7 @@ import {
   VNextIngestInput,
   VNextIngestResult,
 } from "../ingest/vnext-pipeline";
+import { VNextNativeObjectRuntime } from "./vnext-native-object-runtime";
 
 export type VNextRuntimeGate =
   | { enabled: false; profile: "disabled" }
@@ -17,6 +18,11 @@ export interface VNextRuntimeIngest {
   ingest(input: VNextIngestInput): Promise<VNextIngestResult>;
 }
 
+export type VNextRuntimeObjects = Pick<
+  VNextNativeObjectRuntime,
+  "register" | "write" | "read" | "remove"
+>;
+
 export interface VNextRuntimeWorker {
   start(): void;
   stop(): void;
@@ -24,6 +30,7 @@ export interface VNextRuntimeWorker {
 
 export type VNextRuntimeComponents = {
   ingest: VNextRuntimeIngest;
+  objects: VNextRuntimeObjects;
   reconciliation: VNextRuntimeWorker;
   readiness: () => Promise<{ ready: true } | { ready: false; code: string }>;
 };
@@ -61,6 +68,7 @@ export function readVNextRuntimeGate(
  * - disabled is the default;
  * - component construction is lazy, so disabled mode does not touch PostgreSQL,
  *   provider credentials, Telegram, Meili, or reconciliation timers;
+ * - Event and Native Object operations share the same explicit isolated gate;
  * - the only supported development profile is `isolated`;
  * - this class does not mutate Legacy `/ingest` or production routing.
  */
@@ -106,12 +114,32 @@ export class GatedVNextRuntime {
   }
 
   async ingest(input: VNextIngestInput): Promise<VNextIngestResult> {
+    return this.activeComponents().ingest.ingest(input);
+  }
+
+  async registerObject(input: Parameters<VNextRuntimeObjects["register"]>[0]) {
+    return this.activeComponents().objects.register(input);
+  }
+
+  async writeObject(input: Parameters<VNextRuntimeObjects["write"]>[0]) {
+    return this.activeComponents().objects.write(input);
+  }
+
+  async readObject(input: Parameters<VNextRuntimeObjects["read"]>[0]) {
+    return this.activeComponents().objects.read(input);
+  }
+
+  async removeObject(input: Parameters<VNextRuntimeObjects["remove"]>[0]) {
+    return this.activeComponents().objects.remove(input);
+  }
+
+  private activeComponents(): VNextRuntimeComponents {
     if (!this.gate.enabled) {
       throw new VNextRuntimeGateError("VNEXT_RUNTIME_DISABLED");
     }
     if (!this.started || !this.components) {
       throw new VNextRuntimeGateError("VNEXT_RUNTIME_NOT_STARTED");
     }
-    return this.components.ingest.ingest(input);
+    return this.components;
   }
 }
