@@ -166,11 +166,11 @@ Design commits are not implementation commits.
 | Delta | Applied Source Commit | Verification | Status |
 |---|---|---|---|
 | D-001 | `2882598210f43001c9a777416369c5bb9b6106bf` | GitHub Actions `TGS CI` run #39 SUCCESS | PARTIAL — `VNextIngestCoordinator` implements Telegram commit before derived index; current `/ingest` is intentionally not wired yet |
-| D-002 | `2882598210f43001c9a777416369c5bb9b6106bf` | GitHub Actions `TGS CI` run #39 SUCCESS | PARTIAL — Operation Ledger, canonical request hash, idempotency conflict, PostgreSQL schema/adapter implemented; concrete DB client/runtime wiring pending |
-| D-024 | `2882598210f43001c9a777416369c5bb9b6106bf` | GitHub Actions `TGS CI` run #39 SUCCESS | PARTIAL — ambiguous provider acknowledgement state and no-blind-retry behavior implemented; reconciliation worker pending |
+| D-002 | `6ae1afd5c802548b08b16f03e50ee300cf099dd4` | GitHub Actions `TGS CI` run #50 SUCCESS | PARTIAL — Operation Ledger, canonical request hash, idempotency conflict, PostgreSQL schema/adapter and recoverable-state query implemented; concrete DB client/runtime wiring pending |
+| D-024 | `6ae1afd5c802548b08b16f03e50ee300cf099dd4` | GitHub Actions `TGS CI` run #50 SUCCESS | PARTIAL — ambiguous state, no-blind-retry and evidence-based reconciliation core implemented; concrete Telegram evidence resolver/runtime scheduling pending |
 | D-003..D-023 except D-024, D-025 | PENDING | PENDING | NOT_IMPLEMENTED |
 
-Implementation files in the first correctness slice:
+Implementation files in the correctness/reconciliation slices:
 
 - `src/control/operation-ledger.ts`
 - `src/control/postgres-operation-ledger.ts`
@@ -179,7 +179,11 @@ Implementation files in the first correctness slice:
 - `src/ingest/hash.ts`
 - `src/ingest/vnext-pipeline.ts`
 - `src/ingest/vnext-pipeline.test.ts`
+- `src/reconcile/operation-reconciler.ts`
+- `src/reconcile/operation-reconciler.test.ts`
 - `migrations/0001_vnext_operation_ledger.sql`
+
+`OperationReconciler` only changes uncertain operations when the Provider evidence resolver returns explicit `COMMITTED` or `NOT_COMMITTED` evidence. `UNKNOWN` evidence and resolver errors do not mutate the uncertain durable state. Concurrent worker state changes are treated as CAS races rather than overwritten.
 
 The implementation deliberately does not alter current main/runtime, current Bot/Group resources, or the legacy HTTP route wiring.
 
