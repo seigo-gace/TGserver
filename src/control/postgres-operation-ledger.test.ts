@@ -93,8 +93,31 @@ test("PostgresOperationLedger rejects conflicting idempotency payload", async ()
   );
 });
 
-test("PostgresOperationLedger transition uses state compare-and-set and maps locator", async () => {
+test("PostgresOperationLedger transition uses state compare-and-set", async () => {
   const current = row();
+  const updated = row({
+    state: "DELIVERING",
+    attempt_count: 1,
+    updated_at: "2026-10-02T08:01:00.000Z",
+  });
+  const sql = new ScriptedSql([[current], [updated]]);
+  const ledger = new PostgresOperationLedger(sql);
+
+  const result = await ledger.transition({
+    operationId: String(current.operation_id),
+    expected: "PENDING",
+    to: "DELIVERING",
+    incrementAttempt: true,
+  });
+
+  assert.equal(result.state, "DELIVERING");
+  assert.equal(result.attemptCount, 1);
+  assert.match(sql.calls[1].text, /state = ANY\(\$14::text\[\]\)/);
+  assert.deepEqual(sql.calls[1].params[13], ["PENDING"]);
+});
+
+test("PostgresOperationLedger maps exact Telegram locator after commit", async () => {
+  const current = row({ state: "DELIVERING", attempt_count: 1 });
   const updated = row({
     state: "TELEGRAM_COMMITTED",
     attempt_count: 1,
@@ -110,18 +133,21 @@ test("PostgresOperationLedger transition uses state compare-and-set and maps loc
 
   const result = await ledger.transition({
     operationId: String(current.operation_id),
-    expected: "PENDING",
-    to: "DELIVERING",
-    incrementAttempt: true,
-  }).catch(async (error) => {
-    // PENDING -> TELEGRAM_COMMITTED is intentionally impossible; this branch
-    // should never run because the requested target above is DELIVERING.
-    throw error;
+    expected: "DELIVERING",
+    to: "TELEGRAM_COMMITTED",
+    locator: {
+      providerId: "hosted",
+      botSlotId: "bot-a",
+      chatId: "-1001",
+      messageThreadId: 77,
+      messageId: 9001,
+    },
   });
 
   assert.equal(result.state, "TELEGRAM_COMMITTED");
+  assert.equal(result.locator?.chatId, "-1001");
+  assert.equal(result.locator?.messageThreadId, 77);
   assert.equal(result.locator?.messageId, 9001);
-  assert.match(sql.calls[1].text, /state = ANY\(\$14::text\[\]\)/);
 });
 
 test("PostgresOperationLedger reports latest state after a lost CAS race", async () => {
