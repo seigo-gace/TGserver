@@ -172,8 +172,8 @@ Code reuse prohibited by default, design comparison only:
 
 - `aahl/tgnas`: GitHub license metadata null.
 - `mostafa-binesh/TelegramS3`: license metadata null.
-- `realldz/tele-drive`: license metadata null.
-- `xxxsen/tgfile`: license metadata null.
+- `realldz/tele-drive`: GitHub license metadata null.
+- `xxxsen/tgfile`: GitHub license metadata null.
 - `hoangvu12/telegram-s3`: prior audit No-License.
 - `NonProjects/tgbox`: LGPL-2.1, default design/protocol reference only pending deliberate legal/integration review.
 
@@ -210,3 +210,71 @@ The turn therefore updates README, STRUCTURE, DOC_INDEX, Design Delta, complete 
 - runtime switch: NO.
 - current Bot/Group mutation: NONE.
 - new provider resource creation: NONE.
+
+## 2026-10-02 — Correctness/Foundation implementation started
+
+Master instructed implementation to begin. The first implementation slice was intentionally limited to correctness primitives that can be verified without touching the current runtime, current Telegram resources, or production secrets.
+
+### implemented source
+
+- `src/control/operation-ledger.ts`
+  - generic operation state machine;
+  - canonical SHA-256 request hash;
+  - idempotency scope and payload-conflict protection;
+  - exact structured Telegram locator validation;
+  - compare-and-set transition contract;
+  - in-memory reference/test implementation only.
+- `migrations/0001_vnext_operation_ledger.sql`
+  - PostgreSQL `tgs_operations` table;
+  - scoped unique idempotency constraint;
+  - durable state/attempt/error fields;
+  - structured Telegram locator columns;
+  - state/recovery and locator indexes.
+- `src/control/postgres-operation-ledger.ts`
+  - PostgreSQL-target durable adapter behind a client-agnostic `SqlExecutor` boundary;
+  - atomic insert/idempotency lookup;
+  - CAS state update and lost-race detection;
+  - no runtime Secret dependency.
+- `src/ingest/vnext-pipeline.ts`
+  - operation reserve -> route -> DELIVERING -> Telegram/provider commit -> TELEGRAM_COMMITTED -> derived index -> COMPLETED;
+  - already-committed Telegram data is never resent merely because indexing failed;
+  - ambiguous provider acknowledgement becomes `AMBIGUOUS_PROVIDER_ACK` and requires reconciliation rather than blind resend;
+  - definite `NOT_COMMITTED` failure remains safely retryable with the same idempotency key.
+- `src/ingest/hash.ts`
+  - legacy-compatible log hash extracted as a Secret/config-free Pure Part.
+
+Focused tests were added for Ledger invariants, PostgreSQL adapter contract, Telegram-first ordering, index-only recovery, ambiguous-ack no-blind-retry and safe definite non-commit retry. Existing storage tests remain in the same `npm test` gate.
+
+### CI finding and correction
+
+The first PR CI run #36 failed because `vnext-pipeline` initially imported `computeHash` through `receipts.ts`, which imported runtime `config.ts`; CI correctly failed without `TELEGRAM_BOT_TOKEN`. This exposed an unwanted Domain -> runtime-config dependency.
+
+The hash was extracted to `src/ingest/hash.ts` and both Legacy receipt compatibility and vNext code were rewired to that Pure Part. No test or secret bypass was added.
+
+Implementation source SHA `2882598210f43001c9a777416369c5bb9b6106bf` then passed GitHub Actions `TGS CI` run #39 completely.
+
+### verification boundary
+
+- Build: PASS.
+- New Operation Ledger tests: PASS.
+- PostgreSQL adapter contract tests: PASS.
+- vNext ingest correctness tests: PASS.
+- Existing storage tests: PASS.
+- Real PostgreSQL runtime: NOT_CONNECTED.
+- Migration execution: NOT_EXECUTED.
+- Telegram Provider/Batcher runtime adapter: NOT_CONNECTED.
+- Reconciliation worker: NOT_IMPLEMENTED.
+- `/v1` Native API: NOT_IMPLEMENTED.
+- real Telegram vNext E2E: NOT_EXECUTED.
+
+### repository state
+
+- Draft PR #8 created: `vNext: implement durable correctness foundation`.
+- PR remains OPEN / DRAFT / UNMERGED.
+- main remains unchanged.
+- Deploy: NONE.
+- Runtime switch: NONE.
+- Current Bot/Group mutation: NONE.
+- New Telegram provider resources: NONE.
+
+Next implementation slice is concrete PostgreSQL runtime/client wiring behind an explicit vNext boundary, then provider/batcher commit-receipt adapter and reconciliation worker. Runtime/Telegram resource mutation remains behind the explicit approval boundary.
