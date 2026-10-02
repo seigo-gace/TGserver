@@ -117,20 +117,36 @@ export class GatedVNextRuntime {
     return this.activeComponents().ingest.ingest(input);
   }
 
-  async registerObject(input: Parameters<VNextRuntimeObjects["register"]>[0]) {
+  async register(input: Parameters<VNextRuntimeObjects["register"]>[0]) {
     return this.activeComponents().objects.register(input);
   }
 
-  async writeObject(input: Parameters<VNextRuntimeObjects["write"]>[0]) {
+  async write(input: Parameters<VNextRuntimeObjects["write"]>[0]) {
     return this.activeComponents().objects.write(input);
   }
 
-  async readObject(input: Parameters<VNextRuntimeObjects["read"]>[0]) {
+  async read(input: Parameters<VNextRuntimeObjects["read"]>[0]) {
     return this.activeComponents().objects.read(input);
   }
 
-  async removeObject(input: Parameters<VNextRuntimeObjects["remove"]>[0]) {
+  async remove(input: Parameters<VNextRuntimeObjects["remove"]>[0]) {
     return this.activeComponents().objects.remove(input);
+  }
+
+  async registerObject(input: Parameters<VNextRuntimeObjects["register"]>[0]) {
+    return this.register(input);
+  }
+
+  async writeObject(input: Parameters<VNextRuntimeObjects["write"]>[0]) {
+    return this.write(input);
+  }
+
+  async readObject(input: Parameters<VNextRuntimeObjects["read"]>[0]) {
+    return this.read(input);
+  }
+
+  async removeObject(input: Parameters<VNextRuntimeObjects["remove"]>[0]) {
+    return this.remove(input);
   }
 
   private activeComponents(): VNextRuntimeComponents {
