@@ -37,6 +37,9 @@ tgs/
 │   │   ├── operation-ledger.test.ts
 │   │   ├── postgres-operation-ledger.ts
 │   │   └── postgres-operation-ledger.test.ts
+│   ├── reconcile/
+│   │   ├── operation-reconciler.ts
+│   │   └── operation-reconciler.test.ts
 │   ├── perf/
 │   │   └── perf.ts
 │   ├── cache/
@@ -106,7 +109,7 @@ api/server
      -> Redis
 ```
 
-vNext correctness foundation, not yet wired to HTTP/runtime:
+vNext correctness/reconciliation foundation, not yet wired to HTTP/runtime:
 
 ```text
 ingest/vnext-pipeline
@@ -120,6 +123,10 @@ control/postgres-operation-ledger
   -> control/operation-ledger
   -> generic SqlExecutor boundary
   -> PostgreSQL schema: migrations/0001_vnext_operation_ledger.sql
+
+reconcile/operation-reconciler
+  -> control/operation-ledger
+  -> provider evidence resolver contract
 ```
 
 下位Moduleから`api/server`やLegacy `pipeline`への逆依存を増やさない。vNext Domainはruntime config/SecretをImportせずUnit Test可能に保つ。
@@ -136,9 +143,10 @@ control/postgres-operation-ledger
 | `ingest/batcher` | text batching / flush | rate limiter |
 | `ingest/indexer` | `logs` Meili index/search | Meilisearch |
 | `ingest/pipeline` | current ingest orchestration | ingest modules |
-| `control/operation-ledger` | vNext Operation state machine / idempotency / locator invariant | none for domain; in-memory impl is test/reference only |
-| `control/postgres-operation-ledger` | vNext durable Ledger adapter / CAS transition / row mapping | generic SQL executor, PostgreSQL target |
+| `control/operation-ledger` | vNext Operation state machine / idempotency / locator invariant / recovery query contract | none for domain; in-memory impl is test/reference only |
+| `control/postgres-operation-ledger` | vNext durable Ledger adapter / CAS transition / row mapping / stale-state query | generic SQL executor, PostgreSQL target |
 | `ingest/vnext-pipeline` | vNext Telegram-first correctness orchestration / no-blind-retry / index recovery | Ledger + route/commit/index contracts |
+| `reconcile/operation-reconciler` | uncertain Provider outcomeのevidence-based reconciliation | Ledger + ProviderEvidenceResolver contract |
 | `telegram/client` | current single-Bot Bot API wrapper | Telegram Bot API |
 | `telegram/ratelimiter` | current single token bucket + 429 `retry_after` | Telegram response |
 | `telegram/bot-file-transport` | chunk upload/download/rollback/restart-safe delete | Telegram + deletion state |
@@ -155,7 +163,9 @@ control/postgres-operation-ledger
 
 vNext Branchでは`src/ingest/vnext-pipeline.ts`がTelegram/provider commitをLedgerへ`TELEGRAM_COMMITTED`として確定してからDerived Indexを書く順序を実装した。ただしLegacy `/ingest` routeはまだこのCoordinatorへ接続していないため、current Runtimeの差分は解消済み扱いにしない。
 
-正式修正Targetと進捗は`VNEXT_DESIGN_DELTA.md` D-001を正とする。
+`src/reconcile/operation-reconciler.ts`は`DELIVERING` / `AMBIGUOUS_PROVIDER_ACK`のstale operationをLedgerから取得し、Provider証拠が`COMMITTED`または`NOT_COMMITTED`の場合にだけ状態を確定する。`UNKNOWN`、Provider resolver failure、CAS raceでは推測上書きをしない。Concrete Telegram evidence resolver/runtime scheduleは未接続。
+
+正式修正Targetと進捗は`VNEXT_DESIGN_DELTA.md` D-001/D-002/D-024を正とする。
 
 ## 5. vNext Branch Document Authority
 
@@ -201,7 +211,7 @@ README.md
 
 ## 6. vNext Source Navigation
 
-第一実装Sliceとして次が実在する。
+Correctness/Reconciliation実装Sliceとして次が実在する。
 
 ```text
 src/control/
@@ -215,6 +225,10 @@ src/ingest/
 ├── vnext-pipeline.ts
 └── vnext-pipeline.test.ts
 
+src/reconcile/
+├── operation-reconciler.ts
+└── operation-reconciler.test.ts
+
 migrations/
 └── 0001_vnext_operation_ledger.sql
 ```
@@ -225,7 +239,7 @@ Target全体は引き続き以下で、未実装Directoryを空で量産しな�
 src/
 ├── api/{native,control,admin}              # target / pending
 ├── auth/                                   # target / pending
-├── control/                                # foundation started
+├── control/                                # foundation implemented, runtime driver pending
 ├── registry/                               # target / pending
 ├── routing/                                # target / pending
 ├── scheduler/                              # target / pending
@@ -236,7 +250,7 @@ src/
 ├── integrity/                              # target / pending
 ├── replicas/                               # target / pending
 ├── search/                                 # target / pending
-├── reconcile/                              # target / pending
+├── reconcile/operation-reconciler          # core implemented, evidence adapter/runtime schedule pending
 ├── cache/                                  # current cache exists; vNext object cache pending
 ├── protocols/{s3,webdav}                   # target / pending
 ├── observability/                          # target / pending
@@ -267,7 +281,7 @@ License不明RepoやNo-License RepoはDesign比較だけに使い、Code copy/ve
 - Initial vNext Provider/Group/Botはcurrentと隔離する。
 - Runtime値は実測なしにcarry-forwardしない。
 - Deploy / Runtime switch / Provider resource mutationはMaster承認境界。
-- First correctness foundationはRuntime未接続。PostgreSQL client wiring、migration execution、provider adapter、HTTP route接続は別Gate。
+- Correctness/Reconciliation foundationはRuntime未接続。PostgreSQL client wiring、migration execution、provider/evidence adapter、HTTP route接続は別Gate。
 
 ## 9. Verification
 
@@ -275,18 +289,27 @@ First correctness foundation implementation SHA:
 
 `2882598210f43001c9a777416369c5bb9b6106bf`
 
-GitHub Actions `TGS CI` run #39:
+GitHub Actions `TGS CI` run #39: SUCCESS.
+
+Reconciliation core implementation SHA:
+
+`6ae1afd5c802548b08b16f03e50ee300cf099dd4`
+
+GitHub Actions `TGS CI` run #50:
 
 ```text
 RESULT=SUCCESS
+NPM_CI=PASS
+NPM_TEST=PASS
 BUILD=PASS
-NEW_LEDGER_TESTS=PASS
-POSTGRES_ADAPTER_CONTRACT_TESTS=PASS
+LEDGER_TESTS=PASS
+POSTGRES_ADAPTER_TESTS=PASS
 VNEXT_INGEST_TESTS=PASS
+RECONCILIATION_TESTS=PASS
 EXISTING_STORAGE_TESTS=PASS
 ```
 
-The first CI attempt exposed a runtime-config coupling because `vnext-pipeline` imported hash logic through `receipts.ts`. `computeHash` was extracted to the secret-free `ingest/hash.ts` Pure Part, then run #39 passed. This is a correctness/architecture fix, not a hidden test bypass.
+The first CI attempt in the earlier slice exposed a runtime-config coupling because `vnext-pipeline` imported hash logic through `receipts.ts`. `computeHash` was extracted to the secret-free `ingest/hash.ts` Pure Part, then run #39 passed. This was a correctness/architecture fix, not a hidden test bypass.
 
 ## 10. Documentation Gate
 
