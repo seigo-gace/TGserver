@@ -107,7 +107,7 @@ test("malformed success receipt is treated as ambiguous transport evidence", asy
 test("non-Hosted slots and insecure remote origins fail before secret use", async () => {
   const factory = createHostedBotApiSenderFactory({ timeoutMs: 1000 });
   await assert.rejects(
-    () => factory("secret", slot({ providerMode: "LOCAL_BOT_API" })),
+    async () => await factory("secret", slot({ providerMode: "LOCAL_BOT_API" })),
     /HOSTED_SENDER_PROVIDER_MODE_UNSUPPORTED/,
   );
   assert.throws(
