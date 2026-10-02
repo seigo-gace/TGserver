@@ -221,4 +221,9 @@ export class ApiCredentialService {
       scopes: [...credential.scopes],
     };
   }
+
+  async revoke(credentialIdInput: string): Promise<void> {
+    const credentialId = required(credentialIdInput, "API_CREDENTIAL_ID_REQUIRED");
+    await this.store.revoke(credentialId);
+  }
 }

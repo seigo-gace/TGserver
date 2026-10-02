@@ -1,0 +1,123 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  V1ControlApi,
+  V1ControlAuthorizationError,
+  V1ControlAuthorizer,
+  V1CredentialControl,
+  V1RouteControl,
+  V1TenantControl,
+} from "./v1-control";
+import { TenantControlConflictError } from "../registry/tenant-control-registry";
+
+class AllowAuthorizer implements V1ControlAuthorizer {
+  readonly actions: string[] = [];
+  constructor(private readonly deny?: "CONTROL_UNAUTHORIZED" | "CONTROL_FORBIDDEN") {}
+  async authorize(input: { authorization?: string; action: string }): Promise<void> {
+    this.actions.push(input.action);
+    if (this.deny) throw new V1ControlAuthorizationError(this.deny);
+  }
+}
+
+class FakeTenants implements V1TenantControl {
+  calls: string[] = [];
+  async registerTenant(tenantId: string) { this.calls.push(`registerTenant:${tenantId}`); return { tenantId, state: "PROVISIONING" as const }; }
+  async activateTenant(tenantId: string) { this.calls.push(`activateTenant:${tenantId}`); return { tenantId, state: "ACTIVE" as const }; }
+  async registerNamespace(input: { tenantId: string; namespaceId: string }) { this.calls.push(`registerNamespace:${input.tenantId}:${input.namespaceId}`); return { ...input, state: "PROVISIONING" as const }; }
+  async activateNamespace(input: { tenantId: string; namespaceId: string }) { this.calls.push(`activateNamespace:${input.tenantId}:${input.namespaceId}`); return { ...input, state: "ACTIVE" as const }; }
+  async registerEntitlement(input: { tenantId: string; namespaceId: string; capability: string; entitlementId?: string }) {
+    this.calls.push(`registerEntitlement:${input.capability}`);
+    return { entitlementId: input.entitlementId ?? "ent-1", tenantId: input.tenantId, namespaceId: input.namespaceId, capability: input.capability, state: "PROVISIONING" as const };
+  }
+  async activateEntitlement(entitlementId: string) { this.calls.push(`activateEntitlement:${entitlementId}`); return { entitlementId, tenantId: "tenant-a", namespaceId: "events", capability: "event:write", state: "ACTIVE" as const }; }
+}
+
+class FakeRoutes implements V1RouteControl {
+  async registerRoute(input: { tenantId: string; namespaceId: string; routeKey: string; poolKey: string; routeId?: string }) {
+    return { routeId: input.routeId ?? "route-1", tenantId: input.tenantId, namespaceId: input.namespaceId, routeKey: input.routeKey, poolId: "pool-1", state: "READ_ONLY" as const, activeGeneration: 0, createdAt: "2026-10-03T00:00:00Z", updatedAt: "2026-10-03T00:00:00Z" };
+  }
+  async activateRoute(routeId: string) {
+    return { routeId, tenantId: "tenant-a", namespaceId: "events", routeKey: "route-x", poolId: "pool-1", state: "ACTIVE" as const, activeGeneration: 0, createdAt: "2026-10-03T00:00:00Z", updatedAt: "2026-10-03T00:00:00Z" };
+  }
+}
+
+class FakeCredentials implements V1CredentialControl {
+  revoked: string[] = [];
+  async issue(input: { tenantId: string; namespaceId: string; scopes: string[] }) {
+    return { token: "one-time-token", credential: { credentialId: "cred-1", tenantId: input.tenantId, namespaceId: input.namespaceId, scopes: input.scopes, state: "ACTIVE" as const } };
+  }
+  async revoke(credentialId: string) { this.revoked.push(credentialId); }
+}
+
+function api(authorizer = new AllowAuthorizer()) {
+  return { authorizer, tenants: new FakeTenants(), routes: new FakeRoutes(), credentials: new FakeCredentials(), instance: undefined as V1ControlApi | undefined };
+}
+
+function build(authorizer = new AllowAuthorizer()) {
+  const tenants = new FakeTenants();
+  const routes = new FakeRoutes();
+  const credentials = new FakeCredentials();
+  return { authorizer, tenants, routes, credentials, control: new V1ControlApi(authorizer, tenants, routes, credentials) };
+}
+
+test("control plane authorizes each privileged operation before mutating state", async () => {
+  const ctx = build();
+  const created = await ctx.control.registerTenant("Bearer control", { tenant_id: "tenant-a" });
+  assert.equal(created.statusCode, 201);
+  assert.deepEqual(created.body, { tenant_id: "tenant-a", state: "PROVISIONING" });
+  assert.deepEqual(ctx.authorizer.actions, ["tenant:provision"]);
+  assert.deepEqual(ctx.tenants.calls, ["registerTenant:tenant-a"]);
+});
+
+test("control auth failure prevents mutation", async () => {
+  const ctx = build(new AllowAuthorizer("CONTROL_FORBIDDEN"));
+  const response = await ctx.control.registerTenant("Bearer bad", { tenant_id: "tenant-a" });
+  assert.equal(response.statusCode, 403);
+  assert.equal(response.body.code, "CONTROL_FORBIDDEN");
+  assert.equal(ctx.tenants.calls.length, 0);
+});
+
+test("credential issue returns secret only on explicit control operation and revoke is separate", async () => {
+  const ctx = build();
+  const issued = await ctx.control.issueCredential("Bearer control", {
+    tenant_id: "tenant-a",
+    namespace_id: "events",
+    scopes: ["event:write"],
+  });
+  assert.equal(issued.statusCode, 201);
+  assert.equal(issued.body.token, "one-time-token");
+  assert.deepEqual(issued.body.credential, {
+    credential_id: "cred-1",
+    tenant_id: "tenant-a",
+    namespace_id: "events",
+    scopes: ["event:write"],
+    state: "ACTIVE",
+  });
+  const revoked = await ctx.control.revokeCredential("Bearer control", "cred-1");
+  assert.equal(revoked.statusCode, 200);
+  assert.deepEqual(ctx.credentials.revoked, ["cred-1"]);
+  assert.deepEqual(ctx.authorizer.actions, ["credential:issue", "credential:revoke"]);
+});
+
+test("route control response hides physical pool and Telegram placement", async () => {
+  const ctx = build();
+  const response = await ctx.control.registerRoute("Bearer control", {
+    tenant_id: "tenant-a",
+    namespace_id: "events",
+    route_key: "route-x",
+    pool_key: "event-hot",
+  });
+  assert.equal(response.statusCode, 201);
+  assert.equal(response.body.route_id, "route-1");
+  assert.equal("pool_id" in response.body, false);
+  assert.equal("chat_id" in response.body, false);
+});
+
+test("domain lifecycle conflicts are returned as 409", async () => {
+  const tenants = new FakeTenants();
+  tenants.registerTenant = async () => { throw new TenantControlConflictError("TENANT_REGISTER_CONFLICT"); };
+  const control = new V1ControlApi(new AllowAuthorizer(), tenants, new FakeRoutes(), new FakeCredentials());
+  const response = await control.registerTenant("Bearer control", { tenant_id: "tenant-a" });
+  assert.equal(response.statusCode, 409);
+  assert.equal(response.body.code, "TENANT_REGISTER_CONFLICT");
+});
