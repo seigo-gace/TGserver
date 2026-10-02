@@ -7,6 +7,7 @@ import {
   OperationStateConflictError,
   TelegramLocator,
 } from "../control/operation-ledger";
+import { ProviderDeliveryError } from "../providers/provider-errors";
 import { LogDocument, LogEntry, RoutingDestination } from "../types";
 
 export interface VNextRouteResolver {
@@ -23,19 +24,6 @@ export interface EventCommitter {
 
 export interface EventIndexWriter {
   add(document: LogDocument): Promise<void>;
-}
-
-export type ProviderFailureCertainty = "NOT_COMMITTED" | "AMBIGUOUS";
-
-export class ProviderDeliveryError extends Error {
-  constructor(
-    public readonly code: string,
-    public readonly certainty: ProviderFailureCertainty,
-    message = code,
-  ) {
-    super(message);
-    this.name = "ProviderDeliveryError";
-  }
 }
 
 export type VNextIngestInput = {
@@ -350,4 +338,4 @@ export class VNextIngestCoordinator {
   }
 }
 
-export { IdempotencyConflictError };
+export { IdempotencyConflictError, ProviderDeliveryError };
