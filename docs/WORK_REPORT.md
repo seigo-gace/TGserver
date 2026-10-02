@@ -107,3 +107,17 @@
 - **現行影響:** main変更なし / Deployなし / Runtime切替なし / 現行Bot変更なし / 現行Group変更なし。
 - **未完:** Feature selection最終確定、API schema FINAL、Persistence schema、実装、Test、実Telegram E2E、Benchmark、Handover、切替承認。
 - **次回作業:** Commercial provisioning APIとvNext Control/Data Plane契約をFINAL候補へ落とし込み、採用機能をP0/P1/P2で固定して実装Gateへ進む。
+
+
+### 2026-10-02（vNext追加改善 完全設計・Design Delta）
+
+- **作業内容:** Master指示により、公開Sourceの部品再利用を前提として、このCHATで決定したTGserver vNext要件を漏れなく再統合。server-coreのREADME/LOAD_SCOPE/CORE/PROTOCOL/PROJECT_INTEGRATION/AUTO_COMMIT/PROJECT_TEMPLATE/STORAGE_LIFECYCLEを先に読んだ上で、current Sourceと公開RepositoryのLicenseを再監査し、Architecture・Architect責務・Logic・State・API・Recovery・Commercial・Test・Cutoverまでを完全設計化した。
+- **変更ファイル:** `docs/VNEXT_ADDITIONAL_IMPROVEMENT_DESIGN.md` / `docs/VNEXT_DESIGN_DELTA.md` / `README.md` / `docs/STRUCTURE.md` / `docs/DOC_INDEX.md` / `docs/VNEXT_DECISION_LOG_2026-10-02.md` / `docs/WORK_REPORT.md`。
+- **Current Source Evidence:** `pipeline.ts`のMeili先行＋Telegram fire-and-forget、single global rate limiter、static registry/router、single bot client、19MiB chunk manifest、restart-safe delete、one-user/one-topic current lane、Meili filterを再確認。v1.5 KBのTelegram Firstとの不一致は履歴を消さずDelta D-001として固定。
+- **設計:** Managed Durable Control Store target=PostgreSQL、Redis=cache/lease/coordination、Meili=rebuildable index、Telegram committed payload=physical durable authority。Generic Tenant/Namespace/Route、Provider Pool、Bot Pool、Group Pool、Topic Generation、Structured Locator、Durable Operation Ledger、Idempotency、Ambiguous Ack、Tombstone Delete、Replica/Self-heal、L1/L2 Cache、Reconciliation、S3/WebDAV Adapter、API-first Control/Admin、Unlimited Storage internal scale modelを定義。
+- **Public Source Reuse:** `tdlib/telegram-bot-api` BSL-1.0、`yagop/node-telegram-bot-api` MIT、`tgdrive/teldrive` MIT、`golang-design/tgstore` MIT、`apache/opendal` Apache-2.0を直接/部分Reuse候補としてLicense Gate付きで記録。License metadata nullの`aahl/tgnas`、`mostafa-binesh/TelegramS3`、`realldz/tele-drive`、`xxxsen/tgfile`、No-License prior auditの`hoangvu12/telegram-s3`はCode流用禁止・Design比較のみ。`NonProjects/tgbox` LGPL-2.1はDefaultでProtocol/Design参照のみ。
+- **Documentation Gate:** README=YES / Project Tree=YES / Design Delta=YES / System Document=YES。Current / v1.5 Baseline / vNext Delta / vNext Targetを分離し、README・STRUCTURE・DOC_INDEXから新正本へ到達できる状態にした。
+- **検証:** 本ターンはDocument/Architecture作業のみ。Source Runtime Test=`NOT_EXECUTED`。Remote GitHub readbackで設計Document・Delta・Index・Branch HEADを確認する。
+- **現行影響:** main変更なし / Mergeなし / Deployなし / Runtime切替なし / 現行Bot/Group変更なし / Provider resource作成なし / Secret変更なし。
+- **未完:** vNext Source実装、schema migration、unit/contract/integration、実Telegram E2E、Benchmark、Reconciliation/Restore drill、Security/License release gate、Handover、Master cutover承認。
+- **次回作業:** 完全設計とDeltaを実装Taskへ分解し、P0 Correctness/FoundationからBranch内で実装・Testを開始する。ただしTelegram Group/Bot作成、Secret投入、Deploy/Runtime切替はMaster承認境界を維持する。
