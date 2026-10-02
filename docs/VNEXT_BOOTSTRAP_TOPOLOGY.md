@@ -30,29 +30,46 @@ Requirements previously observed from downstream consumers are retained only as 
 
 Create seven new Telegram forum supergroups for vNext. Current main/runtime groups remain untouched during development.
 
-| Logical ID | Purpose | Initial state |
-|---|---|---|
-| `TGS-VN-OPS-01` | TGserver internal control, audit, reconciliation, DLQ/recovery reports | ACTIVE |
-| `TGS-VN-EVENT-01` | generic text/event/log delivery | ACTIVE |
-| `TGS-VN-OBJECT-01` | generic object/file primary storage | ACTIVE |
-| `TGS-VN-REPLICA-01` | optional replica/recovery target | ACTIVE |
-| `TGS-VN-TEST-01` | vNext E2E, destructive verification, benchmark | TEST_ONLY |
-| `TGS-VN-SPARE-01` | unassigned hot spare capacity | STANDBY |
-| `TGS-VN-SPARE-02` | unassigned hot spare capacity | STANDBY |
+| Logical key | Purpose | Initial lifecycle | Usage policy |
+|---|---|---|---|
+| `TGS-VN-OPS-01` | TGserver internal control, audit, reconciliation, DLQ/recovery reports | ACTIVE | CONTROL |
+| `TGS-VN-EVENT-01` | generic text/event/log delivery | ACTIVE | EVENT |
+| `TGS-VN-OBJECT-01` | generic object/file primary storage | ACTIVE | OBJECT_PRIMARY |
+| `TGS-VN-REPLICA-01` | optional replica/recovery target | ACTIVE | REPLICA_RECOVERY |
+| `TGS-VN-TEST-01` | vNext E2E, destructive verification, benchmark | ACTIVE | TEST_ONLY |
+| `TGS-VN-SPARE-01` | unassigned hot spare capacity | STANDBY | UNASSIGNED_SPARE |
+| `TGS-VN-SPARE-02` | unassigned hot spare capacity | STANDBY | UNASSIGNED_SPARE |
 
-### 3.1 Created Telegram resources / observed chat IDs
+`TEST_ONLY` is a usage policy, not a lifecycle state. Durable group lifecycle remains one of the Registry states such as `VERIFYING`, `ACTIVE`, `STANDBY`, `DRAINING`, `READ_ONLY`, `RETIRED`, or `QUARANTINED`.
 
-As of 2026-10-02 22:34 JST, Master reported the following Telegram supergroups as created. These are bootstrap evidence and are not yet an activation result. Forum state, Bot A/B membership and administrator capabilities must be verified separately before Registry activation.
+### 3.1 Created and verified Telegram resources
 
-| Logical ID | Telegram chat ID | Bootstrap state |
+As of 2026-10-02 23:24 JST, all seven isolated vNext Telegram supergroups exist and were verified read-only through both vNext Bot identities.
+
+| Logical key | Telegram chat ID | Bootstrap state |
 |---|---:|---|
-| `TGS-VN-OPS-01` | `-1004328917736` | CREATED / VERIFY_PENDING |
-| `TGS-VN-EVENT-01` | `-1003921210114` | CREATED / VERIFY_PENDING |
-| `TGS-VN-OBJECT-01` | `-1003909135302` | CREATED / VERIFY_PENDING |
-| `TGS-VN-REPLICA-01` | `-1003910948105` | CREATED / VERIFY_PENDING |
-| `TGS-VN-TEST-01` | `-1003904182050` | CREATED / VERIFY_PENDING |
-| `TGS-VN-SPARE-01` | `-1004355477290` | CREATED / VERIFY_PENDING |
-| `TGS-VN-SPARE-02` | `-1004422263579` | CREATED / VERIFY_PENDING |
+| `TGS-VN-OPS-01` | `-1004328917736` | CREATED / VERIFIED |
+| `TGS-VN-EVENT-01` | `-1003921210114` | CREATED / VERIFIED |
+| `TGS-VN-OBJECT-01` | `-1003909135302` | CREATED / VERIFIED |
+| `TGS-VN-REPLICA-01` | `-1003910948105` | CREATED / VERIFIED |
+| `TGS-VN-TEST-01` | `-1003904182050` | CREATED / VERIFIED |
+| `TGS-VN-SPARE-01` | `-1004355477290` | CREATED / VERIFIED |
+| `TGS-VN-SPARE-02` | `-1004422263579` | CREATED / VERIFIED |
+
+Verification evidence for every Bot×Group binding:
+
+- group title exact match: PASS
+- forum enabled: PASS
+- Bot administrator: PASS
+- `can_manage_topics`: PASS
+- `can_delete_messages`: PASS
+- Bot A identity: `@TGS_VN_BOT_A_bot` / Telegram Bot ID `8801764661`
+- Bot B identity: `@TGS_VN_BOT_B_bot` / Telegram Bot ID `8199241049`
+- expected bindings: 14
+- verified bindings: 14
+- verification command performed no Telegram mutation
+
+This verification proves bootstrap reachability and required administrator rights. It does **not** by itself mean the Control Store Registry is populated, routes are active, vNext runtime is enabled, or production traffic is using these groups.
 
 Why separate groups:
 
@@ -61,7 +78,7 @@ Why separate groups:
 - replica/recovery should not share the same physical destination as the primary object lane.
 - two empty spares allow immediate rebalance/rotation when a group is degraded or a pool needs expansion.
 
-The group names are operator-facing labels only. Registry IDs and `chat_id` are authoritative.
+The group names are operator-facing stable logical keys. PostgreSQL uses a separate UUID `group_id`; `group_key` and `telegram_chat_id` provide stable bootstrap identity.
 
 ## 4. Initial bot topology
 
@@ -69,12 +86,12 @@ During vNext development, keep the current main bot unchanged.
 
 Provision **two new vNext bots**:
 
-| Logical ID | Role |
-|---|---|
-| `TGS-VN-BOT-A` | primary vNext provider identity |
-| `TGS-VN-BOT-B` | secondary/failover + multi-bot scheduling verification |
+| Logical ID | Telegram identity | Role |
+|---|---|---|
+| `TGS-VN-BOT-A` | `@TGS_VN_BOT_A_bot` | primary vNext provider identity |
+| `TGS-VN-BOT-B` | `@TGS_VN_BOT_B_bot` | secondary/failover + multi-bot scheduling verification |
 
-Both bots should be administrators in all seven vNext groups with only the rights required by TGserver operations (send/post messages or documents, manage forum topics where required, delete messages for cleanup/rollback, and any explicitly adopted pin/tag rights).
+Both bots are verified as administrators in all seven vNext groups with forum-topic management and delete-message rights required by the current bootstrap contract.
 
 Rationale:
 
@@ -89,14 +106,25 @@ After controlled cutover, the old main bot may be retained as an additional stan
 For each of the seven groups TGserver needs:
 
 ```text
-logical_group_id
+group_key
 telegram_chat_id
 forum_enabled=true
 ```
 
+`migrations/0006_vnext_group_catalog.sql` adds the durable `group_key` identity and enforces one Registry group per Telegram `chat_id`. `PostgresGroupCatalog` performs idempotent Pool/Group registration and explicit activation without embedding the seven concrete resources into Core logic.
+
 For each new bot TGserver needs the secret token through the secret-management path; token values must never be stored in Git, Notion, Meili, normal logs or API responses.
 
 TGserver API stores/reports only a bot slot ID and credential reference, never the raw token.
+
+Current vNext credential references:
+
+```text
+TGS-VN-BOT-A -> env:TGS_VNEXT_BOT_A_TOKEN
+TGS-VN-BOT-B -> env:TGS_VNEXT_BOT_B_TOKEN
+```
+
+The secret values themselves remain outside Git/Notion/Registry.
 
 ## 6. API-first management surface
 
@@ -146,8 +174,9 @@ On successful group registration, TGserver returns a stable record similar to:
 
 ```json
 {
-  "group_id": "TGS-VN-OBJECT-01",
-  "chat_id": "-1001234567890",
+  "group_id": "8ec5fc6e-2c6b-4dc9-a6c5-44b1ea117e26",
+  "group_key": "TGS-VN-OBJECT-01",
+  "chat_id": "-1003909135302",
   "state": "ACTIVE",
   "forum_enabled": true,
   "verified_bots": ["TGS-VN-BOT-A", "TGS-VN-BOT-B"],
