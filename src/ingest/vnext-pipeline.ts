@@ -18,8 +18,16 @@ export type EventCommitReceipt = {
   locator: TelegramLocator;
 };
 
+export type EventCommitContext = {
+  operationId: string;
+};
+
 export interface EventCommitter {
-  commit(entry: LogEntry, destination: RoutingDestination): Promise<EventCommitReceipt>;
+  commit(
+    entry: LogEntry,
+    destination: RoutingDestination,
+    context: EventCommitContext,
+  ): Promise<EventCommitReceipt>;
 }
 
 export interface EventIndexWriter {
@@ -203,7 +211,9 @@ export class VNextIngestCoordinator {
 
     let receipt: EventCommitReceipt;
     try {
-      receipt = await this.committer.commit(input.entry, destination);
+      receipt = await this.committer.commit(input.entry, destination, {
+        operationId: delivering.operationId,
+      });
     } catch (error) {
       if (error instanceof ProviderDeliveryError && error.certainty === "NOT_COMMITTED") {
         const failed = await this.ledger.transition({
