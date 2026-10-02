@@ -86,8 +86,9 @@ function fromRow(row: Row): RouteRecord {
  * Control-plane route lifecycle primitive.
  *
  * Registration is fail-closed and starts READ_ONLY. Activation is a separate
- * operation and requires an ACTIVE pool. This keeps route identity creation
- * distinct from traffic eligibility and lets bootstrap/recovery replay safely.
+ * operation and requires an ACTIVE tenant, namespace and pool. This keeps route
+ * identity creation distinct from traffic eligibility and lets bootstrap/recovery
+ * replay safely without bypassing post-purchase control-plane state.
  */
 export class PostgresRouteProvisioningRegistry {
   constructor(private readonly sql: SqlExecutor) {}
@@ -128,8 +129,15 @@ export class PostgresRouteProvisioningRegistry {
       INSERT INTO tgs_routes (
         route_id, tenant_id, namespace_id, route_key, pool_id, state, active_generation
       )
-      SELECT $1, $2, $3, $4, p.pool_id, 'READ_ONLY', 0
+      SELECT $1, t.tenant_id, n.namespace_id, $4, p.pool_id, 'READ_ONLY', 0
       FROM tgs_group_pools p
+      JOIN tgs_tenants t
+        ON t.tenant_id = $2
+       AND t.state = 'ACTIVE'
+      JOIN tgs_namespaces n
+        ON n.tenant_id = t.tenant_id
+       AND n.namespace_id = $3
+       AND n.state = 'ACTIVE'
       WHERE p.pool_key = $5
         AND p.state IN ('VERIFYING','STANDBY','ACTIVE','READ_ONLY')
       ON CONFLICT (tenant_id, namespace_id, route_key) DO NOTHING
@@ -159,11 +167,16 @@ export class PostgresRouteProvisioningRegistry {
       `
       UPDATE tgs_routes r
       SET state = 'ACTIVE', updated_at = now()
-      FROM tgs_group_pools p
+      FROM tgs_group_pools p, tgs_tenants t, tgs_namespaces n
       WHERE r.route_id = $1
         AND r.pool_id = p.pool_id
+        AND r.tenant_id = t.tenant_id
+        AND r.tenant_id = n.tenant_id
+        AND r.namespace_id = n.namespace_id
         AND r.state = 'READ_ONLY'
         AND p.state = 'ACTIVE'
+        AND t.state = 'ACTIVE'
+        AND n.state = 'ACTIVE'
       RETURNING
         r.route_id,
         r.tenant_id,
