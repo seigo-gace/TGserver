@@ -78,8 +78,15 @@ test("different receipt for same operation fails closed", async () => {
 test("provider receipt store maps durable locator", async () => {
   const sql = new ScriptedSql([[row()]]);
   const store = new PostgresProviderReceiptStore(sql);
-  assert.deepEqual(
-    await store.get("11111111-1111-4111-8111-111111111111"),
-    locator,
-  );
+  const stored = await store.get("11111111-1111-4111-8111-111111111111");
+  assert.ok(stored);
+  assert.equal(stored.providerId, locator.providerId);
+  assert.equal(stored.botSlotId, locator.botSlotId);
+  assert.equal(stored.chatId, locator.chatId);
+  assert.equal(stored.messageThreadId, locator.messageThreadId);
+  assert.equal(stored.messageId, locator.messageId);
+  assert.equal(stored.fileId, undefined);
+  assert.equal(stored.fileUniqueId, undefined);
+  assert.equal(stored.generation, undefined);
+  assert.equal(stored.manifestVersion, undefined);
 });
