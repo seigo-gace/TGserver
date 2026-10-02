@@ -211,7 +211,12 @@ export class PostgresVNextObjectStore {
       return manifest;
     }
 
-    const existing = await this.getVersionManifest({ objectId, version: manifest.version });
+    const existing = await this.getVersionManifest({
+      tenantId,
+      namespaceId,
+      objectId,
+      version: manifest.version,
+    });
     if (!existing) throw new VNextObjectStoreConflictError("OBJECT_VERSION_STAGE_TARGET_INVALID");
     if (!manifestsEqual(existing, manifest)) {
       throw new VNextObjectStoreConflictError("OBJECT_VERSION_REPLAY_MISMATCH");
@@ -296,10 +301,12 @@ export class PostgresVNextObjectStore {
     );
     if (!current.rows[0]) return null;
     const version = positiveInt(current.rows[0].current_version, "OBJECT_CURRENT_VERSION_INVALID");
-    return this.getVersionManifest({ objectId, version });
+    return this.getVersionManifest({ tenantId, namespaceId, objectId, version });
   }
 
   private async getVersionManifest(input: {
+    tenantId: string;
+    namespaceId: string;
     objectId: string;
     version: number;
   }): Promise<VNextObjectManifest | null> {
@@ -310,37 +317,42 @@ export class PostgresVNextObjectStore {
               c.provider_id, c.bot_slot_id, c.chat_id, c.message_thread_id,
               c.message_id, c.telegram_file_id, c.telegram_file_unique_id
        FROM tgs_object_versions v
+       JOIN tgs_objects o ON o.object_id = v.object_id
        LEFT JOIN tgs_object_chunks c ON c.object_id = v.object_id AND c.version = v.version
        WHERE v.object_id = $1 AND v.version = $2
+         AND o.tenant_id = $3 AND o.namespace_id = $4
        ORDER BY c.chunk_index ASC NULLS LAST`,
-      [input.objectId, input.version],
+      [input.objectId, input.version, input.tenantId, input.namespaceId],
     );
     if (!rows.rows[0]) return null;
     const first = rows.rows[0];
     const expectedCount = nonNegativeInt(first.chunk_count, "OBJECT_CHUNK_COUNT_INVALID");
     const chunks = rows.rows
       .filter((row) => row.chunk_index !== null && row.chunk_index !== undefined)
-      .map((row) => ({
-        index: positiveInt(row.chunk_index, "OBJECT_CHUNK_INDEX_INVALID"),
-        bytes: positiveInt(row.chunk_bytes, "OBJECT_CHUNK_BYTES_INVALID"),
-        sha256: required(row.chunk_sha256, "OBJECT_CHUNK_SHA256_INVALID"),
-        locator: {
-          providerId: required(row.provider_id, "OBJECT_PROVIDER_ID_INVALID"),
-          botSlotId: required(row.bot_slot_id, "OBJECT_BOT_SLOT_ID_INVALID"),
-          chatId: required(row.chat_id, "OBJECT_CHAT_ID_INVALID"),
-          ...(row.message_thread_id === null || row.message_thread_id === undefined
-            ? {}
-            : { messageThreadId: positiveInt(row.message_thread_id, "OBJECT_THREAD_ID_INVALID") }),
-          messageId: positiveInt(row.message_id, "OBJECT_MESSAGE_ID_INVALID"),
-          ...(nullableText(row.telegram_file_id) ? { fileId: nullableText(row.telegram_file_id) } : {}),
-          ...(nullableText(row.telegram_file_unique_id)
-            ? { fileUniqueId: nullableText(row.telegram_file_unique_id) }
-            : {}),
-        },
-      }));
+      .map((row) => {
+        const fileId = nullableText(row.telegram_file_id);
+        const fileUniqueId = nullableText(row.telegram_file_unique_id);
+        return {
+          index: positiveInt(row.chunk_index, "OBJECT_CHUNK_INDEX_INVALID"),
+          bytes: positiveInt(row.chunk_bytes, "OBJECT_CHUNK_BYTES_INVALID"),
+          sha256: required(row.chunk_sha256, "OBJECT_CHUNK_SHA256_INVALID"),
+          locator: {
+            providerId: required(row.provider_id, "OBJECT_PROVIDER_ID_INVALID"),
+            botSlotId: required(row.bot_slot_id, "OBJECT_BOT_SLOT_ID_INVALID"),
+            chatId: required(row.chat_id, "OBJECT_CHAT_ID_INVALID"),
+            ...(row.message_thread_id === null || row.message_thread_id === undefined
+              ? {}
+              : { messageThreadId: positiveInt(row.message_thread_id, "OBJECT_THREAD_ID_INVALID") }),
+            messageId: positiveInt(row.message_id, "OBJECT_MESSAGE_ID_INVALID"),
+            ...(fileId ? { fileId } : {}),
+            ...(fileUniqueId ? { fileUniqueId } : {}),
+          },
+        };
+      });
     if (chunks.length !== expectedCount) {
       throw new VNextObjectStoreConflictError("OBJECT_CHUNK_COUNT_MISMATCH");
     }
+    const encryptionKeyId = nullableText(first.encryption_key_id);
     return normalizeVNextObjectManifest({
       schema: "tgs.object.manifest.v2",
       object_id: uuid(first.object_id, "OBJECT_ID_INVALID"),
@@ -349,7 +361,7 @@ export class PostgresVNextObjectStore {
       sha256: required(first.sha256, "OBJECT_SHA256_INVALID"),
       encryption: {
         profile: required(first.encryption_profile, "OBJECT_ENCRYPTION_PROFILE_INVALID"),
-        ...(nullableText(first.encryption_key_id) ? { key_id: nullableText(first.encryption_key_id) } : {}),
+        ...(encryptionKeyId ? { key_id: encryptionKeyId } : {}),
       },
       layout: required(first.layout, "OBJECT_LAYOUT_INVALID"),
       chunks: chunks.map((chunk) => ({
