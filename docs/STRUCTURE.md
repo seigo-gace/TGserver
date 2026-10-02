@@ -27,9 +27,16 @@ tgs/
 │   ├── VNEXT_DESIGN_DELTA.md
 │   ├── runbooks/
 │   └── raw/
+├── migrations/
+│   └── 0001_vnext_operation_ledger.sql
 ├── src/
 │   ├── types.ts
 │   ├── config.ts
+│   ├── control/
+│   │   ├── operation-ledger.ts
+│   │   ├── operation-ledger.test.ts
+│   │   ├── postgres-operation-ledger.ts
+│   │   └── postgres-operation-ledger.test.ts
 │   ├── perf/
 │   │   └── perf.ts
 │   ├── cache/
@@ -40,12 +47,15 @@ tgs/
 │   │   └── bot-file-transport.ts
 │   ├── ingest/
 │   │   ├── sanitizer.ts
+│   │   ├── hash.ts
 │   │   ├── receipts.ts
 │   │   ├── classifier.ts
 │   │   ├── router.ts
 │   │   ├── batcher.ts
 │   │   ├── indexer.ts
-│   │   └── pipeline.ts
+│   │   ├── pipeline.ts
+│   │   ├── vnext-pipeline.ts
+│   │   └── vnext-pipeline.test.ts
 │   ├── storage/
 │   │   ├── registry.ts
 │   │   ├── registry-config.test.ts
@@ -75,11 +85,13 @@ Build output、`node_modules`、runtime log/cache、Secret実値はNavigation tr
 
 ## 2. Current依存方向
 
+Legacy/current lane:
+
 ```text
 api/server
   -> ingest/pipeline
      -> sanitizer
-     -> receipts
+     -> receipts -> ingest/hash
      -> classifier
      -> router -> storage/registry
      -> batcher -> telegram/ratelimiter -> telegram/client
@@ -94,26 +106,46 @@ api/server
      -> Redis
 ```
 
-下位Moduleから`api/server`や`pipeline`への逆依存を増やさない。
+vNext correctness foundation, not yet wired to HTTP/runtime:
+
+```text
+ingest/vnext-pipeline
+  -> control/operation-ledger
+  -> ingest/hash
+  -> route resolver contract
+  -> event committer contract
+  -> derived index writer contract
+
+control/postgres-operation-ledger
+  -> control/operation-ledger
+  -> generic SqlExecutor boundary
+  -> PostgreSQL schema: migrations/0001_vnext_operation_ledger.sql
+```
+
+下位Moduleから`api/server`やLegacy `pipeline`への逆依存を増やさない。vNext Domainはruntime config/SecretをImportせずUnit Test可能に保つ。
 
 ## 3. Current責務
 
 | Module | Current責務 | External dependency/state |
 |---|---|---|
 | `ingest/sanitizer` | Event形式検証・sanitization | none |
-| `ingest/receipts` | dedup / receipt state | filesystem / perf |
+| `ingest/hash` | legacy互換log hashのPure Part | crypto only |
+| `ingest/receipts` | legacy dedup / receipt state | filesystem / perf / config |
 | `ingest/classifier` | deterministic severity classification | none |
 | `ingest/router` | current static Project→Group→Topic解決 | registry/state |
 | `ingest/batcher` | text batching / flush | rate limiter |
 | `ingest/indexer` | `logs` Meili index/search | Meilisearch |
 | `ingest/pipeline` | current ingest orchestration | ingest modules |
+| `control/operation-ledger` | vNext Operation state machine / idempotency / locator invariant | none for domain; in-memory impl is test/reference only |
+| `control/postgres-operation-ledger` | vNext durable Ledger adapter / CAS transition / row mapping | generic SQL executor, PostgreSQL target |
+| `ingest/vnext-pipeline` | vNext Telegram-first correctness orchestration / no-blind-retry / index recovery | Ledger + route/commit/index contracts |
 | `telegram/client` | current single-Bot Bot API wrapper | Telegram Bot API |
 | `telegram/ratelimiter` | current single token bucket + 429 `retry_after` | Telegram response |
 | `telegram/bot-file-transport` | chunk upload/download/rollback/restart-safe delete | Telegram + deletion state |
 | `storage/chunk-manifest` | current 19MiB manifest v1 validation | none |
 | `storage/user-storage` | current Consumer-specific one-user/one-topic storage orchestration | Redis + Telegram transport |
 | `storage/registry` | current JSON registry/topic-state loader | JSON files |
-| `api/server` | Express entry, ingest/search/internal storage HTTP | all above |
+| `api/server` | Express entry, ingest/search/internal storage HTTP | all current runtime modules |
 
 ## 4. Current Sourceとv1.5 Designの既知差分
 
@@ -121,7 +153,9 @@ api/server
 
 しかしcurrent `src/ingest/pipeline.ts`は実コード上、Meili `indexer.add()`をTelegram route/deliveryより先に実行し、Telegram deliveryをnon-blocking fire-and-forgetにしている。RouterError時にも`accepted`を返す。
 
-したがって本STRUCTUREはcurrent sourceを事実として記載し、`pipeline.ts`を「Telegram First実装済み」とは表記しない。vNextでの正式修正Targetは`VNEXT_DESIGN_DELTA.md` D-001を正とする。
+vNext Branchでは`src/ingest/vnext-pipeline.ts`がTelegram/provider commitをLedgerへ`TELEGRAM_COMMITTED`として確定してからDerived Indexを書く順序を実装した。ただしLegacy `/ingest` routeはまだこのCoordinatorへ接続していないため、current Runtimeの差分は解消済み扱いにしない。
+
+正式修正Targetと進捗は`VNEXT_DESIGN_DELTA.md` D-001を正とする。
 
 ## 5. vNext Branch Document Authority
 
@@ -165,35 +199,52 @@ README.md
 - `VNEXT_SALES_CONTROL_PLANE_CONTRACT.md` — external sales/control-plane boundary
 - `VNEXT_DECISION_LOG_2026-10-02.md` — append-only turn decisions
 
-## 6. vNext Target Source Navigation
+## 6. vNext Source Navigation
 
-これは**Target Designであり、まだ存在するSource treeではない**。
+第一実装Sliceとして次が実在する。
+
+```text
+src/control/
+├── operation-ledger.ts
+├── operation-ledger.test.ts
+├── postgres-operation-ledger.ts
+└── postgres-operation-ledger.test.ts
+
+src/ingest/
+├── hash.ts
+├── vnext-pipeline.ts
+└── vnext-pipeline.test.ts
+
+migrations/
+└── 0001_vnext_operation_ledger.sql
+```
+
+Target全体は引き続き以下で、未実装Directoryを空で量産しない。
 
 ```text
 src/
-├── api/{native,control,admin}
-├── auth/
-├── control-store/
-├── ledger/
-├── registry/
-├── routing/
-├── scheduler/
-├── providers/telegram/{hosted,local}
-├── events/
-├── objects/
-├── manifests/
-├── integrity/
-├── replicas/
-├── search/
-├── reconcile/
-├── cache/
-├── protocols/{s3,webdav}
-├── observability/
-├── operator/
-└── legacy/
+├── api/{native,control,admin}              # target / pending
+├── auth/                                   # target / pending
+├── control/                                # foundation started
+├── registry/                               # target / pending
+├── routing/                                # target / pending
+├── scheduler/                              # target / pending
+├── providers/telegram/{hosted,local}       # target / pending
+├── ingest/vnext-pipeline                   # foundation implemented, runtime wiring pending
+├── objects/                                # target / pending
+├── manifests/                              # target / pending
+├── integrity/                              # target / pending
+├── replicas/                               # target / pending
+├── search/                                 # target / pending
+├── reconcile/                              # target / pending
+├── cache/                                  # current cache exists; vNext object cache pending
+├── protocols/{s3,webdav}                   # target / pending
+├── observability/                          # target / pending
+├── operator/                               # target / pending
+└── legacy/                                 # target / pending
 ```
 
-実装時に空DirectoryやInterfaceだけを先行量産しない。server-coreのReuse/Module条件を満たす単位だけ物理分離する。
+server-coreのReuse/Module条件を満たす単位だけ物理分離する。
 
 ## 7. External Component Boundary
 
@@ -216,10 +267,28 @@ License不明RepoやNo-License RepoはDesign比較だけに使い、Code copy/ve
 - Initial vNext Provider/Group/Botはcurrentと隔離する。
 - Runtime値は実測なしにcarry-forwardしない。
 - Deploy / Runtime switch / Provider resource mutationはMaster承認境界。
+- First correctness foundationはRuntime未接続。PostgreSQL client wiring、migration execution、provider adapter、HTTP route接続は別Gate。
 
-## 9. Documentation Gate
+## 9. Verification
 
-この更新で今回のGateは以下を満たす。
+First correctness foundation implementation SHA:
+
+`2882598210f43001c9a777416369c5bb9b6106bf`
+
+GitHub Actions `TGS CI` run #39:
+
+```text
+RESULT=SUCCESS
+BUILD=PASS
+NEW_LEDGER_TESTS=PASS
+POSTGRES_ADAPTER_CONTRACT_TESTS=PASS
+VNEXT_INGEST_TESTS=PASS
+EXISTING_STORAGE_TESTS=PASS
+```
+
+The first CI attempt exposed a runtime-config coupling because `vnext-pipeline` imported hash logic through `receipts.ts`. `computeHash` was extracted to the secret-free `ingest/hash.ts` Pure Part, then run #39 passed. This is a correctness/architecture fix, not a hidden test bypass.
+
+## 10. Documentation Gate
 
 ```text
 README_UPDATE_REQUIRED=YES
@@ -228,4 +297,4 @@ DESIGN_DELTA_REQUIRED=YES
 SYSTEM_DOCUMENT_REQUIRED=YES
 ```
 
-Current source navigationとTarget Designを混在させず、Current / Baseline / Delta / Targetを別Authorityとして追跡する。
+Current source navigationとTarget Designを混在させず、Current / Baseline / Delta / Target / Implemented Sliceを別Authorityとして追跡する。
