@@ -41,6 +41,7 @@ v1.5/currentを履歴消去で上書きせず、vNextで意図的に変えるArc
 | D-023 | current code paths expose upstream categories via internal responses | versioned safe external error contract + correlation ID | public API must not leak internals/secrets | legacy internal adapter can preserve safe codes where needed |
 | D-024 | no formal ambiguous provider ack state | `AMBIGUOUS_PROVIDER_ACK` + evidence-based reconcile | network timeout cannot prove non-delivery | no blind retry; old main unaffected |
 | D-025 | no S3/WebDAV contract | compatibility adapters over Native Core | adoption from standard tools/SDKs | adapters optional; Native API remains authority |
+| D-026 | physical Group identityはstatic JSON label/chat ID中心 | UUID `group_id` + stable logical `group_key` + unique Telegram `chat_id` + idempotent Group Catalog | verified 7 Group bootstrapをControl Storeへ安全に登録し、operator labelとDB identityを混同しない | old JSON/bootstrap labels remain import evidence; production migration未実行 |
 
 ## 3. Current Source Evidence
 
@@ -58,19 +59,37 @@ This conflicts with `DESIGN_DECISIONS.md` KB-2026-0004, which defines Telegram a
 
 vNext `src/ingest/vnext-pipeline.ts` implements Telegram/provider commit before derived index but is intentionally not wired to Legacy `/ingest` yet.
 
-### D-003 single limiter
+### D-003 hierarchical scheduler
 
-`src/telegram/ratelimiter.ts` owns one token count/queue and catches 429/retry_after. The good 429 behavior is retained, while resource hierarchy is added around it.
+`src/telegram/ratelimiter.ts` remains the Legacy single bucket. vNext adds separate scheduler primitives instead of mutating Legacy runtime:
 
-`src/routing/group-placement.ts` now adds measured Group selection without embedding guessed weights/thresholds. Full Provider→Bot→Group→Class→Tenant scheduler is still pending.
+- measured Group Placement;
+- measured Bot Selection;
+- Provider→Bot→Group→Class→Tenant hierarchical admission;
+- injected budget policy with atomic multi-scope acquisition;
+- starvation-resistant Work Queue with deterministic FIFO tie-break and injected age boost;
+- blocked tenant/class/group does not head-of-line block unrelated work;
+- Telegram `retry_after` is preserved as retryable backpressure metadata.
 
-### D-004 / D-005 durable routing registry
+Production weights/budgets remain benchmark-derived and are not hardcoded.
+
+### D-004 / D-005 / D-026 durable routing and group catalog
 
 `migrations/0003_vnext_routing_registry.sql` and `src/registry/postgres-routing-registry.ts` implement durable Group Pool / Group / Route / Topic Generation state. Successor generation reservation is idempotent and competing reservations are serialized by PostgreSQL state/lock behavior. Activation seals the old generation and makes the successor active.
 
-Real PostgreSQL integration tests now validate reserve/replay/competing reservation/activation/seal/thread mismatch behavior.
+`migrations/0006_vnext_group_catalog.sql` plus `src/registry/postgres-group-catalog.ts` add:
 
-### D-006 / D-007 provider/bot pool foundation
+- stable logical `group_key` separated from UUID `group_id`;
+- deterministic backfill key for pre-0006 rows;
+- unique `group_key` and unique Telegram `chat_id`;
+- idempotent Group Pool registration;
+- idempotent Group registration with physical-identity mismatch rejection;
+- explicit Pool/Group activation;
+- registration cannot insert directly as `ACTIVE` and bypass VERIFYING/STANDBY lifecycle.
+
+Real PostgreSQL integration tests validate routing reserve/replay/concurrency/activation plus Group Catalog register/replay/activation and duplicate Telegram chat rejection.
+
+### D-006 / D-007 provider/bot pool and credential boundary
 
 `migrations/0005_vnext_provider_bot_registry.sql` plus `src/providers/{provider-registry,postgres-provider-registry}.ts` implement:
 
@@ -82,7 +101,11 @@ Real PostgreSQL integration tests now validate reserve/replay/competing reservat
 - cooldown / last healthy / error evidence;
 - eligible Bot Slot lookup excluding inactive/cooldown resources.
 
-Concrete Hosted/Local runtime provider selection is not wired yet.
+`src/providers/credential-resolver.ts` resolves opaque `env:NAME` references only at the runtime boundary. `hosted-bot-sender-resolver.ts` constructs Hosted sender functions from eligible slots without persisting raw Token values.
+
+`provider-pool-event-committer.ts` now follows an already-resolved durable Group/Topic binding, selects an eligible Bot for that exact Group from measured facts, applies hierarchical admission and records the actual selected Provider/Bot in durable receipt evidence.
+
+Local Bot API concrete provider and production runtime composition remain pending.
 
 ### D-008/D-009 current object transport
 
@@ -188,6 +211,8 @@ Legacy object manifests remain readable. New writes use vNext manifest after cut
 
 Current `tgs_groups.provider_id` / `bot_slot_id` remain present as compatibility/bootstrap fields while the new many-to-many Provider/Bot Pool registry is developed. Runtime authority is not switched merely because the new tables exist.
 
+`group_key` is additive. Existing rows receive deterministic `legacy:<uuid>` backfill values when migration 0006 is executed; no existing physical Telegram payload is moved.
+
 ## 7. Rollback Contract
 
 Before cutover:
@@ -210,15 +235,16 @@ Design commits are not implementation commits. `verified boundary` means the fea
 |---|---|---|---|
 | D-001 | `2882598210f43001c9a777416369c5bb9b6106bf` | TGS CI #39 SUCCESS | PARTIAL — `VNextIngestCoordinator` enforces Telegram commit before derived index; current `/ingest` intentionally not wired |
 | D-002 | `6ae1afd5c802548b08b16f03e50ee300cf099dd4` | TGS CI #50 SUCCESS | PARTIAL — durable Ledger/idempotency/PostgreSQL adapter/recovery query implemented; production DB driver/runtime wiring pending |
-| D-003 | `6aa9d26a488c590e7f0c8c078fa7a83d3bc8243c` | TGS CI #78 SUCCESS, revalidated #80 | PARTIAL — measured Group Placement implemented; full hierarchical scheduler pending |
-| D-004 | `2ee918ec0720385452c24603ee9d9b5c8d1fc68f` verified boundary + `791ef50db52351501bc551b2b039ffb370a93fcf` integration verification | old HEAD CI #76 SUCCESS; real PostgreSQL CI #77 SUCCESS | PARTIAL — durable Route/Group Pool/Group/Topic Generation exists and real DB semantics verified; runtime resolver wiring pending |
-| D-005 | `2ee918ec0720385452c24603ee9d9b5c8d1fc68f` verified boundary + `791ef50db52351501bc551b2b039ffb370a93fcf` | real PostgreSQL CI #77 SUCCESS | PARTIAL — durable routing + provisioning registry exists; production migration runner/driver pending |
-| D-006 | `ab6b48d7fc98e936082c228ed98377c774d01501` | TGS CI #79 SUCCESS, real PostgreSQL integration PASS | PARTIAL — Provider/Bot/Group assignment registry + cooldown implemented; runtime bot scheduler/failover pending |
-| D-007 | `ab6b48d7fc98e936082c228ed98377c774d01501` | TGS CI #79 SUCCESS | PARTIAL — capability/versioned Provider modes modeled; concrete Hosted/Local provider runtime pending |
+| D-003 | `23566775cf61049df6ee9d0a4e01d9b6dbd91d39` verified boundary | TGS CI #86 SUCCESS | PARTIAL — hierarchical admission, measured Bot selection, Work Queue and Provider Pool event commit path implemented; production runtime worker/budgets/benchmark pending |
+| D-004 | `cbba4f8be6f43fa81519a5726526d353f2daf5bd` verified boundary | TGS CI #97 SUCCESS + real PostgreSQL | PARTIAL — durable Route/Pool/Group/Generation + stable group_key catalog implemented; production Control Store population pending |
+| D-005 | `cbba4f8be6f43fa81519a5726526d353f2daf5bd` verified boundary | TGS CI #97 SUCCESS + real PostgreSQL | PARTIAL — durable routing/provisioning/group registration exists; production migration runner/driver pending |
+| D-006 | `23566775cf61049df6ee9d0a4e01d9b6dbd91d39` verified boundary | TGS CI #86 SUCCESS | PARTIAL — Provider/Bot registry + measured Bot event dispatch implemented; runtime composition/failover drill pending |
+| D-007 | `1ab058b37f95911bcbbfde6dd51e9d6f17c497a0` verified boundary | TGS CI #94 SUCCESS | PARTIAL — Hosted credential/sender boundary implemented and vNext Bot Tokens externally verified; Local provider/runtime composition pending |
 | D-012 | `791ef50db52351501bc551b2b039ffb370a93fcf` | TGS CI #77 SUCCESS + real PostgreSQL | PARTIAL — crash-safe Topic Provisioner and journal implemented; external API and real Telegram Topic E2E pending |
 | D-018 | `e6273fd3270a2293cb4a23fb191212511d558893` | TGS CI #80 SUCCESS | PARTIAL — default-off isolated runtime lifecycle gate implemented; canonical `/v1` HTTP API not implemented |
 | D-022 | `e6273fd3270a2293cb4a23fb191212511d558893` | TGS CI #80 SUCCESS | PARTIAL — injected readiness contract exists; OpenMetrics/live/capabilities/admin surfaces pending |
-| D-024 | `6ae1afd5c802548b08b16f03e50ee300cf099dd4` + `791ef50db52351501bc551b2b039ffb370a93fcf` | TGS CI #50 / #77 SUCCESS | PARTIAL — no-blind-retry/evidence reconciliation plus Topic create ambiguity barrier implemented; concrete Telegram evidence runtime/E2E pending |
+| D-024 | `23566775cf61049df6ee9d0a4e01d9b6dbd91d39` verified boundary | TGS CI #86 SUCCESS | PARTIAL — no-blind-retry/evidence reconciliation plus Telegram 429 retry-after propagation implemented; real send/failure drill pending |
+| D-026 | `cbba4f8be6f43fa81519a5726526d353f2daf5bd` | TGS CI #97 SUCCESS + real PostgreSQL | PARTIAL — stable logical Group Catalog implemented; seven verified Telegram Groups are not yet populated into production Control Store |
 | Other deltas | PENDING | PENDING | NOT_IMPLEMENTED or design-only |
 
 Current implemented vNext foundation files include:
@@ -226,35 +252,44 @@ Current implemented vNext foundation files include:
 - `src/control/operation-ledger.ts`
 - `src/control/postgres-operation-ledger.ts`
 - `src/ingest/vnext-pipeline.ts`
+- `src/providers/credential-resolver.ts`
 - `src/providers/provider-receipt-store.ts`
 - `src/providers/postgres-provider-receipt-store.ts`
 - `src/providers/provider-registry.ts`
 - `src/providers/postgres-provider-registry.ts`
+- `src/providers/telegram/hosted-bot-sender-resolver.ts`
 - `src/providers/telegram/hosted-event-committer.ts`
+- `src/providers/telegram/provider-pool-event-committer.ts`
 - `src/reconcile/operation-reconciler.ts`
 - `src/reconcile/receipt-evidence-resolver.ts`
 - `src/reconcile/reconciliation-worker.ts`
+- `src/registry/postgres-group-catalog.ts`
 - `src/registry/postgres-routing-registry.ts`
 - `src/registry/topic-provisioning-journal.ts`
 - `src/registry/postgres-topic-provisioning-journal.ts`
 - `src/registry/topic-provisioner.ts`
 - `src/routing/group-placement.ts`
+- `src/routing/postgres-route-resolver.ts`
+- `src/scheduler/bot-selection.ts`
+- `src/scheduler/hierarchical-admission.ts`
+- `src/scheduler/work-queue.ts`
 - `src/runtime/vnext-runtime.ts`
 - `migrations/0001_vnext_operation_ledger.sql`
 - `migrations/0002_vnext_provider_receipts.sql`
 - `migrations/0003_vnext_routing_registry.sql`
 - `migrations/0004_vnext_topic_provision_attempts.sql`
 - `migrations/0005_vnext_provider_bot_registry.sql`
+- `migrations/0006_vnext_group_catalog.sql`
 
 The implementation deliberately does not alter current main/runtime, current Bot/Group resources, or the Legacy HTTP route wiring.
 
 ## 9. Verification Boundary after 2026-10-02 continuation
 
-Latest verified Source before this Documentation update:
+Latest verified Source implementation boundary:
 
-`e6273fd3270a2293cb4a23fb191212511d558893`
+`cbba4f8be6f43fa81519a5726526d353f2daf5bd`
 
-`TGS CI` run #80: SUCCESS.
+`TGS CI` run #97: SUCCESS.
 
 Verified:
 
@@ -264,9 +299,14 @@ UNIT_CONTRACT_REGRESSION=PASS
 REAL_POSTGRES_INTEGRATION=PASS
 ROUTING_CONCURRENCY=PASS
 TOPIC_PROVISION_DURABILITY=PASS
+GROUP_CATALOG=PASS
 GROUP_PLACEMENT=PASS
 PROVIDER_BOT_REGISTRY=PASS
+SCHEDULER=PASS
+CREDENTIAL_RESOLVER=PASS
 VNEXT_RUNTIME_GATE=PASS
+TELEGRAM_BOOTSTRAP_GROUPS=7/7 CREATED+VERIFIED
+TELEGRAM_BOOTSTRAP_BINDINGS=14/14 PASS
 ```
 
 Not verified / not implemented:
@@ -274,9 +314,10 @@ Not verified / not implemented:
 ```text
 PRODUCTION_POSTGRES_DRIVER=NOT_IMPLEMENTED
 PRODUCTION_MIGRATION_EXECUTION=NOT_EXECUTED
-PROVIDER_BOT_RUNTIME_DISPATCH=NOT_IMPLEMENTED
+VNEXT_GROUP_REGISTRY_POPULATION=NOT_EXECUTED
+VNEXT_ROUTE_ACTIVATION=NOT_EXECUTED
 VNEXT_HTTP_V1=NOT_IMPLEMENTED
-REAL_TELEGRAM_VNEXT_E2E=NOT_EXECUTED
+REAL_TELEGRAM_VNEXT_SEND_E2E=NOT_EXECUTED
 BENCHMARK=NOT_EXECUTED
 MAIN_MERGE=NO
 DEPLOY=NO

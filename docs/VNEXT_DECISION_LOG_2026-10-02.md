@@ -396,3 +396,13 @@ Still not completed:
 - Object/Manifest v2, replication/cache, S3/WebDAV, security/release/handover/cutover.
 
 Safety state remains: main merge NO, deploy NO, runtime switch NO, current Bot/Group mutation NONE, new Telegram resource creation NONE, Secret change NONE.
+
+## 2026-10-02 23:xx JST — vNext Telegram bootstrap verified / durable Group Catalog
+
+- Master-side read-only Telegram verification completed: 7/7 Forum Groups and 14/14 Bot×Group bindings passed title/forum/admin/manage-topics/delete checks. Telegram mutation was NONE.
+- Bot identities were verified as `@TGS_VN_BOT_A_bot` / ID `8801764661` and `@TGS_VN_BOT_B_bot` / ID `8199241049`; raw Bot Tokens remain outside Git/DB/Notion.
+- Stable logical Group identity is now `group_key`; PostgreSQL `group_id` remains UUID. `TEST_ONLY` is treated as a usage policy, not a durable lifecycle state.
+- `migrations/0006_vnext_group_catalog.sql` and `PostgresGroupCatalog` implement unique `group_key` / Telegram `chat_id`, idempotent Pool/Group registration, explicit activation and direct-ACTIVE registration rejection.
+- Source commit `cbba4f8be6f43fa81519a5726526d353f2daf5bd` passed `TGS CI` run #97 including real PostgreSQL integration. Bootstrap documentation commit `f2e09709b4aad325b22f0c4b1b25a445a2b9ef8e` passed run #98.
+- The seven verified Telegram Groups are not yet populated or activated in a production Control Store. Production PostgreSQL driver/migration execution, route activation, real Telegram send E2E and benchmark remain pending.
+- Safety boundary: main merge NO / deploy NO / runtime switch NO / production migration NO / route activation NO / current main Bot/Group mutation NONE.

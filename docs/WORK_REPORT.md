@@ -162,3 +162,15 @@
 - **現行影響:** main変更なし / Mergeなし / Deployなし / Runtime切替なし / current Bot・Group変更なし / new Telegram resource作成なし / Secret変更なし。
 - **未完:** production PostgreSQL driver/connection pool、production migration execution/rollback、Provider/Bot runtime scheduler、concrete Hosted/Local provider dispatch、`/v1` API、実Telegram vNext E2E、Benchmark、Object/Manifest v2、Replica/Cache、S3/WebDAV、Security/License Release Gate、Handover、Cutover承認。
 - **次回作業:** Productionへ触れず、Concrete PostgreSQL driver/runtime compositionをBranch内で実装可能な形にし、その後Provider/Bot scheduler/dispatchと`/v1` isolated APIへ接続する。依存追加でlockfile更新が必要な場合は再現可能なpackage更新手順を使い、推測編集しない。
+
+
+### 2026-10-02 23:xx JST（vNext Telegram Bootstrap検証・Durable Group Catalog）
+
+- **作業内容:** Masterが作成したvNext隔離Forum Group 7個をBot A/B両方からread-onlyで検証し、全14 bindingのTitle/Forum/Admin/Topic管理/Delete権限を確認。続けて、operator向け論理Group名とPostgreSQL UUIDを分離するDurable Group Catalogを実装・実DB検証し、Bootstrap文書を実Evidenceへ同期した。
+- **変更ファイル:** `migrations/0006_vnext_group_catalog.sql` / `src/registry/postgres-group-catalog.ts` / `src/registry/postgres-group-catalog.test.ts` / `src/registry/postgres-group-catalog.integration.test.ts` / `package.json` / `docs/VNEXT_BOOTSTRAP_TOPOLOGY.md` / `README.md` / `docs/STRUCTURE.md` / `docs/VNEXT_DESIGN_DELTA.md` / `docs/VNEXT_DECISION_LOG_2026-10-02.md` / `docs/WORK_REPORT.md`。
+- **Telegram検証:** 7/7 Group created+verified、Bot A/B×7=14/14 PASS。Bot A=`@TGS_VN_BOT_A_bot` / ID `8801764661`、Bot B=`@TGS_VN_BOT_B_bot` / ID `8199241049`。検証CommandによるTelegram mutationはNONE。Raw TokenはGit/DB/Notionへ保存していない。
+- **Group Catalog:** `group_key`をstable logical identity、`group_id`をUUID DB identityとして分離。`group_key` / `telegram_chat_id`をunique化し、Pool/Group registrationをidempotent化。Registrationから直接ACTIVEへ飛ばせず、明示activationを要求する。`TEST_ONLY`はUsage PolicyでありLifecycle Stateではないことを正本へ固定。
+- **検証:** Source commit `cbba4f8be6f43fa81519a5726526d353f2daf5bd` はTGS CI #97 SUCCESS（npm ci / npm test / real PostgreSQL integration PASS）。Bootstrap docs commit `f2e09709b4aad325b22f0c4b1b25a445a2b9ef8e` はCI #98 SUCCESS。
+- **現行影響:** main変更なし / Mergeなし / Deployなし / Runtime切替なし / Production migrationなし / Route activationなし / current main Bot・Group変更なし。
+- **未完:** production PostgreSQL driver/connection pool、production migration/rollback rehearsal、verified 7 Groupのactual Control Store population、Pool assignment/activation、real Telegram send E2E、`/v1` API、Benchmark。
+- **次回作業:** Productionへ触れず、Group Catalogを利用するgeneric bootstrap/control-plane API境界またはproduction PostgreSQL compositionをBranch内で実装し、actual Registry populationはその安全Gateが揃ってから行う。

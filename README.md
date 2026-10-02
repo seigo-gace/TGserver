@@ -42,7 +42,7 @@ Correctness / Reconciliation:
 - evidence-based `OperationReconciler`
 - receipt/evidence resolver + Reconciliation Worker foundation
 
-Durable Routing / Provisioning:
+Durable Routing / Provisioning / Group Catalog:
 
 - PostgreSQL Routing Registry (`migrations/0003_vnext_routing_registry.sql`)
 - Route → Group Pool → Group → Topic Generationのdurable state
@@ -54,6 +54,10 @@ Durable Routing / Provisioning:
 - ambiguous provider outcomeはblind retryせず停止
 - Telegram Topic作成済み・DB activation失敗時はactivation-only retry
 - `TopicProvisioner` unit/contract test
+- `migrations/0006_vnext_group_catalog.sql`でstable `group_key`を追加
+- one Telegram `chat_id` = one durable Group recordをDB unique indexで強制
+- `PostgresGroupCatalog`でPool/Groupのidempotent registrationとexplicit activationを実装
+- registration時に`ACTIVE`を直接指定してverification lifecycleを飛ばすことは禁止
 
 Placement / Provider-Bot Pool / Scheduler:
 
@@ -73,13 +77,17 @@ Placement / Provider-Bot Pool / Scheduler:
 - FIFO + injected age boostのstarvation-resistant Work Queue
 - blocked tenant/class/groupが無関係Workをhead-of-line blockしないQueue scan
 
-Credential Runtime Wiring:
+Credential / Telegram Bootstrap:
 
 - `EnvironmentCredentialResolver`で`env:NAME` opaque refのみを解決
 - `HostedBotApiTextSenderResolver`でHosted Bot sender生成をSecret resolver / transport factory境界へ分離
 - `.env.example`には`TGS_VNEXT_BOT_A_TOKEN` / `TGS_VNEXT_BOT_B_TOKEN`の空Keyとopaque refだけを記載
 - Server実Secret値はGit / PostgreSQL / Notion / Locatorへ保存しない
 - vNext Bot A/Bの実TokenはVPS側へ登録済み、Telegram `getMe`で両方verify済み。Legacy `TELEGRAM_BOT_TOKEN`は変更していない
+- vNext 7 Forum Supergroupは作成済み
+- Bot A/B × 7 Group = 14 bindingすべてでTitle / Forum / Admin / Topic管理 / Delete権限をread-only実測しPASS
+- Group chat IDと論理keyは`docs/VNEXT_BOOTSTRAP_TOPOLOGY.md`にBootstrap Evidenceとして記録
+- Telegram resource verificationは完了したが、Control Store Registry population / route activation / production traffic切替は未実行
 
 Runtime Isolation Foundation:
 
@@ -101,8 +109,10 @@ GitHub Actionsではephemeral PostgreSQL 16を起動し、Unit/Regressionに加�
 - generation activation / old generation seal / thread-id mismatch rejection
 - Topic Provision JournalのNOT_COMMITTED retry / CREATED evidence / reconciliation candidate
 - Provider/Bot capability・activation・Group assignment・cooldown exclusion
+- logical `group_key` registration / replay / explicit activation
+- duplicate Telegram `chat_id`のdurable registration拒否
 
-直近Documentation同期前Source SHA `1ab058b37f95911bcbbfde6dd51e9d6f17c497a0` はGitHub Actions `TGS CI` run #94でSUCCESS。`npm ci` / `npm test` / PostgreSQL registry integrationを含むJob全体がPASSしています。
+Source commit `cbba4f8be6f43fa81519a5726526d353f2daf5bd` はGitHub Actions `TGS CI` run #97でSUCCESS。`npm ci` / `npm test` / PostgreSQL integrationを含むJob全体がPASSしています。
 
 #### vNextでまだ未完のもの
 
@@ -110,17 +120,18 @@ GitHub Actionsではephemeral PostgreSQL 16を起動し、Unit/Regressionに加�
 
 - production用Concrete PostgreSQL client/connection pool wiring
 - production migration execution / rollback rehearsal
+- verified 7 Group / 2 BotをControl Storeへ登録するactual bootstrap execution
+- Group Pool割当とRegistry activation
 - Provider/Bot Pool sender factoryのactual Hosted Bot API runtime composition
 - Local Bot API concrete provider
 - concrete Telegram Topic Creator / Evidence ResolverのProvider Pool接続
 - benchmarkからGroup/Bot/Schedulerのweight・threshold・budgetを確定
 - canonical `/v1` Native/Data/Control/Admin HTTP API
 - Object/Manifest v2、Replica/Self-heal、L1/L2 Cache、S3/WebDAV adapter
-- isolated vNext 7 Forum Groupの実resource bootstrap
 - 実Telegram vNext send/E2E / failure injection / recovery drill / benchmark
 - Security/License Release Gate / Handover / cutover approval
 
-main merge / Deploy / Runtime switch / 現行Bot・Group変更は行っていません。vNext専用Bot Secret登録だけをMaster承認のもとVPS側で行い、Draft PR #8でSourceを隔離して検証しています。
+main merge / Deploy / Runtime switch / 現行Bot・Group変更は行っていません。vNext専用Bot Secret登録と隔離Forum Group作成・read-only capability確認だけをMaster操作境界で実施し、Draft PR #8でSourceを隔離して検証しています。
 
 ## はじめに (主要ドキュメント)
 
@@ -174,9 +185,9 @@ TGS_ALLOW_HOST_START=1 npm run dev
 
 以下はcurrent実装の互換境界です。vNext CoreではConsumer固有モデルを汎用Tenant / Namespace / Routeへ置き換えるTarget Designですが、完成・Migration承認前にcurrent経路を削除しません。
 
-`TELEGRAM_APP_STORAGE_CHAT_ID` は現行ユーザ向けストレージ専用 private Forum グループ ID です。システムログ用の `TELEGRAM_CHAT_ID`（G001 等）とは用途が異なり、severity topic や ingest レーンとは混在させません。現行User Storage経路では `UserStorageService` がこの環境変数を参照します。
+`TELEGRAM_APP_STORAGE_CHAT_ID` は現行ユーザ向けストレージ専用 private Forum グループ ID です。システムログ用の `TELEGRAM_CHAT_ID`（G001 等）とは用途が異なり、severity topic や ingestレーンとは混在させません。現行User Storage経路では`UserStorageService`がこの環境変数を参照します。
 
-現行ユーザストレージは **1 Telegram forum topic = 1 user** をコードで強制します。topic 名は `sha256(userId)` 由来（`U-<先頭16hex>`）で `UserStorageService` が作成・Redis にマッピングします。`storage-registry.json` は system log / ingest 用であり、現行ユーザストレージの topic 解決には使いません。
+現行ユーザストレージは **1 Telegram forum topic = 1 user** をコードで強制します。topic名は`sha256(userId)`由来（`U-<先頭16hex>`）で`UserStorageService`が作成・Redisにマッピングします。`storage-registry.json`はsystem log / ingest用であり、現行ユーザストレージのtopic解決には使いません。
 
 * `.env`ファイルはGitリポジトリに含めないでください。
 * Bot Token、APIキー、SSH秘密鍵などの機密情報をコード、ログ、KB（知識ベース）に直接記述しないでください。
