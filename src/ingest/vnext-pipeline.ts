@@ -1,4 +1,4 @@
-import { computeHash } from "./receipts";
+import { computeHash } from "./hash";
 import {
   hashOperationRequest,
   IdempotencyConflictError,
