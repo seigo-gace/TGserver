@@ -19,7 +19,12 @@ test("dedicated runtime projects use unique routes and stay within group capacit
   assert.equal(registry.projects.P005.name, "debug-ai-kb");
   assert.equal(registry.projects.P006.name, "deterministic-japanese-parser-mcp");
   assert.equal(registry.projects.P010.name, "development-log");
+  assert.equal(registry.projects.P010.topic_name, "10-Development");
   assert.equal(registry.projects.P011.name, "system-log");
+  assert.equal(registry.projects.P011.topic_name, "11-SystemLog");
+  assert.equal(registry.projects.P007, undefined);
+  assert.equal(registry.projects.P008, undefined);
+  assert.equal(registry.projects.P009, undefined);
   assert.equal(new Set(group.projects).size, group.projects.length);
   assert.ok(group.projects.length <= group.capacity.max_projects);
 });
