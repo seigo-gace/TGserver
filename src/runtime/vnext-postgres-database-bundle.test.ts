@@ -9,7 +9,7 @@ import { PostgresTenantControlRegistry } from "../registry/tenant-control-regist
 import { PostgresVNextObjectStore } from "../storage/postgres-object-store";
 import { PostgresVNextObjectReplicaStore } from "../storage/postgres-object-replica-store";
 import { PostgresReplicaRepairAttemptJournal } from "../storage/postgres-replica-repair-attempt-journal";
-import { createVNextPostgresDatabaseBundle } from "./vnext-postgres-database-bundle";
+import { composeVNextPostgresDatabaseBundle } from "./vnext-postgres-database-bundle";
 import { VNextPostgresRuntime } from "./vnext-postgres-runtime";
 
 class FakePool implements PgPoolLike {
@@ -36,20 +36,20 @@ class FakePool implements PgPoolLike {
   }
 }
 
-test("database bundle constructs all durable stores from one runtime adapter without I/O", async () => {
+test("database bundle reuses one SQL adapter across existing control plane and data stores without I/O", async () => {
   const pool = new FakePool();
-  const runtime = new VNextPostgresRuntime(new PostgresPoolAdapter(pool), "/not-used/migrations");
-  const bundle = createVNextPostgresDatabaseBundle(runtime);
+  const sql = new PostgresPoolAdapter(pool);
+  const runtime = new VNextPostgresRuntime(sql, "/not-used/migrations");
+  const bundle = composeVNextPostgresDatabaseBundle(sql, { credentialPepper: "test-pepper" });
 
-  assert.equal(bundle.runtime, runtime);
   assert.equal(bundle.sql, runtime.sql);
   assert.equal(pool.queries.length, 0);
 
-  assert.ok(bundle.operationLedger instanceof PostgresOperationLedger);
-  assert.ok(bundle.credentials instanceof PostgresApiCredentialStore);
-  assert.ok(bundle.providers instanceof PostgresProviderBotRegistry);
-  assert.ok(bundle.tenants instanceof PostgresTenantControlRegistry);
-  assert.ok(bundle.routing instanceof PostgresRoutingRegistry);
+  assert.ok(bundle.control.operationLedger instanceof PostgresOperationLedger);
+  assert.ok(bundle.control.credentialStore instanceof PostgresApiCredentialStore);
+  assert.ok(bundle.control.providerRegistry instanceof PostgresProviderBotRegistry);
+  assert.ok(bundle.control.tenantControl instanceof PostgresTenantControlRegistry);
+  assert.ok(bundle.control.routingRegistry instanceof PostgresRoutingRegistry);
   assert.ok(bundle.objects instanceof PostgresVNextObjectStore);
   assert.ok(bundle.replicas instanceof PostgresVNextObjectReplicaStore);
   assert.ok(bundle.replicaRepairAttempts instanceof PostgresReplicaRepairAttemptJournal);
