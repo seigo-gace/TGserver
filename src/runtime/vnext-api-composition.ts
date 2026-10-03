@@ -2,6 +2,7 @@ import {
   V1AdminApi,
   V1AdminAuthorizer,
   V1BootstrapControl,
+  V1TopicProvisionControl,
 } from "../api/v1-admin";
 import {
   V1ControlApi,
@@ -44,6 +45,7 @@ export type VNextApiCompositionInput = {
   controlAuthorizer: V1ControlAuthorizer;
   adminAuthorizer: V1AdminAuthorizer;
   bootstrapControl: V1BootstrapControl;
+  topicControl?: V1TopicProvisionControl;
   tenantControl: V1TenantControl;
   routeControl: V1RouteControl;
   replicaTargetControl?: V1ReplicaTargetControl;
@@ -58,8 +60,8 @@ export type VNextApiCompositionInput = {
  * This function owns no secrets, sockets, database pools, or Express listening
  * side effects. In particular, Event and Object APIs both receive the same
  * GatedVNextRuntime, so a mounted router cannot bypass the default-OFF runtime
- * gate by calling the raw Object runtime directly. Admin bootstrap is also only
- * registration: verification and activation remain explicit later gates.
+ * gate by calling the raw Object runtime directly. Bootstrap remains
+ * registration-only; topic provisioning is a separate explicit admin action.
  */
 export function composeVNextApiBundle(input: VNextApiCompositionInput): V1ApiBundle {
   return {
@@ -73,7 +75,7 @@ export function composeVNextApiBundle(input: VNextApiCompositionInput): V1ApiBun
       input.credentials,
       input.replicaTargetControl,
     ),
-    admin: new V1AdminApi(input.adminAuthorizer, input.bootstrapControl),
+    admin: new V1AdminApi(input.adminAuthorizer, input.bootstrapControl, input.topicControl),
     operational: new V1OperationalApi(input.runtime, input.capabilities),
     maxObjectBytes: input.maxObjectBytes,
   };

@@ -5,9 +5,15 @@ import {
   VNextBootstrapRegistration,
 } from "../registry/vnext-bootstrap";
 import { GroupCatalogConflictError } from "../registry/postgres-group-catalog";
+import { ActiveRouteBinding } from "../registry/postgres-routing-registry";
+import {
+  ProvisionTopicInput,
+  TopicProvisioningConflictError,
+} from "../registry/topic-provisioner";
+import { ProviderDeliveryError } from "../providers/provider-errors";
 import { ProviderRegistryConflictError, ProviderMode } from "../providers/provider-registry";
 
-export type V1AdminAction = "bootstrap:register";
+export type V1AdminAction = "bootstrap:register" | "topic:provision";
 
 export class V1AdminAuthorizationError extends Error {
   constructor(public readonly code: "ADMIN_UNAUTHORIZED" | "ADMIN_FORBIDDEN") {
@@ -25,6 +31,10 @@ export interface V1AdminAuthorizer {
 
 export interface V1BootstrapControl {
   register(plan: VNextBootstrapPlan): Promise<VNextBootstrapRegistration>;
+}
+
+export interface V1TopicProvisionControl {
+  provision(input: ProvisionTopicInput): Promise<ActiveRouteBinding>;
 }
 
 export type V1AdminResponse = {
@@ -45,6 +55,11 @@ function list(value: unknown, code: string): Record<string, unknown>[] {
 function text(value: unknown, code: string): string {
   if (typeof value !== "string" || !value.trim()) throw new Error(code);
   return value.trim();
+}
+
+function optionalText(value: unknown, code: string): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  return text(value, code);
 }
 
 function mode(value: unknown): ProviderMode {
@@ -82,6 +97,17 @@ function plan(body: unknown): VNextBootstrapPlan {
   };
 }
 
+function topicInput(body: unknown): ProvisionTopicInput {
+  const input = record(body, "TOPIC_PROVISION_BODY_INVALID");
+  return {
+    routeId: text(input.route_id, "ROUTE_ID_REQUIRED"),
+    groupId: text(input.group_id, "GROUP_ID_REQUIRED"),
+    reservationKey: text(input.reservation_key, "RESERVATION_KEY_REQUIRED"),
+    topicName: text(input.topic_name, "TOPIC_NAME_REQUIRED"),
+    topicGenerationId: optionalText(input.topic_generation_id, "TOPIC_GENERATION_ID_REQUIRED"),
+  };
+}
+
 function registrationBody(value: VNextBootstrapRegistration): Record<string, unknown> {
   return {
     status: "registered_verifying",
@@ -112,6 +138,17 @@ function registrationBody(value: VNextBootstrapRegistration): Record<string, unk
   };
 }
 
+function topicBody(value: ActiveRouteBinding): Record<string, unknown> {
+  return {
+    status: "topic_generation_activated",
+    route_id: value.routeId,
+    group_id: value.groupId,
+    generation: value.generation,
+    message_thread_id: value.messageThreadId,
+    activation_performed: true,
+  };
+}
+
 function errorResponse(error: unknown): V1AdminResponse {
   if (error instanceof V1AdminAuthorizationError) {
     return {
@@ -119,10 +156,16 @@ function errorResponse(error: unknown): V1AdminResponse {
       body: { status: "rejected", code: error.code },
     };
   }
+  if (error instanceof ProviderDeliveryError) {
+    return error.certainty === "NOT_COMMITTED"
+      ? { statusCode: 503, body: { status: "not_committed", code: error.code } }
+      : { statusCode: 409, body: { status: "uncertain", code: error.code } };
+  }
   if (
     error instanceof VNextBootstrapPlanError
     || error instanceof GroupCatalogConflictError
     || error instanceof ProviderRegistryConflictError
+    || error instanceof TopicProvisioningConflictError
   ) {
     return { statusCode: 409, body: { status: "rejected", code: error.code } };
   }
@@ -132,11 +175,11 @@ function errorResponse(error: unknown): V1AdminResponse {
   return { statusCode: 500, body: { status: "failed", code: "INTERNAL_ERROR" } };
 }
 
-/** Registration-only Admin API. Verification/activation remain separate gates. */
 export class V1AdminApi {
   constructor(
     private readonly authorizer: V1AdminAuthorizer,
     private readonly bootstrap: V1BootstrapControl,
+    private readonly topics?: V1TopicProvisionControl,
   ) {}
 
   async registerBootstrap(
@@ -151,12 +194,30 @@ export class V1AdminApi {
       return errorResponse(error);
     }
   }
+
+  async provisionTopic(
+    authorization: string | undefined,
+    body: unknown,
+  ): Promise<V1AdminResponse> {
+    try {
+      await this.authorizer.authorize({ authorization, action: "topic:provision" });
+      if (!this.topics) throw new Error("TOPIC_PROVISION_CONTROL_UNAVAILABLE");
+      const activated = await this.topics.provision(topicInput(body));
+      return { statusCode: 201, body: topicBody(activated) };
+    } catch (error) {
+      return errorResponse(error);
+    }
+  }
 }
 
 export function createV1AdminRouter(api: V1AdminApi): Router {
   const router = Router();
   router.post("/admin/bootstrap/register", async (req, res) => {
     const result = await api.registerBootstrap(req.header("authorization") ?? undefined, req.body);
+    res.status(result.statusCode).json(result.body);
+  });
+  router.post("/admin/topics/provision", async (req, res) => {
+    const result = await api.provisionTopic(req.header("authorization") ?? undefined, req.body);
     res.status(result.statusCode).json(result.body);
   });
   return router;
