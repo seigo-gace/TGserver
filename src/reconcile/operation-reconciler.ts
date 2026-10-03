@@ -23,6 +23,8 @@ export interface ProviderEvidenceResolver {
   resolve(operation: OperationRecord): Promise<ProviderEvidence>;
 }
 
+export type OperationReconciliationCandidateSource = Pick<OperationLedger, "list">;
+
 export type ReconcileRunInput = {
   updatedBefore: string;
   limit?: number;
@@ -47,15 +49,20 @@ function requiredCode(value: string, fallback: string): string {
  * It never guesses provider outcome. Only explicit provider evidence may move an
  * uncertain operation to TELEGRAM_COMMITTED or FAILED_RETRYABLE. UNKNOWN leaves
  * the durable state untouched for a later pass.
+ *
+ * Candidate selection is injectable so production can scope this generic core
+ * to EVENT_INGEST only while Native Object operations use their dedicated
+ * recovery state machine.
  */
 export class OperationReconciler {
   constructor(
     private readonly ledger: OperationLedger,
     private readonly evidence: ProviderEvidenceResolver,
+    private readonly candidates: OperationReconciliationCandidateSource = ledger,
   ) {}
 
   async runOnce(input: ReconcileRunInput): Promise<ReconcileRunResult> {
-    const candidates = await this.ledger.list({
+    const candidates = await this.candidates.list({
       states: ["DELIVERING", "AMBIGUOUS_PROVIDER_ACK"],
       updatedBefore: input.updatedBefore,
       limit: input.limit ?? 100,
