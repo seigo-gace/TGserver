@@ -56,6 +56,51 @@ class FakeObjectStore {
   }
 }
 
+class FakePutIntentStore {
+  reservations: Array<{
+    operationId: string;
+    objectId: string;
+    version: number;
+    expectedChunks: number;
+    logicalBytes: number;
+    sha256: string;
+    layout: "direct" | "chunked";
+  }> = [];
+
+  async reservePut(input: {
+    operationId: string;
+    objectId: string;
+    version: number;
+    expectedChunks: number;
+    logicalBytes: number;
+    sha256: string;
+    encryption: { profile: string; keyId?: string };
+    layout: "direct" | "chunked";
+  }) {
+    this.reservations.push({
+      operationId: input.operationId,
+      objectId: input.objectId,
+      version: input.version,
+      expectedChunks: input.expectedChunks,
+      logicalBytes: input.logicalBytes,
+      sha256: input.sha256,
+      layout: input.layout,
+    });
+    return {
+      operationId: input.operationId,
+      kind: "OBJECT_PUT" as const,
+      objectId: input.objectId,
+      version: input.version,
+      expectedChunks: input.expectedChunks,
+      logicalBytes: input.logicalBytes,
+      sha256: input.sha256,
+      encryption: input.encryption,
+      layout: input.layout,
+      createdAt: "2026-10-03T00:00:00.000Z",
+    };
+  }
+}
+
 class FakeChunkJournal {
   private readonly attempts = new Map<string, ObjectChunkAttempt>();
   ambiguousCount = 0;
@@ -138,6 +183,7 @@ class FakeChunkJournal {
 function makeCoordinator(transport: HostedTelegramObjectTransport) {
   const ledger = new InMemoryOperationLedger();
   const store = new FakeObjectStore();
+  const intents = new FakePutIntentStore();
   const chunks = new FakeChunkJournal();
   const uploads: Buffer[] = [];
   const wrapped: HostedTelegramObjectTransport = {
@@ -153,6 +199,7 @@ function makeCoordinator(transport: HostedTelegramObjectTransport) {
     { async resolve() { return destination; } },
     { async get() { return { objectId, tenantId: "tenant-a", namespaceId: "objects", routeKey: "object-lane" }; } },
     store,
+    intents,
     { async resolve() { return { slot, transport: wrapped }; } },
     chunks,
     {
@@ -160,7 +207,7 @@ function makeCoordinator(transport: HostedTelegramObjectTransport) {
       encryption: { profile: "none" },
     },
   );
-  return { coordinator, ledger, store, chunks, uploads };
+  return { coordinator, ledger, store, intents, chunks, uploads };
 }
 
 function baseTransport(upload: HostedTelegramObjectTransport["upload"]): HostedTelegramObjectTransport {
@@ -180,9 +227,9 @@ const request = {
   idempotencyKey: "idem-write-1",
 };
 
-test("object write chunks by verified provider capability and commits metadata only after Telegram receipts", async () => {
+test("object write persists immutable intent before chunk delivery and commits metadata only after Telegram receipts", async () => {
   let messageId = 10;
-  const { coordinator, store, uploads } = makeCoordinator(baseTransport(async (input) => ({
+  const { coordinator, store, intents, uploads } = makeCoordinator(baseTransport(async (input) => ({
     providerId: "hosted",
     botSlotId: "bot-a",
     chatId: input.chatId,
@@ -194,6 +241,10 @@ test("object write chunks by verified provider capability and commits metadata o
   assert.equal(result.status, "committed");
   assert.equal(result.duplicate, false);
   assert.deepEqual(uploads.map((item) => item.toString()), ["abc", "def"]);
+  assert.equal(intents.reservations.length, 1);
+  assert.equal(intents.reservations[0].expectedChunks, 2);
+  assert.equal(intents.reservations[0].logicalBytes, 6);
+  assert.equal(intents.reservations[0].layout, "chunked");
   assert.equal(store.staged?.layout, "chunked");
   assert.equal(store.staged?.chunks.length, 2);
   assert.equal(store.current?.version, 1);
@@ -202,7 +253,7 @@ test("object write chunks by verified provider capability and commits metadata o
 
 test("completed idempotency replay never sends Telegram data twice", async () => {
   let uploadCount = 0;
-  const { coordinator } = makeCoordinator(baseTransport(async (input) => {
+  const { coordinator, intents } = makeCoordinator(baseTransport(async (input) => {
     uploadCount += 1;
     return {
       providerId: "hosted",
@@ -219,6 +270,7 @@ test("completed idempotency replay never sends Telegram data twice", async () =>
   assert.equal(second.status, "committed");
   assert.equal(second.duplicate, true);
   assert.equal(uploadCount, 2);
+  assert.equal(intents.reservations.length, 1);
 });
 
 test("transport uncertainty becomes reconciliation_required and is not blindly retried", async () => {
@@ -237,7 +289,7 @@ test("transport uncertainty becomes reconciliation_required and is not blindly r
 
 test("explicit Telegram 429 is retryable with Retry-After and can retry only after NOT_COMMITTED evidence", async () => {
   let uploadCount = 0;
-  const { coordinator } = makeCoordinator(baseTransport(async (input) => {
+  const { coordinator, intents } = makeCoordinator(baseTransport(async (input) => {
     uploadCount += 1;
     if (uploadCount === 1) {
       throw new TelegramBotApiHttpError(429, { parameters: { retry_after: 2 } });
@@ -257,6 +309,7 @@ test("explicit Telegram 429 is retryable with Retry-After and can retry only aft
   const second = await coordinator.write(request);
   assert.equal(second.status, "committed");
   assert.equal(uploadCount, 3);
+  assert.equal(intents.reservations.length, 2);
 });
 
 test("object write refuses to invent a physical destination when durable route binding is missing", async () => {
@@ -265,9 +318,27 @@ test("object write refuses to invent a physical destination when durable route b
     { async resolve() { return destination; } },
     { async get() { return null; } },
     new FakeObjectStore(),
+    new FakePutIntentStore(),
     { async resolve() { throw new Error("SHOULD_NOT_DISPATCH"); } },
     new FakeChunkJournal(),
     { transport: { chunkBytes: 3, maxChunks: 10 }, encryption: { profile: "none" } },
   );
   await assert.rejects(coordinator.write(request), /OBJECT_ROUTE_BINDING_REQUIRED/);
+});
+
+test("dispatcher failure is retryable because Telegram provider I/O has not started", async () => {
+  const ledger = new InMemoryOperationLedger();
+  const coordinator = new VNextObjectWriteCoordinator(
+    ledger,
+    { async resolve() { return destination; } },
+    { async get() { return { objectId, tenantId: "tenant-a", namespaceId: "objects", routeKey: "object-lane" }; } },
+    new FakeObjectStore(),
+    new FakePutIntentStore(),
+    { async resolve() { throw new Error("LOCAL_DISPATCH_FAILURE"); } },
+    new FakeChunkJournal(),
+    { transport: { chunkBytes: 3, maxChunks: 10 }, encryption: { profile: "none" } },
+  );
+  const result = await coordinator.write(request);
+  assert.equal(result.status, "retryable_failure");
+  if (result.status === "retryable_failure") assert.equal(result.code, "OBJECT_UPLOAD_OUTCOME_UNKNOWN");
 });
