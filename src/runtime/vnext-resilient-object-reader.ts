@@ -94,7 +94,7 @@ export class VNextReplicaObjectReader {
       await this.health.markDegraded(replicaId, replicaFailureCode(error));
     } catch {
       // Availability must not depend on health-state persistence. Another reader
-      // may have already transitioned the replica, or the health store may be
+      // may already have transitioned the replica, or the health store may be
       // temporarily unavailable. The failed candidate is still never returned.
     }
   }
@@ -117,6 +117,7 @@ export class VNextReplicaObjectReader {
     if (candidates.length === 0) throw new VNextReplicaReadError("OBJECT_REPLICA_UNAVAILABLE");
 
     for (const candidate of candidates) {
+      let full: Buffer;
       try {
         if (candidate.chunks.length !== manifest.chunks.length) {
           throw new VNextReplicaReadError("OBJECT_REPLICA_CHUNK_COUNT_MISMATCH");
@@ -160,25 +161,29 @@ export class VNextReplicaObjectReader {
             return Buffer.from(bytes);
           },
         );
-        const full = Buffer.concat(chunks);
+        full = Buffer.concat(chunks);
         if (full.length !== manifest.logicalBytes) {
           throw new VNextReplicaReadError("OBJECT_REPLICA_LOGICAL_BYTES_MISMATCH");
         }
         if (digest(full) !== manifest.sha256) {
           throw new VNextReplicaReadError("OBJECT_REPLICA_OBJECT_HASH_MISMATCH");
         }
-        const ranged = applyRange(full, input.range);
-        return {
-          objectId: manifest.objectId,
-          version: manifest.version,
-          logicalBytes: manifest.logicalBytes,
-          sha256: manifest.sha256,
-          bytes: ranged.bytes,
-          ...(ranged.range ? { range: ranged.range } : {}),
-        };
       } catch (error) {
         await this.degrade(candidate.replicaId, error);
+        continue;
       }
+
+      // Range validation is a caller/logical concern, not evidence that the
+      // physical replica is unhealthy. Keep it outside the degradation block.
+      const ranged = applyRange(full, input.range);
+      return {
+        objectId: manifest.objectId,
+        version: manifest.version,
+        logicalBytes: manifest.logicalBytes,
+        sha256: manifest.sha256,
+        bytes: ranged.bytes,
+        ...(ranged.range ? { range: ranged.range } : {}),
+      };
     }
     throw new VNextReplicaReadError("OBJECT_REPLICA_READ_FAILED");
   }

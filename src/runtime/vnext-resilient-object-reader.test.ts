@@ -150,6 +150,50 @@ test("replica reader marks corrupted candidate degraded and uses next healthy ca
   }]);
 });
 
+test("caller range errors never degrade a physically healthy replica", async () => {
+  const degraded: Array<{ replicaId: string; code: string }> = [];
+  const reader = new VNextReplicaObjectReader(
+    { async getCurrentManifest() { return manifest(); } },
+    {
+      async listHealthyCandidates() {
+        return [{
+          replicaId: "22222222-2222-4222-8222-222222222222",
+          replicaIndex: 1,
+          chunks: replicaChunks("good"),
+        }];
+      },
+    },
+    {
+      async resolve(locator) {
+        const fileId = String(locator.fileId);
+        return {
+          async download() {
+            return Buffer.from(fileId.endsWith("-1") ? "abc" : "def");
+          },
+        };
+      },
+    },
+    1,
+    {
+      async markDegraded(replicaId, code) {
+        degraded.push({ replicaId, code });
+        throw new Error("MUST_NOT_RUN");
+      },
+    },
+  );
+  await assert.rejects(
+    reader.read({
+      tenantId: "tenant-a",
+      namespaceId: "objects",
+      objectId,
+      range: { start: 99 },
+    }),
+    (error: unknown) => error instanceof VNextReplicaReadError
+      && error.code === "OBJECT_RANGE_NOT_SATISFIABLE",
+  );
+  assert.deepEqual(degraded, []);
+});
+
 test("replica health persistence failure does not block fallback to another verified copy", async () => {
   const reader = new VNextReplicaObjectReader(
     { async getCurrentManifest() { return manifest(); } },
