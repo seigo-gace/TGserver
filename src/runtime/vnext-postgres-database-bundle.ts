@@ -1,15 +1,6 @@
 import { SqlExecutor } from "../control/postgres-operation-ledger";
-import { PostgresOperationLedger } from "../control/postgres-operation-ledger";
-import { PostgresApiCredentialStore } from "../providers/api-credential-service";
 import { PostgresLocatorBotSlotResolver } from "../providers/postgres-locator-bot-slot-resolver";
 import { PostgresProviderReceiptStore } from "../providers/postgres-provider-receipt-store";
-import { PostgresProviderBotRegistry } from "../providers/postgres-provider-registry";
-import { PostgresGroupBotVerificationStore } from "../registry/postgres-group-bot-verification-store";
-import { PostgresGroupCatalog } from "../registry/postgres-group-catalog";
-import { PostgresRoutingRegistry } from "../registry/postgres-routing-registry";
-import { PostgresTopicProvisioningJournal } from "../registry/postgres-topic-provisioning-journal";
-import { PostgresRouteProvisioningRegistry } from "../registry/route-provisioning";
-import { PostgresTenantControlRegistry } from "../registry/tenant-control-registry";
 import { PostgresObjectChunkJournal } from "../storage/postgres-object-chunk-journal";
 import { PostgresObjectDeleteJournal } from "../storage/postgres-object-delete-journal";
 import { PostgresObjectDeleteLifecycle } from "../storage/postgres-object-delete-lifecycle";
@@ -20,34 +11,27 @@ import { PostgresObjectRouteBindingStore } from "../storage/postgres-object-rout
 import { PostgresVNextObjectStore } from "../storage/postgres-object-store";
 import { PostgresReplicaRepairAttemptJournal } from "../storage/postgres-replica-repair-attempt-journal";
 import { PostgresReplicaRepairCanonicalSource } from "../storage/postgres-replica-repair-canonical-source";
-import { PostgresReplicaTargetRouteBindingStore } from "../storage/postgres-replica-target-route-binding-store";
-import { VNextPostgresRuntime } from "./vnext-postgres-runtime";
+import {
+  composeVNextSqlControlPlane,
+  VNextSqlControlPlane,
+} from "./vnext-sql-control-plane";
 
 /**
- * One durable PostgreSQL ownership boundary for vNext.
+ * One SQL composition boundary for all vNext durable state.
  *
- * Every SQL-backed registry/store below is constructed from the exact same
- * SqlExecutor owned by one VNextPostgresRuntime. This prevents migration,
- * readiness and request/recovery stores from silently targeting different
- * databases or pools.
+ * Control/Registry resources are delegated to the existing SQL Control Plane
+ * composer. This bundle adds Data Plane Object/Replica/Repair stores using the
+ * exact same SqlExecutor. It therefore does not duplicate control composition
+ * and cannot accidentally point control and data state at different databases.
  *
- * This bundle does not connect to Telegram, start workers, run migrations or
- * activate routes. Those remain explicit higher-level composition actions.
+ * Construction performs no SQL query, migration, Telegram/Meili call,
+ * activation, or worker start.
  */
 export type VNextPostgresDatabaseBundle = {
-  runtime: VNextPostgresRuntime;
   sql: SqlExecutor;
-  operationLedger: PostgresOperationLedger;
-  credentials: PostgresApiCredentialStore;
-  providers: PostgresProviderBotRegistry;
+  control: VNextSqlControlPlane;
   providerReceipts: PostgresProviderReceiptStore;
   locatorBotSlots: PostgresLocatorBotSlotResolver;
-  tenants: PostgresTenantControlRegistry;
-  routes: PostgresRouteProvisioningRegistry;
-  routing: PostgresRoutingRegistry;
-  groups: PostgresGroupCatalog;
-  groupBotVerifications: PostgresGroupBotVerificationStore;
-  topicProvisioning: PostgresTopicProvisioningJournal;
   objects: PostgresVNextObjectStore;
   objectRoutes: PostgresObjectRouteBindingStore;
   objectChunks: PostgresObjectChunkJournal;
@@ -58,27 +42,17 @@ export type VNextPostgresDatabaseBundle = {
   replicaRepairQueue: PostgresObjectReplicaRepairQueue;
   replicaRepairAttempts: PostgresReplicaRepairAttemptJournal;
   replicaRepairCanonicalSource: PostgresReplicaRepairCanonicalSource;
-  replicaTargets: PostgresReplicaTargetRouteBindingStore;
 };
 
-export function createVNextPostgresDatabaseBundle(
-  runtime: VNextPostgresRuntime,
+export function composeVNextPostgresDatabaseBundle(
+  sql: SqlExecutor,
+  input: { credentialPepper: string },
 ): VNextPostgresDatabaseBundle {
-  const sql = runtime.sql;
   return {
-    runtime,
     sql,
-    operationLedger: new PostgresOperationLedger(sql),
-    credentials: new PostgresApiCredentialStore(sql),
-    providers: new PostgresProviderBotRegistry(sql),
+    control: composeVNextSqlControlPlane(sql, input),
     providerReceipts: new PostgresProviderReceiptStore(sql),
     locatorBotSlots: new PostgresLocatorBotSlotResolver(sql),
-    tenants: new PostgresTenantControlRegistry(sql),
-    routes: new PostgresRouteProvisioningRegistry(sql),
-    routing: new PostgresRoutingRegistry(sql),
-    groups: new PostgresGroupCatalog(sql),
-    groupBotVerifications: new PostgresGroupBotVerificationStore(sql),
-    topicProvisioning: new PostgresTopicProvisioningJournal(sql),
     objects: new PostgresVNextObjectStore(sql),
     objectRoutes: new PostgresObjectRouteBindingStore(sql),
     objectChunks: new PostgresObjectChunkJournal(sql),
@@ -89,6 +63,5 @@ export function createVNextPostgresDatabaseBundle(
     replicaRepairQueue: new PostgresObjectReplicaRepairQueue(sql),
     replicaRepairAttempts: new PostgresReplicaRepairAttemptJournal(sql),
     replicaRepairCanonicalSource: new PostgresReplicaRepairCanonicalSource(sql),
-    replicaTargets: new PostgresReplicaTargetRouteBindingStore(sql),
   };
 }
