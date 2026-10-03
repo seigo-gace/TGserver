@@ -18,6 +18,7 @@ import {
   ObjectDeleteLifecycleConflictError,
   PostgresObjectDeleteLifecycle,
 } from "../storage/postgres-object-delete-lifecycle";
+import { PostgresObjectOperationIntentStore } from "../storage/postgres-object-operation-intent-store";
 
 export type VNextObjectDeleteResult = {
   status: "deleted" | "accepted";
@@ -39,6 +40,7 @@ export class VNextObjectDeleteCoordinatorError extends Error {
 }
 
 type DeleteLifecycle = Pick<PostgresObjectDeleteLifecycle, "begin" | "finalize">;
+type DeleteIntents = Pick<PostgresObjectOperationIntentStore, "reserveDelete">;
 type DeleteJournal = Pick<
   PostgresObjectDeleteJournal,
   "begin" | "retryNotCommitted" | "recordDeleted" | "recordNotCommitted" | "recordAmbiguous"
@@ -88,15 +90,18 @@ function alreadyDeleted(attempt: ObjectDeleteAttempt): boolean {
 /**
  * Crash-safe Native Object delete coordinator.
  *
- * Physical deletion uses a per-chunk durable journal. Unknown outcomes never
- * trigger a blind repeat. Logical finalization is delegated to the delete
- * lifecycle, which refuses completion while a primary delete is unproven or a
- * replica is still non-RETIRED.
+ * Physical deletion uses a per-chunk durable journal. The immutable delete
+ * intent is persisted before provider I/O so recovery retains Object/version
+ * identity even for zero-chunk objects. Unknown outcomes never trigger a blind
+ * repeat. Logical finalization is delegated to the delete lifecycle, which
+ * refuses completion while a primary delete is unproven or a replica is still
+ * non-RETIRED.
  */
 export class VNextObjectDeleteCoordinator {
   constructor(
     private readonly ledger: OperationLedger,
     private readonly lifecycle: DeleteLifecycle,
+    private readonly intents: DeleteIntents,
     private readonly journal: DeleteJournal,
     private readonly transports: ObjectDeleteTransportResolver,
   ) {}
@@ -132,6 +137,12 @@ export class VNextObjectDeleteCoordinator {
     }
 
     const target = await this.lifecycle.begin({ tenantId, namespaceId, objectId });
+    await this.intents.reserveDelete({
+      operationId: begin.record.operationId,
+      objectId,
+      version: target.version,
+      expectedChunks: target.chunks.length,
+    });
 
     if (begin.record.state === "TELEGRAM_COMMITTED" || begin.record.state === "INDEX_PENDING") {
       return this.finalize(begin.record, target.version, { tenantId, namespaceId, objectId, duplicate: true });
