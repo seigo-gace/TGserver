@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { mapBoundedOrdered } from "../cache/vnext-object-cache";
 import { TelegramLocator } from "../control/operation-ledger";
 import { PostgresObjectReplicaReadStore } from "../storage/postgres-object-replica-read-store";
+import { PostgresVNextObjectReplicaStore } from "../storage/postgres-object-replica-store";
 import { PostgresVNextObjectStore } from "../storage/postgres-object-store";
 import {
   ObjectLocatorTransportResolver,
@@ -13,6 +14,7 @@ import {
 
 type ObjectStore = Pick<PostgresVNextObjectStore, "getCurrentManifest">;
 type ReplicaStore = Pick<PostgresObjectReplicaReadStore, "listHealthyCandidates">;
+type ReplicaHealthStore = Pick<PostgresVNextObjectReplicaStore, "markDegraded">;
 type PrimaryReader = Pick<VNextObjectReadCoordinator, "read">;
 
 export class VNextReplicaReadError extends Error {
@@ -35,6 +37,12 @@ function positiveInt(value: number, code: string): number {
 
 function digest(bytes: Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
+}
+
+function replicaFailureCode(error: unknown): string {
+  return error instanceof VNextReplicaReadError
+    ? error.code
+    : "OBJECT_REPLICA_READ_FAILED";
 }
 
 function applyRange(data: Buffer, range: VNextObjectReadRange | undefined) {
@@ -75,8 +83,20 @@ export class VNextReplicaObjectReader {
     private readonly replicas: ReplicaStore,
     private readonly transports: ObjectLocatorTransportResolver,
     private readonly concurrency: number,
+    private readonly health?: ReplicaHealthStore,
   ) {
     positiveInt(concurrency, "OBJECT_REPLICA_READ_CONCURRENCY_INVALID");
+  }
+
+  private async degrade(replicaId: string, error: unknown): Promise<void> {
+    if (!this.health) return;
+    try {
+      await this.health.markDegraded(replicaId, replicaFailureCode(error));
+    } catch {
+      // Availability must not depend on health-state persistence. Another reader
+      // may have already transitioned the replica, or the health store may be
+      // temporarily unavailable. The failed candidate is still never returned.
+    }
   }
 
   async read(input: {
@@ -156,8 +176,8 @@ export class VNextReplicaObjectReader {
           bytes: ranged.bytes,
           ...(ranged.range ? { range: ranged.range } : {}),
         };
-      } catch {
-        continue;
+      } catch (error) {
+        await this.degrade(candidate.replicaId, error);
       }
     }
     throw new VNextReplicaReadError("OBJECT_REPLICA_READ_FAILED");

@@ -94,7 +94,8 @@ test("replica reader verifies chunks and whole object before returning range", a
   assert.deepEqual(downloaded.sort(), ["replica-1", "replica-2"]);
 });
 
-test("replica reader skips corrupted candidate and uses next healthy candidate", async () => {
+test("replica reader marks corrupted candidate degraded and uses next healthy candidate", async () => {
+  const degraded: Array<{ replicaId: string; code: string }> = [];
   const reader = new VNextReplicaObjectReader(
     { async getCurrentManifest() { return manifest(); } },
     {
@@ -124,6 +125,66 @@ test("replica reader skips corrupted candidate and uses next healthy candidate",
       },
     },
     2,
+    {
+      async markDegraded(replicaId, code) {
+        degraded.push({ replicaId, code });
+        return {
+          replicaId,
+          objectId,
+          version: 1,
+          replicaIndex: 1,
+          state: "DEGRADED" as const,
+          targetClass: "REPLICA",
+          lastErrorCode: code,
+          createdAt: "2026-10-03T00:00:00.000Z",
+          updatedAt: "2026-10-03T00:00:00.000Z",
+        };
+      },
+    },
+  );
+  const result = await reader.read({ tenantId: "tenant-a", namespaceId: "objects", objectId });
+  assert.equal(result.bytes.toString(), "abcdef");
+  assert.deepEqual(degraded, [{
+    replicaId: "22222222-2222-4222-8222-222222222222",
+    code: "OBJECT_REPLICA_CANONICAL_MISMATCH",
+  }]);
+});
+
+test("replica health persistence failure does not block fallback to another verified copy", async () => {
+  const reader = new VNextReplicaObjectReader(
+    { async getCurrentManifest() { return manifest(); } },
+    {
+      async listHealthyCandidates() {
+        return [
+          {
+            replicaId: "22222222-2222-4222-8222-222222222222",
+            replicaIndex: 1,
+            chunks: replicaChunks("bad", "0".repeat(64)),
+          },
+          {
+            replicaId: "33333333-3333-4333-8333-333333333333",
+            replicaIndex: 2,
+            chunks: replicaChunks("good"),
+          },
+        ];
+      },
+    },
+    {
+      async resolve(locator) {
+        const fileId = String(locator.fileId);
+        return {
+          async download() {
+            return Buffer.from(fileId.endsWith("-1") ? "abc" : "def");
+          },
+        };
+      },
+    },
+    1,
+    {
+      async markDegraded() {
+        throw new Error("CONTROL_STORE_TEMPORARILY_UNAVAILABLE");
+      },
+    },
   );
   const result = await reader.read({ tenantId: "tenant-a", namespaceId: "objects", objectId });
   assert.equal(result.bytes.toString(), "abcdef");
