@@ -1,0 +1,13 @@
+{
+  "query": "",
+  "project_id": null,
+  "severity": null,
+  "from": null,
+  "to": null,
+  "source": null,
+  "repo": null,
+  "branch": null,
+  "workflow": null,
+  "run_id": null,
+  "module": null
+}
