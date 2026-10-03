@@ -1,4 +1,5 @@
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "crypto";
+import { createHmac, timingSafeEqual } from "crypto";
+import { hashOperationRequest } from "../control/operation-ledger";
 import { SqlExecutor } from "../control/postgres-operation-ledger";
 
 export type ApiCredentialRecord = {
@@ -16,14 +17,23 @@ export type ApiCredentialPrincipal = {
   scopes: string[];
 };
 
+export type RecoverableCredentialCreateInput = {
+  credentialId: string;
+  tenantId: string;
+  namespaceId: string;
+  secretVerifier: string;
+  scopes: string[];
+  issuanceKeyHash: string;
+  issuanceRequestHash: string;
+};
+
+export type RecoverableCredentialCreateResult = {
+  credential: ApiCredentialRecord;
+  replayed: boolean;
+};
+
 export interface ApiCredentialStore {
-  create(input: {
-    credentialId: string;
-    tenantId: string;
-    namespaceId: string;
-    secretVerifier: string;
-    scopes: string[];
-  }): Promise<ApiCredentialRecord>;
+  createRecoverable(input: RecoverableCredentialCreateInput): Promise<RecoverableCredentialCreateResult>;
   getActive(credentialId: string): Promise<(ApiCredentialRecord & { secretVerifier: string }) | null>;
   revoke(credentialId: string): Promise<void>;
 }
@@ -40,6 +50,12 @@ type Row = Record<string, unknown>;
 function required(value: unknown, code: string): string {
   if (typeof value !== "string" || !value.trim()) throw new ApiCredentialError(code);
   return value.trim();
+}
+
+function hash64(value: unknown, code: string): string {
+  const normalized = required(value, code).toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(normalized)) throw new ApiCredentialError(code);
+  return normalized;
 }
 
 function scope(value: unknown): string {
@@ -87,40 +103,82 @@ function recordFromRow(row: Row): ApiCredentialRecord {
   };
 }
 
+function sameScopes(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
 export class PostgresApiCredentialStore implements ApiCredentialStore {
   constructor(private readonly sql: SqlExecutor) {}
 
-  async create(input: {
-    credentialId: string;
-    tenantId: string;
-    namespaceId: string;
-    secretVerifier: string;
-    scopes: string[];
-  }): Promise<ApiCredentialRecord> {
+  async createRecoverable(input: RecoverableCredentialCreateInput): Promise<RecoverableCredentialCreateResult> {
     const credentialId = required(input.credentialId, "API_CREDENTIAL_ID_REQUIRED");
     const tenantId = required(input.tenantId, "TENANT_ID_REQUIRED");
     const namespaceId = required(input.namespaceId, "NAMESPACE_ID_REQUIRED");
-    const verifier = required(input.secretVerifier, "API_CREDENTIAL_VERIFIER_REQUIRED").toLowerCase();
-    if (!/^[a-f0-9]{64}$/.test(verifier)) throw new ApiCredentialError("API_CREDENTIAL_VERIFIER_INVALID");
+    const verifier = hash64(input.secretVerifier, "API_CREDENTIAL_VERIFIER_INVALID");
     const normalizedScopes = scopes(input.scopes);
-    const result = await this.sql.query<Row>(
+    const issuanceKeyHash = hash64(input.issuanceKeyHash, "API_CREDENTIAL_ISSUANCE_KEY_HASH_INVALID");
+    const issuanceRequestHash = hash64(input.issuanceRequestHash, "API_CREDENTIAL_ISSUANCE_REQUEST_HASH_INVALID");
+
+    const inserted = await this.sql.query<Row>(
       `
       INSERT INTO tgs_api_credentials (
-        credential_id, tenant_id, namespace_id, secret_verifier, scopes, state
+        credential_id, tenant_id, namespace_id, secret_verifier, scopes, state,
+        issuance_key_hash, issuance_request_hash
       )
-      SELECT $1, n.tenant_id, n.namespace_id, $4, $5, 'ACTIVE'
+      SELECT $1, n.tenant_id, n.namespace_id, $4, $5, 'ACTIVE', $6, $7
       FROM tgs_namespaces n
       JOIN tgs_tenants t ON t.tenant_id = n.tenant_id
       WHERE n.tenant_id = $2
         AND n.namespace_id = $3
         AND n.state = 'ACTIVE'
         AND t.state = 'ACTIVE'
+      ON CONFLICT DO NOTHING
       RETURNING credential_id, tenant_id, namespace_id, scopes, state
       `,
-      [credentialId, tenantId, namespaceId, verifier, normalizedScopes],
+      [
+        credentialId,
+        tenantId,
+        namespaceId,
+        verifier,
+        normalizedScopes,
+        issuanceKeyHash,
+        issuanceRequestHash,
+      ],
     );
-    if (!result.rows[0]) throw new ApiCredentialError("API_CREDENTIAL_CREATE_TARGET_INVALID");
-    return recordFromRow(result.rows[0]);
+    if (inserted.rows[0]) return { credential: recordFromRow(inserted.rows[0]), replayed: false };
+
+    const existing = await this.sql.query<Row>(
+      `
+      SELECT credential_id, tenant_id, namespace_id, scopes, state,
+             secret_verifier, issuance_key_hash, issuance_request_hash
+      FROM tgs_api_credentials
+      WHERE issuance_key_hash = $1
+      LIMIT 1
+      `,
+      [issuanceKeyHash],
+    );
+    const row = existing.rows[0];
+    if (!row) throw new ApiCredentialError("API_CREDENTIAL_ISSUANCE_CONFLICT");
+    const record = recordFromRow(row);
+    const existingVerifier = hash64(row.secret_verifier, "API_CREDENTIAL_VERIFIER_INVALID");
+    const existingRequestHash = hash64(
+      row.issuance_request_hash,
+      "API_CREDENTIAL_ISSUANCE_REQUEST_HASH_INVALID",
+    );
+    if (
+      record.credentialId !== credentialId
+      || record.tenantId !== tenantId
+      || record.namespaceId !== namespaceId
+      || !sameScopes(record.scopes, normalizedScopes)
+      || existingVerifier !== verifier
+      || existingRequestHash !== issuanceRequestHash
+    ) {
+      throw new ApiCredentialError("API_CREDENTIAL_IDEMPOTENCY_CONFLICT");
+    }
+    if (record.state !== "ACTIVE") {
+      throw new ApiCredentialError("API_CREDENTIAL_IDEMPOTENCY_NOT_ACTIVE");
+    }
+    return { credential: record, replayed: true };
   }
 
   async getActive(credentialIdInput: string): Promise<(ApiCredentialRecord & { secretVerifier: string }) | null> {
@@ -144,8 +202,7 @@ export class PostgresApiCredentialStore implements ApiCredentialStore {
     );
     if (!result.rows[0]) return null;
     const base = recordFromRow(result.rows[0]);
-    const secretVerifier = required(result.rows[0].secret_verifier, "API_CREDENTIAL_VERIFIER_INVALID").toLowerCase();
-    if (!/^[a-f0-9]{64}$/.test(secretVerifier)) throw new ApiCredentialError("API_CREDENTIAL_VERIFIER_INVALID");
+    const secretVerifier = hash64(result.rows[0].secret_verifier, "API_CREDENTIAL_VERIFIER_INVALID");
     return { ...base, secretVerifier };
   }
 
@@ -168,6 +225,30 @@ function verifier(pepper: string, credentialId: string, secret: string): string 
     .digest("hex");
 }
 
+function domainHmac(pepper: string, domain: string, value: string): Buffer {
+  return createHmac("sha256", pepper)
+    .update(domain, "utf8")
+    .update("\0", "utf8")
+    .update(value, "utf8")
+    .digest();
+}
+
+function deterministicCredentialId(pepper: string, idempotencyKey: string): string {
+  const bytes = Buffer.from(domainHmac(pepper, "credential-id", idempotencyKey).subarray(0, 16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function idempotencyKey(value: unknown): string {
+  const normalized = required(value, "IDEMPOTENCY_KEY_REQUIRED");
+  if (normalized.length < 8 || normalized.length > 200 || /[\u0000-\u001f\u007f]/.test(normalized)) {
+    throw new ApiCredentialError("IDEMPOTENCY_KEY_INVALID");
+  }
+  return normalized;
+}
+
 function parseToken(tokenInput: string): { credentialId: string; secret: string } {
   const token = required(tokenInput, "API_CREDENTIAL_TOKEN_REQUIRED");
   const match = /^tgs_v1\.([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.([A-Za-z0-9_-]{43})$/i.exec(token);
@@ -186,19 +267,35 @@ export class ApiCredentialService {
     tenantId: string;
     namespaceId: string;
     scopes: string[];
-  }): Promise<{ token: string; credential: ApiCredentialRecord }> {
-    const credentialId = randomUUID();
-    const secret = randomBytes(32).toString("base64url");
+    idempotencyKey: string;
+  }): Promise<{ token: string; credential: ApiCredentialRecord; replayed: boolean }> {
+    const tenantId = required(input.tenantId, "TENANT_ID_REQUIRED");
+    const namespaceId = required(input.namespaceId, "NAMESPACE_ID_REQUIRED");
     const normalizedScopes = scopes(input.scopes);
+    const key = idempotencyKey(input.idempotencyKey);
+    const requestHash = hashOperationRequest({ tenantId, namespaceId, scopes: normalizedScopes });
+    const issuanceKeyHash = domainHmac(this.pepper, "credential-issuance-key", key).toString("hex");
+    const credentialId = deterministicCredentialId(this.pepper, key);
+    const secret = domainHmac(
+      this.pepper,
+      "credential-secret",
+      `${key}\0${requestHash}`,
+    ).toString("base64url");
     const secretVerifier = verifier(this.pepper, credentialId, secret);
-    const credential = await this.store.create({
+    const created = await this.store.createRecoverable({
       credentialId,
-      tenantId: required(input.tenantId, "TENANT_ID_REQUIRED"),
-      namespaceId: required(input.namespaceId, "NAMESPACE_ID_REQUIRED"),
+      tenantId,
+      namespaceId,
       secretVerifier,
       scopes: normalizedScopes,
+      issuanceKeyHash,
+      issuanceRequestHash: requestHash,
     });
-    return { token: `tgs_v1.${credentialId}.${secret}`, credential };
+    return {
+      token: `tgs_v1.${credentialId}.${secret}`,
+      credential: created.credential,
+      replayed: created.replayed,
+    };
   }
 
   async authenticate(tokenInput: string, requiredScope?: string): Promise<ApiCredentialPrincipal> {

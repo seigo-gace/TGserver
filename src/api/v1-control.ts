@@ -81,7 +81,8 @@ export interface V1CredentialControl {
     tenantId: string;
     namespaceId: string;
     scopes: string[];
-  }): Promise<{ token: string; credential: ApiCredentialRecord }>;
+    idempotencyKey: string;
+  }): Promise<{ token: string; credential: ApiCredentialRecord; replayed: boolean }>;
   revoke(credentialId: string): Promise<void>;
 }
 
@@ -175,6 +176,13 @@ function errorResponse(error: unknown): V1ControlResponse {
     return { statusCode: 409, body: { status: "rejected", code: error.code } };
   }
   if (error instanceof ApiCredentialError) {
+    if (new Set([
+      "API_CREDENTIAL_IDEMPOTENCY_CONFLICT",
+      "API_CREDENTIAL_IDEMPOTENCY_NOT_ACTIVE",
+      "API_CREDENTIAL_ISSUANCE_CONFLICT",
+    ]).has(error.code)) {
+      return { statusCode: 409, body: { status: "rejected", code: error.code } };
+    }
     return { statusCode: 422, body: { status: "rejected", code: error.code } };
   }
   if (error instanceof Error && /^[A-Z0-9_:-]+$/.test(error.message)) {
@@ -298,17 +306,26 @@ export class V1ControlApi {
     });
   }
 
-  issueCredential(authorization: string | undefined, body: unknown): Promise<V1ControlResponse> {
+  issueCredential(
+    authorization: string | undefined,
+    idempotencyKey: string | undefined,
+    body: unknown,
+  ): Promise<V1ControlResponse> {
     return this.run(authorization, "credential:issue", async () => {
       const input = bodyRecord(body);
       const issued = await this.credentials.issue({
         tenantId: required(input.tenant_id, "TENANT_ID_REQUIRED"),
         namespaceId: required(input.namespace_id, "NAMESPACE_ID_REQUIRED"),
         scopes: scopeList(input.scopes),
+        idempotencyKey: required(idempotencyKey, "IDEMPOTENCY_KEY_REQUIRED"),
       });
       return {
-        statusCode: 201,
-        body: { token: issued.token, credential: credentialBody(issued.credential) },
+        statusCode: issued.replayed ? 200 : 201,
+        body: {
+          token: issued.token,
+          credential: credentialBody(issued.credential),
+          replayed: issued.replayed,
+        },
       };
     });
   }
@@ -362,7 +379,11 @@ export function createV1ControlRouter(api: V1ControlApi): Router {
     res.status(result.statusCode).json(result.body);
   });
   router.post("/control/credentials", async (req, res) => {
-    const result = await api.issueCredential(auth(req.header("authorization") ?? undefined), req.body);
+    const result = await api.issueCredential(
+      auth(req.header("authorization") ?? undefined),
+      req.header("idempotency-key") ?? undefined,
+      req.body,
+    );
     res.status(result.statusCode).json(result.body);
   });
   router.post("/control/credentials/:credentialId/revoke", async (req, res) => {

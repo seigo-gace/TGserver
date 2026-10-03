@@ -9,6 +9,7 @@ import {
   V1RouteControl,
   V1TenantControl,
 } from "./v1-control";
+import { ApiCredentialError } from "../providers/api-credential-service";
 import { TenantControlConflictError } from "../registry/tenant-control-registry";
 
 class AllowAuthorizer implements V1ControlAuthorizer {
@@ -52,8 +53,15 @@ class FakeReplicaTargets implements V1ReplicaTargetControl {
 
 class FakeCredentials implements V1CredentialControl {
   revoked: string[] = [];
-  async issue(input: { tenantId: string; namespaceId: string; scopes: string[] }) {
-    return { token: "one-time-token", credential: { credentialId: "cred-1", tenantId: input.tenantId, namespaceId: input.namespaceId, scopes: input.scopes, state: "ACTIVE" as const } };
+  issued: Array<{ tenantId: string; namespaceId: string; scopes: string[]; idempotencyKey: string }> = [];
+  replayed = false;
+  async issue(input: { tenantId: string; namespaceId: string; scopes: string[]; idempotencyKey: string }) {
+    this.issued.push({ ...input, scopes: [...input.scopes] });
+    return {
+      token: "one-time-token",
+      credential: { credentialId: "cred-1", tenantId: input.tenantId, namespaceId: input.namespaceId, scopes: input.scopes, state: "ACTIVE" as const },
+      replayed: this.replayed,
+    };
   }
   async revoke(credentialId: string) { this.revoked.push(credentialId); }
 }
@@ -90,15 +98,20 @@ test("control auth failure prevents mutation", async () => {
   assert.equal(ctx.tenants.calls.length, 0);
 });
 
-test("credential issue returns secret only on explicit control operation and revoke is separate", async () => {
+test("credential issue requires Idempotency-Key and exposes whether the exact issuance was replayed", async () => {
   const ctx = build();
-  const issued = await ctx.control.issueCredential("Bearer control", {
-    tenant_id: "tenant-a",
-    namespace_id: "events",
-    scopes: ["event:write"],
-  });
+  const issued = await ctx.control.issueCredential(
+    "Bearer control",
+    "provision-event-credential-001",
+    {
+      tenant_id: "tenant-a",
+      namespace_id: "events",
+      scopes: ["event:write"],
+    },
+  );
   assert.equal(issued.statusCode, 201);
   assert.equal(issued.body.token, "one-time-token");
+  assert.equal(issued.body.replayed, false);
   assert.deepEqual(issued.body.credential, {
     credential_id: "cred-1",
     tenant_id: "tenant-a",
@@ -106,10 +119,54 @@ test("credential issue returns secret only on explicit control operation and rev
     scopes: ["event:write"],
     state: "ACTIVE",
   });
+  assert.deepEqual(ctx.credentials.issued, [{
+    tenantId: "tenant-a",
+    namespaceId: "events",
+    scopes: ["event:write"],
+    idempotencyKey: "provision-event-credential-001",
+  }]);
+
+  ctx.credentials.replayed = true;
+  const replay = await ctx.control.issueCredential(
+    "Bearer control",
+    "provision-event-credential-001",
+    {
+      tenant_id: "tenant-a",
+      namespace_id: "events",
+      scopes: ["event:write"],
+    },
+  );
+  assert.equal(replay.statusCode, 200);
+  assert.equal(replay.body.replayed, true);
+
   const revoked = await ctx.control.revokeCredential("Bearer control", "cred-1");
   assert.equal(revoked.statusCode, 200);
   assert.deepEqual(ctx.credentials.revoked, ["cred-1"]);
-  assert.deepEqual(ctx.authorizer.actions, ["credential:issue", "credential:revoke"]);
+  assert.deepEqual(ctx.authorizer.actions, ["credential:issue", "credential:issue", "credential:revoke"]);
+});
+
+test("credential issue without Idempotency-Key fails before credential mutation", async () => {
+  const ctx = build();
+  const response = await ctx.control.issueCredential("Bearer control", undefined, {
+    tenant_id: "tenant-a",
+    namespace_id: "events",
+    scopes: ["event:write"],
+  });
+  assert.equal(response.statusCode, 422);
+  assert.equal(response.body.code, "IDEMPOTENCY_KEY_REQUIRED");
+  assert.deepEqual(ctx.credentials.issued, []);
+});
+
+test("credential idempotency conflict is surfaced as 409", async () => {
+  const ctx = build();
+  ctx.credentials.issue = async () => { throw new ApiCredentialError("API_CREDENTIAL_IDEMPOTENCY_CONFLICT"); };
+  const response = await ctx.control.issueCredential("Bearer control", "credential-key-001", {
+    tenant_id: "tenant-a",
+    namespace_id: "events",
+    scopes: ["event:write"],
+  });
+  assert.equal(response.statusCode, 409);
+  assert.equal(response.body.code, "API_CREDENTIAL_IDEMPOTENCY_CONFLICT");
 });
 
 test("route control response hides physical pool and Telegram placement", async () => {

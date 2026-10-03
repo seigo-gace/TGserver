@@ -7,33 +7,66 @@ import {
   ApiCredentialService,
   ApiCredentialStore,
   PostgresApiCredentialStore,
+  RecoverableCredentialCreateInput,
+  RecoverableCredentialCreateResult,
 } from "./api-credential-service";
 
 class MemoryStore implements ApiCredentialStore {
-  readonly records = new Map<string, ApiCredentialRecord & { secretVerifier: string }>();
-  async create(input: {
-    credentialId: string;
-    tenantId: string;
-    namespaceId: string;
+  readonly records = new Map<string, ApiCredentialRecord & {
     secretVerifier: string;
-    scopes: string[];
-  }): Promise<ApiCredentialRecord> {
-    const record: ApiCredentialRecord & { secretVerifier: string } = {
+    issuanceKeyHash: string;
+    issuanceRequestHash: string;
+  }>();
+  readonly byIssuanceKey = new Map<string, string>();
+
+  async createRecoverable(input: RecoverableCredentialCreateInput): Promise<RecoverableCredentialCreateResult> {
+    const existingId = this.byIssuanceKey.get(input.issuanceKeyHash);
+    if (existingId) {
+      const existing = this.records.get(existingId);
+      if (!existing) throw new Error("MEMORY_STORE_CORRUPT");
+      if (
+        existing.credentialId !== input.credentialId
+        || existing.tenantId !== input.tenantId
+        || existing.namespaceId !== input.namespaceId
+        || existing.secretVerifier !== input.secretVerifier
+        || existing.issuanceRequestHash !== input.issuanceRequestHash
+        || JSON.stringify(existing.scopes) !== JSON.stringify(input.scopes)
+      ) throw new ApiCredentialError("API_CREDENTIAL_IDEMPOTENCY_CONFLICT");
+      if (existing.state !== "ACTIVE") {
+        throw new ApiCredentialError("API_CREDENTIAL_IDEMPOTENCY_NOT_ACTIVE");
+      }
+      const { secretVerifier: _v, issuanceKeyHash: _k, issuanceRequestHash: _r, ...credential } = existing;
+      return { credential, replayed: true };
+    }
+    const record = {
       credentialId: input.credentialId,
       tenantId: input.tenantId,
       namespaceId: input.namespaceId,
       scopes: [...input.scopes],
-      state: "ACTIVE",
+      state: "ACTIVE" as const,
       secretVerifier: input.secretVerifier,
+      issuanceKeyHash: input.issuanceKeyHash,
+      issuanceRequestHash: input.issuanceRequestHash,
     };
     this.records.set(input.credentialId, record);
-    const { secretVerifier: _secretVerifier, ...publicRecord } = record;
-    return publicRecord;
+    this.byIssuanceKey.set(input.issuanceKeyHash, input.credentialId);
+    const { secretVerifier: _v, issuanceKeyHash: _k, issuanceRequestHash: _r, ...credential } = record;
+    return { credential, replayed: false };
   }
+
   async getActive(credentialId: string): Promise<(ApiCredentialRecord & { secretVerifier: string }) | null> {
     const record = this.records.get(credentialId);
-    return record?.state === "ACTIVE" ? { ...record, scopes: [...record.scopes] } : null;
+    if (!record || record.state !== "ACTIVE") return null;
+    return {
+      credentialId: record.credentialId,
+      tenantId: record.tenantId,
+      namespaceId: record.namespaceId,
+      scopes: [...record.scopes],
+      state: record.state,
+      secretVerifier: record.secretVerifier,
+    };
   }
+
   async revoke(credentialId: string): Promise<void> {
     const record = this.records.get(credentialId);
     if (record) this.records.set(credentialId, { ...record, state: "REVOKED" });
@@ -54,30 +87,64 @@ class ScriptedSql implements SqlExecutor {
   }
 }
 
-test("credential issue returns secret once while store receives only verifier", async () => {
+const issueInput = {
+  tenantId: "tenant-a",
+  namespaceId: "objects",
+  scopes: ["object:read", "object:write", "object:read"],
+  idempotencyKey: "provision-object-credential-001",
+};
+
+test("recoverable credential issue replays the exact same token and stores no raw secret/key", async () => {
   const store = new MemoryStore();
   const service = new ApiCredentialService(store, "server-side-pepper");
-  const issued = await service.issue({
-    tenantId: "tenant-a",
-    namespaceId: "objects",
-    scopes: ["object:read", "object:write", "object:read"],
-  });
-  assert.match(issued.token, /^tgs_v1\.[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/);
-  assert.deepEqual(issued.credential.scopes, ["object:read", "object:write"]);
-  const stored = store.records.get(issued.credential.credentialId);
+  const first = await service.issue(issueInput);
+  const replay = await service.issue(issueInput);
+
+  assert.equal(first.replayed, false);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.token, first.token);
+  assert.equal(replay.credential.credentialId, first.credential.credentialId);
+  assert.match(first.token, /^tgs_v1\.[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(first.credential.scopes, ["object:read", "object:write"]);
+  assert.equal(store.records.size, 1);
+  const stored = store.records.get(first.credential.credentialId);
   assert.ok(stored);
   assert.match(stored.secretVerifier, /^[a-f0-9]{64}$/);
-  assert.equal(issued.token.includes(stored.secretVerifier), false);
+  assert.match(stored.issuanceKeyHash, /^[a-f0-9]{64}$/);
+  assert.match(stored.issuanceRequestHash, /^[a-f0-9]{64}$/);
+  assert.equal(JSON.stringify(stored).includes(issueInput.idempotencyKey), false);
+  assert.equal(JSON.stringify(stored).includes(first.token), false);
+});
+
+test("same idempotency key with a different issuance request fails closed", async () => {
+  const store = new MemoryStore();
+  const service = new ApiCredentialService(store, "server-side-pepper");
+  await service.issue(issueInput);
+  await assert.rejects(
+    service.issue({ ...issueInput, scopes: ["object:read"] }),
+    (error: unknown) => error instanceof ApiCredentialError
+      && error.code === "API_CREDENTIAL_IDEMPOTENCY_CONFLICT",
+  );
+  assert.equal(store.records.size, 1);
+});
+
+test("replay after revoke never reactivates the credential", async () => {
+  const store = new MemoryStore();
+  const service = new ApiCredentialService(store, "server-side-pepper");
+  const issued = await service.issue(issueInput);
+  await service.revoke(issued.credential.credentialId);
+  await assert.rejects(
+    service.issue(issueInput),
+    (error: unknown) => error instanceof ApiCredentialError
+      && error.code === "API_CREDENTIAL_IDEMPOTENCY_NOT_ACTIVE",
+  );
+  assert.equal(store.records.get(issued.credential.credentialId)?.state, "REVOKED");
 });
 
 test("authenticate is constant-verifier based and enforces scope", async () => {
   const store = new MemoryStore();
   const service = new ApiCredentialService(store, "server-side-pepper");
-  const issued = await service.issue({
-    tenantId: "tenant-a",
-    namespaceId: "objects",
-    scopes: ["object:read"],
-  });
+  const issued = await service.issue({ ...issueInput, scopes: ["object:read"] });
   const principal = await service.authenticate(issued.token, "object:read");
   assert.equal(principal.tenantId, "tenant-a");
   assert.equal(principal.namespaceId, "objects");
@@ -91,11 +158,7 @@ test("authenticate is constant-verifier based and enforces scope", async () => {
 test("tampered or revoked token is unauthorized without revealing verifier", async () => {
   const store = new MemoryStore();
   const service = new ApiCredentialService(store, "server-side-pepper");
-  const issued = await service.issue({
-    tenantId: "tenant-a",
-    namespaceId: "objects",
-    scopes: ["object:read"],
-  });
+  const issued = await service.issue({ ...issueInput, scopes: ["object:read"] });
   const tampered = `${issued.token.slice(0, -1)}${issued.token.endsWith("A") ? "B" : "A"}`;
   await assert.rejects(
     () => service.authenticate(tampered),
@@ -110,7 +173,7 @@ test("tampered or revoked token is unauthorized without revealing verifier", asy
   );
 });
 
-test("Postgres credential create requires active tenant/namespace and stores verifier not token", async () => {
+test("Postgres recoverable create requires active parent scope and writes issuance hashes not raw key/token", async () => {
   const row = {
     credential_id: "11111111-1111-4111-8111-111111111111",
     tenant_id: "tenant-a",
@@ -120,17 +183,53 @@ test("Postgres credential create requires active tenant/namespace and stores ver
   };
   const sql = new ScriptedSql([[row]]);
   const store = new PostgresApiCredentialStore(sql);
-  const created = await store.create({
+  const result = await store.createRecoverable({
     credentialId: row.credential_id,
     tenantId: "tenant-a",
     namespaceId: "objects",
     secretVerifier: "a".repeat(64),
-    scopes: ["object:write", "object:read"],
+    scopes: ["object:read", "object:write"],
+    issuanceKeyHash: "b".repeat(64),
+    issuanceRequestHash: "c".repeat(64),
   });
-  assert.equal(created.state, "ACTIVE");
+  assert.equal(result.replayed, false);
+  assert.equal(result.credential.state, "ACTIVE");
   assert.match(sql.calls[0].text, /n\.state = 'ACTIVE'/);
   assert.match(sql.calls[0].text, /t\.state = 'ACTIVE'/);
-  assert.equal(sql.calls[0].params.includes("a".repeat(64)), true);
+  assert.deepEqual(sql.calls[0].params.slice(3), [
+    "a".repeat(64),
+    ["object:read", "object:write"],
+    "b".repeat(64),
+    "c".repeat(64),
+  ]);
+});
+
+test("Postgres replay validates the durable request snapshot before returning existing credential", async () => {
+  const row = {
+    credential_id: "11111111-1111-4111-8111-111111111111",
+    tenant_id: "tenant-a",
+    namespace_id: "objects",
+    scopes: ["object:read"],
+    state: "ACTIVE",
+    secret_verifier: "a".repeat(64),
+    issuance_key_hash: "b".repeat(64),
+    issuance_request_hash: "c".repeat(64),
+  };
+  const sql = new ScriptedSql([[], [row]]);
+  const store = new PostgresApiCredentialStore(sql);
+  await assert.rejects(
+    store.createRecoverable({
+      credentialId: row.credential_id,
+      tenantId: "tenant-a",
+      namespaceId: "objects",
+      secretVerifier: "a".repeat(64),
+      scopes: ["object:write"],
+      issuanceKeyHash: "b".repeat(64),
+      issuanceRequestHash: "d".repeat(64),
+    }),
+    (error: unknown) => error instanceof ApiCredentialError
+      && error.code === "API_CREDENTIAL_IDEMPOTENCY_CONFLICT",
+  );
 });
 
 test("Postgres active lookup excludes revoked/disabled parent lifecycle in SQL", async () => {
@@ -150,7 +249,7 @@ test("Postgres active lookup excludes revoked/disabled parent lifecycle in SQL",
   assert.match(sql.calls[0].text, /t\.state = 'ACTIVE'/);
 });
 
-test("invalid token/scope syntax fails before durable lookup", async () => {
+test("invalid token/scope/idempotency syntax fails before durable lookup", async () => {
   const store = new MemoryStore();
   const service = new ApiCredentialService(store, "server-side-pepper");
   await assert.rejects(
@@ -159,9 +258,14 @@ test("invalid token/scope syntax fails before durable lookup", async () => {
       && error.code === "API_CREDENTIAL_TOKEN_INVALID",
   );
   await assert.rejects(
-    () => service.issue({ tenantId: "tenant-a", namespaceId: "objects", scopes: ["INVALID"] }),
+    () => service.issue({ ...issueInput, scopes: ["INVALID"] }),
     (error: unknown) => error instanceof ApiCredentialError
       && error.code === "API_SCOPE_INVALID",
+  );
+  await assert.rejects(
+    () => service.issue({ ...issueInput, idempotencyKey: "short" }),
+    (error: unknown) => error instanceof ApiCredentialError
+      && error.code === "IDEMPOTENCY_KEY_INVALID",
   );
   assert.equal(store.records.size, 0);
 });
