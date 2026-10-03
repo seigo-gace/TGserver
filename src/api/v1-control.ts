@@ -13,12 +13,17 @@ import {
   RouteProvisioningConflictError,
   RouteRecord,
 } from "../registry/route-provisioning";
+import {
+  ReplicaTargetRouteBinding,
+  ReplicaTargetRouteBindingError,
+} from "../storage/postgres-replica-target-route-binding-store";
 
 export type V1ControlAction =
   | "tenant:provision"
   | "namespace:provision"
   | "entitlement:provision"
   | "route:provision"
+  | "replica-target:provision"
   | "credential:issue"
   | "credential:revoke";
 
@@ -59,6 +64,16 @@ export interface V1RouteControl {
     routeId?: string;
   }): Promise<RouteRecord>;
   activateRoute(routeId: string): Promise<RouteRecord>;
+}
+
+export interface V1ReplicaTargetControl {
+  register(input: {
+    tenantId: string;
+    namespaceId: string;
+    primaryRouteKey: string;
+    targetClass: string;
+    targetRouteKey: string;
+  }): Promise<ReplicaTargetRouteBinding>;
 }
 
 export interface V1CredentialControl {
@@ -124,6 +139,17 @@ function routeBody(record: RouteRecord): Record<string, unknown> {
   };
 }
 
+function replicaTargetBody(record: ReplicaTargetRouteBinding): Record<string, unknown> {
+  return {
+    tenant_id: record.tenantId,
+    namespace_id: record.namespaceId,
+    primary_route_key: record.primaryRouteKey,
+    target_class: record.targetClass,
+    target_route_key: record.targetRouteKey,
+    activation_performed: false,
+  };
+}
+
 function credentialBody(record: ApiCredentialRecord): Record<string, unknown> {
   return {
     credential_id: record.credentialId,
@@ -141,7 +167,11 @@ function errorResponse(error: unknown): V1ControlResponse {
       body: { status: "rejected", code: error.code },
     };
   }
-  if (error instanceof TenantControlConflictError || error instanceof RouteProvisioningConflictError) {
+  if (
+    error instanceof TenantControlConflictError
+    || error instanceof RouteProvisioningConflictError
+    || error instanceof ReplicaTargetRouteBindingError
+  ) {
     return { statusCode: 409, body: { status: "rejected", code: error.code } };
   }
   if (error instanceof ApiCredentialError) {
@@ -159,6 +189,7 @@ export class V1ControlApi {
     private readonly tenants: V1TenantControl,
     private readonly routes: V1RouteControl,
     private readonly credentials: V1CredentialControl,
+    private readonly replicaTargets?: V1ReplicaTargetControl,
   ) {}
 
   private async run(
@@ -252,6 +283,21 @@ export class V1ControlApi {
     });
   }
 
+  registerReplicaTarget(authorization: string | undefined, body: unknown): Promise<V1ControlResponse> {
+    return this.run(authorization, "replica-target:provision", async () => {
+      if (!this.replicaTargets) throw new Error("REPLICA_TARGET_CONTROL_UNAVAILABLE");
+      const input = bodyRecord(body);
+      const record = await this.replicaTargets.register({
+        tenantId: required(input.tenant_id, "TENANT_ID_REQUIRED"),
+        namespaceId: required(input.namespace_id, "NAMESPACE_ID_REQUIRED"),
+        primaryRouteKey: required(input.primary_route_key, "PRIMARY_ROUTE_KEY_REQUIRED"),
+        targetClass: required(input.target_class, "REPLICA_TARGET_CLASS_REQUIRED"),
+        targetRouteKey: required(input.target_route_key, "REPLICA_TARGET_ROUTE_KEY_REQUIRED"),
+      });
+      return { statusCode: 201, body: replicaTargetBody(record) };
+    });
+  }
+
   issueCredential(authorization: string | undefined, body: unknown): Promise<V1ControlResponse> {
     return this.run(authorization, "credential:issue", async () => {
       const input = bodyRecord(body);
@@ -309,6 +355,10 @@ export function createV1ControlRouter(api: V1ControlApi): Router {
   });
   router.post("/control/routes/:routeId/activate", async (req, res) => {
     const result = await api.activateRoute(auth(req.header("authorization") ?? undefined), req.params.routeId);
+    res.status(result.statusCode).json(result.body);
+  });
+  router.post("/control/replica-targets", async (req, res) => {
+    const result = await api.registerReplicaTarget(auth(req.header("authorization") ?? undefined), req.body);
     res.status(result.statusCode).json(result.body);
   });
   router.post("/control/credentials", async (req, res) => {

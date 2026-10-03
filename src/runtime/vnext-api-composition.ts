@@ -7,6 +7,7 @@ import {
   V1ControlApi,
   V1ControlAuthorizer,
   V1CredentialControl,
+  V1ReplicaTargetControl,
   V1RouteControl,
   V1TenantControl,
 } from "../api/v1-control";
@@ -45,6 +46,7 @@ export type VNextApiCompositionInput = {
   bootstrapControl: V1BootstrapControl;
   tenantControl: V1TenantControl;
   routeControl: V1RouteControl;
+  replicaTargetControl?: V1ReplicaTargetControl;
   capabilities: V1CapabilitySource;
   maxObjectBytes: number;
   maxSearchLimit: number;
@@ -69,6 +71,7 @@ export function composeVNextApiBundle(input: VNextApiCompositionInput): V1ApiBun
       input.tenantControl,
       input.routeControl,
       input.credentials,
+      input.replicaTargetControl,
     ),
     admin: new V1AdminApi(input.adminAuthorizer, input.bootstrapControl),
     operational: new V1OperationalApi(input.runtime, input.capabilities),

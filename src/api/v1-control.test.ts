@@ -5,6 +5,7 @@ import {
   V1ControlAuthorizationError,
   V1ControlAuthorizer,
   V1CredentialControl,
+  V1ReplicaTargetControl,
   V1RouteControl,
   V1TenantControl,
 } from "./v1-control";
@@ -41,6 +42,14 @@ class FakeRoutes implements V1RouteControl {
   }
 }
 
+class FakeReplicaTargets implements V1ReplicaTargetControl {
+  calls: string[] = [];
+  async register(input: { tenantId: string; namespaceId: string; primaryRouteKey: string; targetClass: string; targetRouteKey: string }) {
+    this.calls.push(`${input.primaryRouteKey}:${input.targetClass}:${input.targetRouteKey}`);
+    return { ...input };
+  }
+}
+
 class FakeCredentials implements V1CredentialControl {
   revoked: string[] = [];
   async issue(input: { tenantId: string; namespaceId: string; scopes: string[] }) {
@@ -49,15 +58,19 @@ class FakeCredentials implements V1CredentialControl {
   async revoke(credentialId: string) { this.revoked.push(credentialId); }
 }
 
-function api(authorizer = new AllowAuthorizer()) {
-  return { authorizer, tenants: new FakeTenants(), routes: new FakeRoutes(), credentials: new FakeCredentials(), instance: undefined as V1ControlApi | undefined };
-}
-
 function build(authorizer = new AllowAuthorizer()) {
   const tenants = new FakeTenants();
   const routes = new FakeRoutes();
   const credentials = new FakeCredentials();
-  return { authorizer, tenants, routes, credentials, control: new V1ControlApi(authorizer, tenants, routes, credentials) };
+  const replicaTargets = new FakeReplicaTargets();
+  return {
+    authorizer,
+    tenants,
+    routes,
+    credentials,
+    replicaTargets,
+    control: new V1ControlApi(authorizer, tenants, routes, credentials, replicaTargets),
+  };
 }
 
 test("control plane authorizes each privileged operation before mutating state", async () => {
@@ -111,6 +124,48 @@ test("route control response hides physical pool and Telegram placement", async 
   assert.equal(response.body.route_id, "route-1");
   assert.equal("pool_id" in response.body, false);
   assert.equal("chat_id" in response.body, false);
+});
+
+test("Replica target binding is separately authorized, registration-only, and hides physical placement", async () => {
+  const ctx = build();
+  const response = await ctx.control.registerReplicaTarget("Bearer control", {
+    tenant_id: "tenant-a",
+    namespace_id: "objects",
+    primary_route_key: "primary",
+    target_class: "REPLICA",
+    target_route_key: "replica",
+  });
+  assert.equal(response.statusCode, 201);
+  assert.deepEqual(response.body, {
+    tenant_id: "tenant-a",
+    namespace_id: "objects",
+    primary_route_key: "primary",
+    target_class: "REPLICA",
+    target_route_key: "replica",
+    activation_performed: false,
+  });
+  assert.deepEqual(ctx.replicaTargets.calls, ["primary:REPLICA:replica"]);
+  assert.deepEqual(ctx.authorizer.actions, ["replica-target:provision"]);
+  assert.equal("group_id" in response.body, false);
+  assert.equal("chat_id" in response.body, false);
+});
+
+test("Replica target control fails closed when runtime wiring is absent", async () => {
+  const control = new V1ControlApi(
+    new AllowAuthorizer(),
+    new FakeTenants(),
+    new FakeRoutes(),
+    new FakeCredentials(),
+  );
+  const response = await control.registerReplicaTarget("Bearer control", {
+    tenant_id: "tenant-a",
+    namespace_id: "objects",
+    primary_route_key: "primary",
+    target_class: "REPLICA",
+    target_route_key: "replica",
+  });
+  assert.equal(response.statusCode, 422);
+  assert.equal(response.body.code, "REPLICA_TARGET_CONTROL_UNAVAILABLE");
 });
 
 test("domain lifecycle conflicts are returned as 409", async () => {
