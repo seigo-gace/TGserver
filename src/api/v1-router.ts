@@ -1,5 +1,9 @@
 import { Router } from "express";
 import {
+  createV1AdminRouter,
+  V1AdminApi,
+} from "./v1-admin";
+import {
   createV1ControlRouter,
   V1ControlApi,
 } from "./v1-control";
@@ -26,6 +30,7 @@ export type V1ApiBundle = {
   objects: V1ObjectApi;
   search: V1EventSearchApi;
   control: V1ControlApi;
+  admin: V1AdminApi;
   operational: V1OperationalApi;
   maxObjectBytes: number;
 };
@@ -47,6 +52,7 @@ export function createV1Router(bundle: V1ApiBundle): Router {
   router.use(createV1EventSearchRouter(bundle.search));
   router.use(createV1ObjectRouter(bundle.objects, bundle.maxObjectBytes));
   router.use(createV1ControlRouter(bundle.control));
+  router.use(createV1AdminRouter(bundle.admin));
   return router;
 }
 

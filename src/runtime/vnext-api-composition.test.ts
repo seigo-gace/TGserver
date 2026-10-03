@@ -62,7 +62,7 @@ const principal: ApiCredentialPrincipal = {
   scopes: ["event:write", "event:read", "object:write", "object:read"],
 };
 
-test("API composition uses one gated runtime for Event, Object and readiness", async () => {
+test("API composition uses one gated runtime and keeps bootstrap registration behind admin authorizer", async () => {
   const runtime = new GatedVNextRuntime(
     { enabled: false, profile: "disabled" },
     components,
@@ -72,11 +72,19 @@ test("API composition uses one gated runtime for Event, Object and readiness", a
     async issue() { throw new Error("NOT_USED"); },
     async revoke() {},
   };
+  let bootstrapCalls = 0;
   const bundle = composeVNextApiBundle({
     runtime,
     credentials,
     search: { async search() { return { hits: [], estimatedTotalHits: 0 }; } },
     controlAuthorizer: { async authorize() {} },
+    adminAuthorizer: { async authorize() {} },
+    bootstrapControl: {
+      async register() {
+        bootstrapCalls++;
+        return { providers: [], botSlots: [], pools: [], groups: [] };
+      },
+    },
     tenantControl: {} as never,
     routeControl: {} as never,
     capabilities: {
@@ -105,4 +113,14 @@ test("API composition uses one gated runtime for Event, Object and readiness", a
     }),
     /VNEXT_RUNTIME_DISABLED/,
   );
+
+  const admin = await bundle.admin.registerBootstrap("Bearer admin", {
+    providers: [],
+    bot_slots: [],
+    pools: [],
+    groups: [],
+  });
+  assert.equal(admin.statusCode, 201);
+  assert.equal(admin.body.activation_performed, false);
+  assert.equal(bootstrapCalls, 1);
 });

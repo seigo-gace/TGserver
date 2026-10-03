@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Router } from "express";
+import { V1AdminApi } from "./v1-admin";
 import { V1ControlApi } from "./v1-control";
 import { V1EventApi } from "./v1-events";
 import { V1ObjectApi } from "./v1-objects";
@@ -18,12 +19,13 @@ function bundle(): V1ApiBundle {
     objects: {} as V1ObjectApi,
     search: {} as V1EventSearchApi,
     control: {} as V1ControlApi,
+    admin: {} as V1AdminApi,
     operational: {} as V1OperationalApi,
     maxObjectBytes: 1024,
   };
 }
 
-test("canonical v1 router composes all source routers without mounting production", () => {
+test("canonical v1 router composes data, control, admin and operational routers without mounting production", () => {
   const router = createV1Router(bundle());
   assert.equal(typeof router, "function");
 });
