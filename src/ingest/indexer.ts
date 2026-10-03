@@ -2,6 +2,7 @@ import { MeiliSearch } from "meilisearch";
 import { LogDocument, LogSearchOptions } from "../types";
 import { AsyncBatcher } from "../perf/perf";
 import { config } from "../config";
+import { parseSearchRequest } from "./search-query";
 
 function filterValue(value: string): string {
   return JSON.stringify(value);
@@ -24,7 +25,9 @@ export class LogIndexer {
   }
   async add(doc: LogDocument): Promise<void> { await this.batcher.add(doc); }
 
-  async search(query: string, opts: LogSearchOptions = {}) {
+  async search(query: string, rawOpts: LogSearchOptions = {}) {
+    const parsed = parseSearchRequest({ query, ...rawOpts });
+    const opts = parsed.options;
     const filters: string[] = [];
     if (opts.project_id) filters.push(`project_id = ${filterValue(opts.project_id)}`);
     if (opts.severity) filters.push(`severity = ${filterValue(opts.severity)}`);
@@ -36,7 +39,7 @@ export class LogIndexer {
     if (opts.workflow) filters.push(`workflow = ${filterValue(opts.workflow)}`);
     if (opts.run_id) filters.push(`run_id = ${filterValue(opts.run_id)}`);
     if (opts.module) filters.push(`module = ${filterValue(opts.module)}`);
-    return this.client.index("logs").search(query, {
+    return this.client.index("logs").search(parsed.query, {
       filter: filters.length ? filters.join(" AND ") : undefined,
       sort: ["timestamp:desc"],
     });
