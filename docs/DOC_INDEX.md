@@ -29,6 +29,7 @@
 - `docs/WORK_REPORT.md` — 時系列作業履歴。追記専用
 - `docs/runbooks/VPS_INIT.md` — VPS初期化ランブック
 - `docs/runbooks/IDE_CONVERSATION_BRIDGE.md` — VS Code / Cursor会話Bridge導入
+- `docs/runbooks/GITHUB_TGSERVER_EVIDENCE_BRIDGE.md` — GitHub ActionsからTGserver `/health` `/search`だけをREAD ONLYで使う共通Evidence Bridge。P004/P005専用利用とP007開発共通/P008 Server共通Routeの責務、Secret非露出、bounded query、Completion Gateを定義
 
 ## 原本
 - `docs/raw/TGS_DESIGN_ROOT_ORIGINAL.txt` — アップロード原本。編集禁止
@@ -46,6 +47,8 @@
 - `src/storage/user-storage.ts` — current Consumer-specific one-user/one-topic storage lane
 - `src/storage/registry.ts` — current JSON registry/state loader
 - `collector/conversation_collector.py` — IDE会話生ログの自動収集・再送・checkpoint
+- `clients/github-actions/tgserver-read-evidence-template.yml` — 他Projectへcopyして使うREAD ONLY GitHub Evidence workflow template
+- `clients/github-actions/tgserver-evidence-query.example.json` — bounded query設定例
 
 ## vNext実装開始時の読み順
 
