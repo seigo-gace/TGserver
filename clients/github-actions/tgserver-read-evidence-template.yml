@@ -1,0 +1,101 @@
+name: TGserver Evidence Read
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/tgserver-evidence-query.json
+      - .github/workflows/tgserver-evidence-read.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tgserver-evidence-read
+  cancel-in-progress: true
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TGSERVER_BASE_URL: ${{ vars.TGSERVER_BASE_URL }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.TGSERVER_CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.TGSERVER_CF_ACCESS_CLIENT_SECRET }}
+      TGSERVER_API_TOKEN: ${{ secrets.TGSERVER_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate bounded query config
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${TGSERVER_BASE_URL:-}"
+          node <<'NODE'
+          const fs=require('node:fs');
+          const url=new URL(process.env.TGSERVER_BASE_URL);
+          if(url.protocol!=='https:') throw new Error('HTTPS_REQUIRED');
+          const cfg=JSON.parse(fs.readFileSync('.github/tgserver-evidence-query.json','utf8'));
+          if(!Array.isArray(cfg.queries)||cfg.queries.length<1||cfg.queries.length>20) throw new Error('INVALID_QUERY_SET');
+          for(const [i,q] of cfg.queries.entries()){
+            if(!/^P\d+$/.test(String(q.project_id||''))) throw new Error(`INVALID_PROJECT_ID_${i}`);
+            if(typeof q.query!=='string'||q.query.length>256) throw new Error(`INVALID_QUERY_${i}`);
+            const limit=Number(q.limit??50);
+            if(!Number.isInteger(limit)||limit<1||limit>100) throw new Error(`INVALID_LIMIT_${i}`);
+          }
+          NODE
+
+      - name: Health and bounded search
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="${TGSERVER_BASE_URL%/}"
+          auth=()
+          if [ -n "${CF_ACCESS_CLIENT_ID:-}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ]; then
+            auth+=( -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}" -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}" )
+          fi
+          if [ -n "${TGSERVER_API_TOKEN:-}" ]; then auth+=( -H "Authorization: Bearer ${TGSERVER_API_TOKEN}" ); fi
+          code="$(curl --silent --show-error --connect-timeout 5 --max-time 15 "${auth[@]}" -o tgserver-health.json -w '%{http_code}' "$base/health")"
+          echo "TGSERVER_HEALTH_HTTP=$code"
+          [[ "$code" =~ ^2[0-9][0-9]$ ]]
+          export TGSERVER_BASE_URL="$base"
+          node <<'NODE'
+          const fs=require('node:fs');
+          const cp=require('node:child_process');
+          const cfg=JSON.parse(fs.readFileSync('.github/tgserver-evidence-query.json','utf8'));
+          const headers=['content-type: application/json'];
+          if(process.env.CF_ACCESS_CLIENT_ID&&process.env.CF_ACCESS_CLIENT_SECRET){headers.push('CF-Access-Client-Id: '+process.env.CF_ACCESS_CLIENT_ID,'CF-Access-Client-Secret: '+process.env.CF_ACCESS_CLIENT_SECRET);}
+          if(process.env.TGSERVER_API_TOKEN) headers.push('Authorization: Bearer '+process.env.TGSERVER_API_TOKEN);
+          const forbidden=/(authorization|cookie|api[_-]?key|secret|password|private[_-]?key|access[_-]?token|refresh[_-]?token)/i;
+          const scrub=v=>v==null?v:typeof v==='string'?v.replace(/Bearer\s+\S+/gi,'Bearer [REDACTED]').replace(/(?:api[_-]?key|secret|password|token)\s*[:=]\s*\S+/gi,m=>m.split(/[:=]/)[0]+'=[REDACTED]'):Array.isArray(v)?v.map(scrub):typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,forbidden.test(k)?'[REDACTED]':scrub(x)])):v;
+          const sources=[];
+          for(const q of cfg.queries){
+            const args=['--silent','--show-error','--fail-with-body','--connect-timeout','5','--max-time','20'];
+            for(const h of headers) args.push('-H',h);
+            args.push('--data-binary',JSON.stringify({query:q.query,project_id:q.project_id,limit:Number(q.limit||50)}),process.env.TGSERVER_BASE_URL+'/search');
+            const body=JSON.parse(cp.execFileSync('curl',args,{encoding:'utf8'}));
+            const hits=Array.isArray(body?.hits)?body.hits:[];
+            const safe=scrub(hits.slice(0,Math.min(Number(q.limit||50),100)));
+            sources.push({purpose:String(q.purpose||''),project_id:q.project_id,query:q.query,hit_count:hits.length,returned_count:safe.length,hits:safe});
+            console.log(`TGSERVER_${q.project_id}_HIT_COUNT=${hits.length}`);
+          }
+          fs.writeFileSync('tgserver-evidence.json',JSON.stringify({schema:'gace.tgserver-evidence/v1',retrieved_at:new Date().toISOString(),sources},null,2));
+          NODE
+          rm -f tgserver-health.json
+
+      - name: Upload sanitized evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: tgserver-evidence-${{ github.run_id }}
+          path: tgserver-evidence.json
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Safety summary
+        if: always()
+        shell: bash
+        run: |
+          echo "TGSERVER_LANE=READ_ONLY"
+          echo "TGSERVER_INGEST_CALLED=FALSE"
+          echo "SOURCE_MUTATION=NONE"
+          echo "SECRET_VALUE_OUTPUT=NONE"
