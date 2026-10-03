@@ -8,12 +8,12 @@ const hostedSlot: EligibleBotSlot = {
   botSlotId: "TGS-VN-BOT-A",
   providerId: "hosted-primary",
   providerMode: "HOSTED_BOT_API",
-  credentialRef: "env:TGS_VNEXT_BOT_A_TOKEN",
+  credentialRef: "tg-vnext-bot-a",
   capabilities: { schemaVersion: 1 },
   capabilityRevision: 1,
 };
 
-test("hosted sender resolves opaque credential_ref and forwards only through injected transport", async () => {
+test("hosted sender resolves logical credential_ref and forwards only through injected transport", async () => {
   const seenCredentials: string[] = [];
   const sends: unknown[][] = [];
   const resolver = new HostedBotApiTextSenderResolver(

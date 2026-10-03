@@ -15,39 +15,58 @@ function required(value: string, code: string): string {
   return normalized;
 }
 
-export const DEFAULT_ALLOWED_ENV_CREDENTIAL_REFS = new Set<string>([
-  "env:TGS_VNEXT_BOT_A_TOKEN",
-  "env:TGS_VNEXT_BOT_B_TOKEN",
+function logicalRef(value: string): string {
+  const normalized = required(value, "CREDENTIAL_REF_REQUIRED");
+  if (!/^[a-z][a-z0-9._-]{2,127}$/.test(normalized)) {
+    throw new CredentialResolutionError("CREDENTIAL_REF_UNSUPPORTED");
+  }
+  return normalized;
+}
+
+function envName(value: string): string {
+  const normalized = required(value, "CREDENTIAL_ENV_NAME_REQUIRED");
+  if (!/^[A-Z][A-Z0-9_]{2,127}$/.test(normalized)) {
+    throw new CredentialResolutionError("CREDENTIAL_ENV_NAME_INVALID");
+  }
+  return normalized;
+}
+
+export const DEFAULT_ENV_CREDENTIAL_BINDINGS = new Map<string, string>([
+  ["tg-vnext-bot-a", "TGS_VNEXT_BOT_A_TOKEN"],
+  ["tg-vnext-bot-b", "TGS_VNEXT_BOT_B_TOKEN"],
 ]);
 
 /**
- * Resolves an explicitly allow-listed environment credential reference without
- * persisting or logging the underlying secret. The durable Provider/Bot registry
- * stores only the opaque reference.
+ * Resolves a logical credential reference through an explicit runtime binding.
  *
- * The allow-list is part of the runtime composition boundary. A database value
- * cannot select an arbitrary process environment variable such as DATABASE_URL,
- * service credentials, or unrelated API keys.
- *
- * This adapter is intentionally independent from legacy `config.ts` so vNext
- * disabled mode does not eagerly read Bot credentials. A future Vault/KMS-backed
- * resolver can implement the same interface without changing Provider code.
+ * Durable state never stores an environment-variable name. A database value can
+ * only select a logical ref present in the injected binding map, and that map is
+ * the sole authority that chooses which process environment variable is read.
+ * Raw secrets are returned only to the provider transport boundary and are never
+ * persisted or embedded in errors.
  */
 export class EnvironmentCredentialResolver implements CredentialResolver {
+  private readonly bindings: ReadonlyMap<string, string>;
+
   constructor(
     private readonly env: Readonly<Record<string, string | undefined>> = process.env,
-    private readonly allowedRefs: ReadonlySet<string> = DEFAULT_ALLOWED_ENV_CREDENTIAL_REFS,
-  ) {}
+    bindings: ReadonlyMap<string, string> = DEFAULT_ENV_CREDENTIAL_BINDINGS,
+  ) {
+    const normalized = new Map<string, string>();
+    for (const [refInput, envInput] of bindings) {
+      const ref = logicalRef(refInput);
+      const name = envName(envInput);
+      if (normalized.has(ref)) throw new CredentialResolutionError("CREDENTIAL_REF_BINDING_DUPLICATE");
+      normalized.set(ref, name);
+    }
+    this.bindings = normalized;
+  }
 
   resolve(credentialRef: string): string {
-    const ref = required(credentialRef, "CREDENTIAL_REF_REQUIRED");
-    const match = /^env:([A-Z][A-Z0-9_]{2,127})$/.exec(ref);
-    if (!match) throw new CredentialResolutionError("CREDENTIAL_REF_UNSUPPORTED");
-    if (!this.allowedRefs.has(ref)) {
-      throw new CredentialResolutionError("CREDENTIAL_REF_NOT_ALLOWED");
-    }
-
-    const value = this.env[match[1]]?.trim() ?? "";
+    const ref = logicalRef(credentialRef);
+    const name = this.bindings.get(ref);
+    if (!name) throw new CredentialResolutionError("CREDENTIAL_REF_NOT_ALLOWED");
+    const value = this.env[name]?.trim() ?? "";
     if (!value) throw new CredentialResolutionError("CREDENTIAL_NOT_CONFIGURED");
     return value;
   }

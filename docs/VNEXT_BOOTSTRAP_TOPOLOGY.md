@@ -115,16 +115,18 @@ forum_enabled=true
 
 For each new bot TGserver needs the secret token through the secret-management path; token values must never be stored in Git, Notion, Meili, normal logs or API responses.
 
-TGserver API stores/reports only a bot slot ID and credential reference, never the raw token.
+TGserver API stores/reports only a bot slot ID and logical credential reference, never the raw token or an environment-variable selector.
 
 Current vNext credential references:
 
 ```text
-TGS-VN-BOT-A -> env:TGS_VNEXT_BOT_A_TOKEN
-TGS-VN-BOT-B -> env:TGS_VNEXT_BOT_B_TOKEN
+TGS-VN-BOT-A -> tg-vnext-bot-a -> runtime binding TGS_VNEXT_BOT_A_TOKEN
+TGS-VN-BOT-B -> tg-vnext-bot-b -> runtime binding TGS_VNEXT_BOT_B_TOKEN
 ```
 
-The secret values themselves remain outside Git/Notion/Registry.
+Only the runtime-owned binding map knows the environment-variable names. Durable Registry values cannot select arbitrary process environment variables. The secret values themselves remain outside Git/Notion/Registry.
+
+`VNextBootstrapRegistrar` accepts generic Provider/Bot/Pool/Group plans, validates all logical references before mutation, and registers Pools/Groups only in `VERIFYING`. It does **not** activate Providers, Bots, Pools, Groups, Routes, or traffic. Concrete Pool mapping remains caller/Control-Plane input and is not hardcoded from the seven operator labels.
 
 ## 6. API-first management surface
 
@@ -167,6 +169,8 @@ API behavior requirements:
 - API can add/remove bot slots without code changes
 - API can expose structured IDs and state but never secrets
 - destructive operations support dry-run or explicit evidence where practical
+
+Current Source now has a guarded canonical `/v1` router aggregator plus safe `/health`, `/ready`, `/live`, and `/capabilities` source surfaces. The router is still default-OFF through the isolated runtime gate and is not mounted into the production server entrypoint.
 
 ## 7. Group registration result
 
