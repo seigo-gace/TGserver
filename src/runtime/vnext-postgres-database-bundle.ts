@@ -1,6 +1,7 @@
 import { SqlExecutor } from "../control/postgres-operation-ledger";
 import { PostgresLocatorBotSlotResolver } from "../providers/postgres-locator-bot-slot-resolver";
 import { PostgresProviderReceiptStore } from "../providers/postgres-provider-receipt-store";
+import { PostgresObjectOperationRecoveryStore } from "../reconcile/postgres-object-operation-recovery-store";
 import { PostgresObjectChunkJournal } from "../storage/postgres-object-chunk-journal";
 import { PostgresObjectDeleteJournal } from "../storage/postgres-object-delete-journal";
 import { PostgresObjectDeleteLifecycle } from "../storage/postgres-object-delete-lifecycle";
@@ -23,7 +24,8 @@ import {
  * Control/Registry resources are delegated to the existing SQL Control Plane
  * composer. This bundle adds Data Plane Object/Replica/Repair stores using the
  * exact same SqlExecutor. It therefore does not duplicate control composition
- * and cannot accidentally point control and data state at different databases.
+ * and cannot accidentally point control, data, and recovery state at different
+ * databases.
  *
  * Construction performs no SQL query, migration, Telegram/Meili call,
  * activation, or worker start.
@@ -36,6 +38,7 @@ export type VNextPostgresDatabaseBundle = {
   objects: PostgresVNextObjectStore;
   objectRoutes: PostgresObjectRouteBindingStore;
   objectIntents: PostgresObjectOperationIntentStore;
+  objectRecovery: PostgresObjectOperationRecoveryStore;
   objectChunks: PostgresObjectChunkJournal;
   objectDeletes: PostgresObjectDeleteJournal;
   objectDeleteLifecycle: PostgresObjectDeleteLifecycle;
@@ -58,6 +61,7 @@ export function composeVNextPostgresDatabaseBundle(
     objects: new PostgresVNextObjectStore(sql),
     objectRoutes: new PostgresObjectRouteBindingStore(sql),
     objectIntents: new PostgresObjectOperationIntentStore(sql),
+    objectRecovery: new PostgresObjectOperationRecoveryStore(sql),
     objectChunks: new PostgresObjectChunkJournal(sql),
     objectDeletes: new PostgresObjectDeleteJournal(sql),
     objectDeleteLifecycle: new PostgresObjectDeleteLifecycle(sql),
