@@ -109,15 +109,13 @@ async function reset(): Promise<void> {
   `);
 }
 
-test("real PostgreSQL repair queue claims once and distinguishes retryable from quarantine", {
+test("real PostgreSQL repair queue claims once, separates stale claims, and fences ambiguous retries", {
   skip: !DATABASE_URL,
 }, async () => {
   await reset();
   const queue = new PostgresObjectReplicaRepairQueue(new PsqlExecutor());
-  const candidates = await queue.listCandidates({
-    limit: 10,
-    updatedBefore: new Date(Date.now() + 60_000).toISOString(),
-  });
+  const cutoff = new Date(Date.now() + 60_000).toISOString();
+  const candidates = await queue.listCandidates({ limit: 10, updatedBefore: cutoff });
   assert.equal(candidates.length, 1);
   assert.equal(candidates[0].replicaId, "22222222-2222-4222-8222-222222222222");
 
@@ -135,8 +133,15 @@ test("real PostgreSQL repair queue claims once and distinguishes retryable from 
     WHERE replica_id = '22222222-2222-4222-8222-222222222222'
   `));
   assert.deepEqual(state, [{ state: "QUARANTINED", last_error_code: "PROVIDER_OUTCOME_AMBIGUOUS" }]);
-  assert.deepEqual(await queue.listCandidates({
-    limit: 10,
-    updatedBefore: new Date(Date.now() + 60_000).toISOString(),
-  }), []);
+  assert.deepEqual(await queue.listCandidates({ limit: 10, updatedBefore: cutoff }), []);
+
+  await psql(`
+    UPDATE tgs_object_replicas
+    SET state = 'REPAIRING', updated_at = now() - interval '10 minutes'
+    WHERE replica_id = '22222222-2222-4222-8222-222222222222'
+  `);
+  const stale = await queue.listStaleClaims({ limit: 10, updatedBefore: cutoff });
+  assert.equal(stale.length, 1);
+  assert.equal(stale[0].replicaId, candidates[0].replicaId);
+  assert.deepEqual(await queue.listCandidates({ limit: 10, updatedBefore: cutoff }), []);
 });

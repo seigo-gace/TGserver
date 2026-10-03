@@ -71,12 +71,15 @@ function errorCode(value: string): string {
  * DEGRADED -> REPAIRING transition, so multiple workers cannot materialize the
  * same replica concurrently. A failed physical attempt can return to DEGRADED
  * only when the caller has explicit NOT_COMMITTED evidence; uncertain outcomes
- * are quarantined instead of being blindly retried.
+ * are quarantined instead of being blindly retried. Stale REPAIRING claims are
+ * exposed separately for evidence-based reconciliation and are never retried by
+ * the normal candidate path.
  */
 export class PostgresObjectReplicaRepairQueue {
   constructor(private readonly sql: SqlExecutor) {}
 
-  async listCandidates(input: {
+  private async listByState(input: {
+    state: "DEGRADED" | "REPAIRING";
     limit: number;
     updatedBefore: string;
   }): Promise<ReplicaRepairCandidate[]> {
@@ -85,12 +88,26 @@ export class PostgresObjectReplicaRepairQueue {
     const result = await this.sql.query<Row>(
       `SELECT ${COLUMNS}
        FROM tgs_object_replicas
-       WHERE state = 'DEGRADED' AND updated_at <= $2::timestamptz
+       WHERE state = $3 AND updated_at <= $2::timestamptz
        ORDER BY updated_at ASC, replica_id ASC
        LIMIT $1`,
-      [limit, cutoff],
+      [limit, cutoff, input.state],
     );
     return result.rows.map(candidate);
+  }
+
+  async listCandidates(input: {
+    limit: number;
+    updatedBefore: string;
+  }): Promise<ReplicaRepairCandidate[]> {
+    return this.listByState({ ...input, state: "DEGRADED" });
+  }
+
+  async listStaleClaims(input: {
+    limit: number;
+    updatedBefore: string;
+  }): Promise<ReplicaRepairCandidate[]> {
+    return this.listByState({ ...input, state: "REPAIRING" });
   }
 
   async claim(replicaIdInput: string): Promise<ReplicaRepairCandidate | null> {
