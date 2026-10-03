@@ -5,14 +5,27 @@ It does not apply to the separate TGserver vNext service for the Astera App plat
 
 ## Reserved lanes
 
-- `P007` — `development-ci`
-  - Shared sink for GitHub Actions and development verification logs.
-  - Existing severity routing is preserved: `P007_error`, `P007_warn`, `P007_info`, `P007_debug`, `P007_trace`.
-- `P008` — `server-ops`
-  - Shared sink for VPS / Docker / deploy / health / backup / security operation logs.
-  - Existing severity routing is preserved: `P008_error`, `P008_warn`, `P008_info`, `P008_debug`, `P008_trace`.
+- `P010` — `development-log`
+  - Shared sink for GitHub Actions, development verification, test and debug logs.
+  - Existing severity routing is preserved: `P010_error`, `P010_warn`, `P010_info`, `P010_debug`, `P010_trace`.
+- `P011` — `system-log`
+  - Shared sink for VPS, Docker, deploy, health, backup, security and other server/system operation logs.
+  - Existing severity routing is preserved: `P011_error`, `P011_warn`, `P011_info`, `P011_debug`, `P011_trace`.
+
+`P007`, `P008` and `P009` are intentionally not assigned by this change. Master designated `P010` and later IDs as the allocation range for these shared development/server lanes.
 
 Repository, workflow/run, job, commit SHA and environment identifiers belong in the log message/hint. No new routing semantics are introduced.
+
+## GitHub read bridge
+
+GitHub Actions may read the original TGserver through the existing HTTP API:
+
+- `GET /health`
+- `POST /search`
+
+The bridge uses `P010` for development/CI logs and `P011` for system/server logs. It is read-only: it does not call `/ingest` or `/ingest/bulk` when retrieving logs.
+
+The public base URL is runtime configuration and must not be fabricated or embedded until its exact legacy TGserver hostname is verified. A GitHub Actions repository variable named `LEGACY_TGSERVER_URL` is the canonical bridge input.
 
 ## Compatibility
 
