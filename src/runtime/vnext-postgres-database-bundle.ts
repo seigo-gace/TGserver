@@ -4,6 +4,7 @@ import { PostgresProviderReceiptStore } from "../providers/postgres-provider-rec
 import { PostgresObjectChunkJournal } from "../storage/postgres-object-chunk-journal";
 import { PostgresObjectDeleteJournal } from "../storage/postgres-object-delete-journal";
 import { PostgresObjectDeleteLifecycle } from "../storage/postgres-object-delete-lifecycle";
+import { PostgresObjectOperationIntentStore } from "../storage/postgres-object-operation-intent-store";
 import { PostgresObjectReplicaReadStore } from "../storage/postgres-object-replica-read-store";
 import { PostgresObjectReplicaRepairQueue } from "../storage/postgres-object-replica-repair-queue";
 import { PostgresVNextObjectReplicaStore } from "../storage/postgres-object-replica-store";
@@ -34,6 +35,7 @@ export type VNextPostgresDatabaseBundle = {
   locatorBotSlots: PostgresLocatorBotSlotResolver;
   objects: PostgresVNextObjectStore;
   objectRoutes: PostgresObjectRouteBindingStore;
+  objectIntents: PostgresObjectOperationIntentStore;
   objectChunks: PostgresObjectChunkJournal;
   objectDeletes: PostgresObjectDeleteJournal;
   objectDeleteLifecycle: PostgresObjectDeleteLifecycle;
@@ -55,6 +57,7 @@ export function composeVNextPostgresDatabaseBundle(
     locatorBotSlots: new PostgresLocatorBotSlotResolver(sql),
     objects: new PostgresVNextObjectStore(sql),
     objectRoutes: new PostgresObjectRouteBindingStore(sql),
+    objectIntents: new PostgresObjectOperationIntentStore(sql),
     objectChunks: new PostgresObjectChunkJournal(sql),
     objectDeletes: new PostgresObjectDeleteJournal(sql),
     objectDeleteLifecycle: new PostgresObjectDeleteLifecycle(sql),
