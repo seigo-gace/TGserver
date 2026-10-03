@@ -6,7 +6,16 @@ export const SEVERITY_ORDER: Record<Severity, number> = {
   error: 0, warn: 1, info: 2, debug: 3, trace: 4,
 };
 
-export interface LogEntry {
+export interface LogMetadata {
+  source?: string;
+  repo?: string;
+  branch?: string;
+  workflow?: string;
+  run_id?: string;
+  module?: string;
+}
+
+export interface LogEntry extends LogMetadata {
   project_id: string;
   severity: Severity;
   message: string;
@@ -20,7 +29,7 @@ export interface RoutingDestination {
   topicName: string;
 }
 
-export interface LogDocument {
+export interface LogDocument extends LogMetadata {
   id: string;          // = hash（primaryKey）
   project_id: string;
   severity: Severity;
@@ -28,6 +37,13 @@ export interface LogDocument {
   timestamp: string;
   hash: string;
   telegram_message_id?: number;
+}
+
+export interface LogSearchOptions extends LogMetadata {
+  project_id?: string;
+  severity?: Severity;
+  from?: string;
+  to?: string;
 }
 
 export type IngestResult =
