@@ -7,9 +7,12 @@ import { config } from "../config";
 
 export function computeHash(entry: LogEntry): string {
   const bucket = Math.floor(new Date(entry.timestamp).getTime() / 60000); // 1分バケット
-  return createHash("sha256")
-    .update(`${entry.project_id}|${entry.message}|${bucket}`)
-    .digest("hex").slice(0, 16);
+  const metadata = [entry.source, entry.repo, entry.branch, entry.workflow, entry.run_id, entry.module];
+  const hasMetadata = metadata.some((value) => value !== undefined);
+  const material = hasMetadata
+    ? `${entry.project_id}|${entry.severity}|${entry.message}|${metadata.map((v) => v ?? "").join("|")}|${bucket}`
+    : `${entry.project_id}|${entry.message}|${bucket}`; // legacy compatibility
+  return createHash("sha256").update(material).digest("hex").slice(0, 16);
 }
 
 export class ReceiptStore {
