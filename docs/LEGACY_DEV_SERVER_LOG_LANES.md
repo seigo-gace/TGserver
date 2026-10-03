@@ -7,14 +7,16 @@ It does not apply to the separate TGserver vNext service for the Astera App plat
 
 - `P010` — `development-log`
   - Shared sink for GitHub Actions, development verification, test and debug logs.
-  - Existing severity routing is preserved: `P010_error`, `P010_warn`, `P010_info`, `P010_debug`, `P010_trace`.
+  - All severities route to one Telegram forum topic: `10-Development`.
 - `P011` — `system-log`
   - Shared sink for VPS, Docker, deploy, health, backup, security and other server/system operation logs.
-  - Existing severity routing is preserved: `P011_error`, `P011_warn`, `P011_info`, `P011_debug`, `P011_trace`.
+  - All severities route to one Telegram forum topic: `11-SystemLog`.
 
-`P007`, `P008` and `P009` are intentionally not assigned by this change. Master designated `P010` and later IDs as the allocation range for these shared development/server lanes.
+Severity remains part of each log record and can still be used by `POST /search` filtering. The single-topic routing applies only to P010/P011. Existing P001-P006 keep their current severity-topic behavior.
 
-Repository, workflow/run, job, commit SHA and environment identifiers belong in the log message/hint. No new routing semantics are introduced.
+`P007`, `P008` and `P009` are intentionally not assigned by this change. Master designated topic 10 and later as the available range for these shared development/server lanes.
+
+Repository, workflow/run, job, commit SHA and environment identifiers belong in the log message/hint.
 
 ## GitHub read bridge
 
@@ -31,4 +33,4 @@ The public base URL is runtime configuration and must not be fabricated or embed
 
 `P001` through `P006` are unchanged. The HTTP ingest contract remains `POST /ingest` and `POST /ingest/bulk` with `project_id`, `severity`, `message`, optional `hint`, and `timestamp`.
 
-The Telegram topics must be provisioned by the existing `topics:provision` mechanism before Telegram delivery is considered active. Registry-only changes do not constitute live activation.
+`topics:provision` remains the live activation path. For fixed-topic projects it creates exactly one Telegram topic; for legacy projects it keeps the existing five-severity-topic behavior. Registry-only changes do not constitute live activation.
