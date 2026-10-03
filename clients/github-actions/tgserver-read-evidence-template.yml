@@ -37,9 +37,18 @@ jobs:
           if(url.protocol!=='https:') throw new Error('HTTPS_REQUIRED');
           const cfg=JSON.parse(fs.readFileSync('.github/tgserver-evidence-query.json','utf8'));
           if(!Array.isArray(cfg.queries)||cfg.queries.length<1||cfg.queries.length>20) throw new Error('INVALID_QUERY_SET');
+          const severities=new Set(['error','warn','info','debug','trace']);
+          const optionalText=['source','repo','branch','workflow','run_id','module'];
           for(const [i,q] of cfg.queries.entries()){
             if(!/^P\d+$/.test(String(q.project_id||''))) throw new Error(`INVALID_PROJECT_ID_${i}`);
             if(typeof q.query!=='string'||q.query.length>256) throw new Error(`INVALID_QUERY_${i}`);
+            if(q.severity!==undefined&&!severities.has(q.severity)) throw new Error(`INVALID_SEVERITY_${i}`);
+            for(const k of optionalText){
+              if(q[k]!==undefined&&(typeof q[k]!=='string'||q[k].trim()===''||q[k].length>256)) throw new Error(`INVALID_${k.toUpperCase()}_${i}`);
+            }
+            for(const k of ['from','to']){
+              if(q[k]!==undefined&&(typeof q[k]!=='string'||Number.isNaN(Date.parse(q[k])))) throw new Error(`INVALID_${k.toUpperCase()}_${i}`);
+            }
             const limit=Number(q.limit??50);
             if(!Number.isInteger(limit)||limit<1||limit>100) throw new Error(`INVALID_LIMIT_${i}`);
           }
@@ -68,18 +77,23 @@ jobs:
           if(process.env.TGSERVER_API_TOKEN) headers.push('Authorization: Bearer '+process.env.TGSERVER_API_TOKEN);
           const forbidden=/(authorization|cookie|api[_-]?key|secret|password|private[_-]?key|access[_-]?token|refresh[_-]?token)/i;
           const scrub=v=>v==null?v:typeof v==='string'?v.replace(/Bearer\s+\S+/gi,'Bearer [REDACTED]').replace(/(?:api[_-]?key|secret|password|token)\s*[:=]\s*\S+/gi,m=>m.split(/[:=]/)[0]+'=[REDACTED]'):Array.isArray(v)?v.map(scrub):typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,forbidden.test(k)?'[REDACTED]':scrub(x)])):v;
+          const queryFields=['project_id','severity','from','to','source','repo','branch','workflow','run_id','module'];
           const sources=[];
           for(const q of cfg.queries){
+            const payload={query:q.query,limit:Number(q.limit||50)};
+            for(const k of queryFields) if(q[k]!==undefined) payload[k]=q[k];
             const args=['--silent','--show-error','--fail-with-body','--connect-timeout','5','--max-time','20'];
             for(const h of headers) args.push('-H',h);
-            args.push('--data-binary',JSON.stringify({query:q.query,project_id:q.project_id,limit:Number(q.limit||50)}),process.env.TGSERVER_BASE_URL+'/search');
+            args.push('--data-binary',JSON.stringify(payload),process.env.TGSERVER_BASE_URL+'/search');
             const body=JSON.parse(cp.execFileSync('curl',args,{encoding:'utf8'}));
             const hits=Array.isArray(body?.hits)?body.hits:[];
             const safe=scrub(hits.slice(0,Math.min(Number(q.limit||50),100)));
-            sources.push({purpose:String(q.purpose||''),project_id:q.project_id,query:q.query,hit_count:hits.length,returned_count:safe.length,hits:safe});
+            const criteria={};
+            for(const k of queryFields) if(q[k]!==undefined) criteria[k]=q[k];
+            sources.push({purpose:String(q.purpose||''),query:q.query,criteria,hit_count:hits.length,returned_count:safe.length,hits:safe});
             console.log(`TGSERVER_${q.project_id}_HIT_COUNT=${hits.length}`);
           }
-          fs.writeFileSync('tgserver-evidence.json',JSON.stringify({schema:'gace.tgserver-evidence/v1',retrieved_at:new Date().toISOString(),sources},null,2));
+          fs.writeFileSync('tgserver-evidence.json',JSON.stringify({schema:'gace.tgserver-evidence/v2',retrieved_at:new Date().toISOString(),sources},null,2));
           NODE
           rm -f tgserver-health.json
 
