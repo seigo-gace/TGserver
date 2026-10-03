@@ -69,6 +69,7 @@ export function composeVNextDataPlane(
     routeResolver,
     input.database.objectRoutes,
     input.database.objects,
+    input.database.objectIntents,
     input.objectUploadDispatcher,
     input.database.objectChunks,
     input.objectWritePolicy,
@@ -82,6 +83,7 @@ export function composeVNextDataPlane(
   const objectDeleter = new VNextObjectDeleteCoordinator(
     input.database.control.operationLedger,
     input.database.objectDeleteLifecycle,
+    input.database.objectIntents,
     input.database.objectDeletes,
     input.objectDeleteTransports,
   );
