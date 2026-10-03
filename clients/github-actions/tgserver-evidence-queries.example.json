@@ -1,0 +1,16 @@
+{
+  "queries": [
+    {
+      "purpose": "project-runtime",
+      "project_id": "P004",
+      "query": "debug-ai",
+      "limit": 50
+    },
+    {
+      "purpose": "project-knowledge",
+      "project_id": "P005",
+      "query": "knowledge",
+      "limit": 50
+    }
+  ]
+}
