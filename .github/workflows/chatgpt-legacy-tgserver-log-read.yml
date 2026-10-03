@@ -1,0 +1,139 @@
+name: ChatGPT Legacy TGserver Log Read
+
+on:
+  push:
+    branches:
+      - main
+      - feat/legacy-dev-server-log-gateway-20261003
+    paths:
+      - .github/legacy-tgserver-log-queries.json
+      - .github/workflows/chatgpt-legacy-tgserver-log-read.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chatgpt-legacy-tgserver-log-read
+  cancel-in-progress: true
+
+jobs:
+  read-legacy-tgserver-logs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      LEGACY_TGSERVER_URL: ${{ vars.LEGACY_TGSERVER_URL }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.LEGACY_TGSERVER_CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.LEGACY_TGSERVER_CF_ACCESS_CLIENT_SECRET }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate legacy TGserver read configuration
+        id: config
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${LEGACY_TGSERVER_URL:-}" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "LEGACY_TGSERVER_URL_CONFIGURED=FALSE"
+            exit 0
+          fi
+          node <<'NODE'
+          const fs = require('node:fs');
+          const raw = process.env.LEGACY_TGSERVER_URL.trim();
+          const url = new URL(raw);
+          if (url.protocol !== 'https:') throw new Error('LEGACY_TGSERVER_URL_MUST_USE_HTTPS');
+          const host = url.hostname.toLowerCase();
+          const privateHost = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.startsWith('10.') || host.startsWith('192.168.') || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+          if (privateHost) throw new Error('LEGACY_TGSERVER_URL_IS_NOT_PUBLIC');
+          const cfg = JSON.parse(fs.readFileSync('.github/legacy-tgserver-log-queries.json', 'utf8'));
+          if (!Array.isArray(cfg.queries) || cfg.queries.length !== 2) throw new Error('EXPECTED_EXACTLY_TWO_LOG_LANES');
+          const ids = cfg.queries.map((q) => String(q.project_id || ''));
+          if (ids[0] !== 'P010' || ids[1] !== 'P011') throw new Error('LOG_LANES_MUST_BE_P010_AND_P011');
+          for (const [i, q] of cfg.queries.entries()) {
+            if (typeof q.query !== 'string' || q.query.length > 256) throw new Error(`INVALID_QUERY_${i}`);
+            const limit = Number(q.limit ?? 50);
+            if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error(`INVALID_LIMIT_${i}`);
+          }
+          console.log('LEGACY_TGSERVER_LANES=P010,P011');
+          NODE
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+          echo "LEGACY_TGSERVER_URL_CONFIGURED=TRUE"
+          echo "LEGACY_TGSERVER_QUERY_MODE=READ_ONLY"
+
+      - name: Read development and system logs
+        if: steps.config.outputs.configured == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="${LEGACY_TGSERVER_URL%/}"
+          base="${base%/ingest}"
+          args=(--silent --show-error --connect-timeout 5 --max-time 20 -H 'accept: application/json')
+          if [ -n "${CF_ACCESS_CLIENT_ID:-}" ]; then args+=(-H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}"); fi
+          if [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ]; then args+=(-H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}"); fi
+
+          health_code="$(curl "${args[@]}" -o legacy-tgserver-health.json -w '%{http_code}' "$base/health")"
+          echo "LEGACY_TGSERVER_HEALTH_HTTP=$health_code"
+          [[ "$health_code" =~ ^2[0-9][0-9]$ ]]
+
+          mkdir -p legacy-tgserver-raw
+          count="$(node -p "JSON.parse(require('node:fs').readFileSync('.github/legacy-tgserver-log-queries.json','utf8')).queries.length")"
+          for ((i=0; i<count; i++)); do
+            node -e 'const fs=require("node:fs");const q=JSON.parse(fs.readFileSync(".github/legacy-tgserver-log-queries.json","utf8")).queries[Number(process.argv[1])];fs.writeFileSync("legacy-tgserver-request.json",JSON.stringify({query:q.query,project_id:q.project_id}));' "$i"
+            code="$(curl "${args[@]}" -H 'content-type: application/json' --data-binary @legacy-tgserver-request.json -o "legacy-tgserver-raw/$i.json" -w '%{http_code}' "$base/search")"
+            echo "LEGACY_TGSERVER_SEARCH_${i}_HTTP=$code"
+            [[ "$code" =~ ^2[0-9][0-9]$ ]]
+          done
+
+          node <<'NODE'
+          const fs = require('node:fs');
+          const cfg = JSON.parse(fs.readFileSync('.github/legacy-tgserver-log-queries.json', 'utf8'));
+          const forbidden = /(authorization|cookie|api[_-]?key|secret|password|private[_-]?key|access[_-]?token|refresh[_-]?token)/i;
+          function scrub(v) {
+            if (v == null) return v;
+            if (typeof v === 'string') return v.replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]').replace(/(?:api[_-]?key|secret|password|token)\s*[:=]\s*\S+/gi, (m) => m.split(/[:=]/)[0] + '=[REDACTED]');
+            if (Array.isArray(v)) return v.map(scrub);
+            if (typeof v === 'object') {
+              const out = {};
+              for (const [k, x] of Object.entries(v)) out[k] = forbidden.test(k) ? '[REDACTED]' : scrub(x);
+              return out;
+            }
+            return v;
+          }
+          const lanes = [];
+          for (let i = 0; i < cfg.queries.length; i++) {
+            const q = cfg.queries[i];
+            const raw = JSON.parse(fs.readFileSync(`legacy-tgserver-raw/${i}.json`, 'utf8'));
+            const hits = Array.isArray(raw?.hits) ? raw.hits : [];
+            const limit = Math.min(Number(q.limit || 50), 100);
+            const safeHits = scrub(hits.slice(0, limit));
+            lanes.push({purpose: q.purpose, project_id: q.project_id, query: q.query, hit_count: hits.length, returned_count: safeHits.length, hits: safeHits});
+            console.log(`LEGACY_TGSERVER_${q.project_id}_HIT_COUNT=${hits.length}`);
+            console.log(`LEGACY_TGSERVER_${q.project_id}_RETURNED_COUNT=${safeHits.length}`);
+          }
+          fs.writeFileSync('legacy-tgserver-log-read.json', JSON.stringify({schema:'legacy-tgserver.github-log-read/v1',repository:process.env.GITHUB_REPOSITORY,run_id:process.env.GITHUB_RUN_ID,retrieved_at:new Date().toISOString(),lanes}, null, 2));
+          NODE
+          rm -rf legacy-tgserver-raw legacy-tgserver-request.json legacy-tgserver-health.json
+
+      - name: Upload sanitized legacy TGserver readback
+        if: steps.config.outputs.configured == 'true' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: legacy-tgserver-log-read-${{ github.run_id }}
+          path: legacy-tgserver-log-read.json
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Safety summary
+        if: always()
+        shell: bash
+        run: |
+          echo "TGSERVER_GENERATION=LEGACY_ONLY"
+          echo "DEVELOPMENT_LOG_PROJECT=P010"
+          echo "SYSTEM_LOG_PROJECT=P011"
+          echo "LOG_READ_MODE=READ_ONLY"
+          echo "INGEST_CALLED=FALSE"
+          echo "BULK_INGEST_CALLED=FALSE"
+          echo "VNEXT_USED=FALSE"
+          echo "SECRET_VALUE_OUTPUT=NONE"
