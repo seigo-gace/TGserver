@@ -133,6 +133,13 @@ Native Object / Replica / Cache Foundation:
   - proven COMMITTED → Chunk evidenceを保存してHEALTHY
   - ambiguous → QUARANTINED
   - Evidence provider unavailable → REPAIRINGを保持
+- `migrations/0015_vnext_replica_repair_attempts.sql`でRepair世代とChunk単位のDurable Repair Journalを追加
+  - `HEALTHY → DEGRADED`の新しい障害ごとに`repair_generation`を進め、過去の修復証拠を次回障害へ再利用しない
+  - Telegram copy前に`REQUESTED`を永続化し、copy後はLocator receiptを直ちに`COMMITTED`として保存
+  - explicit `NOT_COMMITTED`だけ再送可能。`REQUESTED` / `AMBIGUOUS`はblind recopyしない
+- Canonical Primary Chunkを修復Sourceとして読み、bytes/SHAを検証してからTelegramへcopyする`TelegramReplicaRepairMaterializer`を実装
+- stale RepairはCurrent generationのJournalだけを読み、COMMITTED証拠を実Downloadしてbytes/SHA確認してから復旧する`JournalReplicaRepairEvidenceResolver`を実装
+- 上記Materializer / Evidence ResolverはSource・Unit・実PostgreSQL Gateまで検証済み。実Telegramでのend-to-end repairはまだ未実行
 - Locator read/delete transport resolverは元Provider/BotのACTIVE/DRAININGを利用し、RETIRED/QUARANTINEDやcooldown resourceをfail closed
 - `VNextNativeObjectRuntime`でregister/write/read/deleteを一つのtransport-neutral実行境界へ統合
 - `GatedVNextRuntime`はEventとNative Object operationを同じdefault-OFF isolated gate配下でのみ実行する
@@ -205,11 +212,12 @@ GitHub Actionsではephemeral PostgreSQL 16を起動し、Unit/Regressionに加�
 - Durable Object/ObjectVersion/Chunk metadata
 - Replica create/verify/degrade/repair/reverify integrity lifecycle
 - Replica repair queueのatomic claim / retryable / quarantine / stale REPAIRING分離
+- Repair JournalのCOMMITTED receipt永続化と、`repair_generation`による旧障害証拠の次回障害からの隔離
 
-Latest verified Source boundary: `ef15b3b177ab13a41f077778d9f33ce0257e1c3f`
+Latest verified Source boundary: `0d3b2e03d077390e56498eb886be4314ecac2e03`
 
-GitHub Actions `TGS CI` run #179: **SUCCESS**。
-`npm ci` / build / Unit・Contract・Regression / ephemeral PostgreSQL 16 integrationを含むGateがPASSしています。
+GitHub Actions `TGS CI` run #189: **SUCCESS**。
+`npm ci` / build / strict TypeScript / Unit・Contract・Regression / ephemeral PostgreSQL 16 integrationを含むGateがPASSしています。
 
 #### vNextでまだ未完のもの
 
@@ -223,7 +231,7 @@ GitHub Actions `TGS CI` run #179: **SUCCESS**。
 - Local Bot API concrete provider
 - concrete Telegram Provider Evidence Resolver runtime wiring
 - real isolated Telegram vNext Event/Object E2E / failure injection / recovery drill
-- Replica repairのprovider-specific physical materializer / evidence resolverとreal Telegram end-to-end self-heal
+- Replica repairのtarget selection / runtime compositionとreal Telegram end-to-end self-heal
 - concrete Redis/NVMe cache composition
 - reindex/restore operational path
 - S3/WebDAV adapter
