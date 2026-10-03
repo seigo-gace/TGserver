@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "queries": [
+    {
+      "purpose": "development-log",
+      "project_id": "P010",
+      "query": "",
+      "limit": 50
+    },
+    {
+      "purpose": "system-log",
+      "project_id": "P011",
+      "query": "",
+      "limit": 50
+    }
+  ]
+}

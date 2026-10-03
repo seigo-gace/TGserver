@@ -14,7 +14,7 @@ export class Router {
     const group = this.reg.registry.groups[proj.storage_group_id];
     if (!group) throw new RouterError("GROUP_UNKNOWN", `unknown group`);
 
-    const topicName = `${proj.topic_prefix}${severity}`;
+    const topicName = proj.topic_name || `${proj.topic_prefix}${severity}`;
     const st = this.reg.state[projectId]?.[topicName];
     if (!st || st.topic_id === 0)
       throw new RouterError("TOPIC_NOT_PROVISIONED",
