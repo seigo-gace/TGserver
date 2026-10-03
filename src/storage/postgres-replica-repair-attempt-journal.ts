@@ -5,13 +5,13 @@ import { SqlExecutor } from "../control/postgres-operation-ledger";
 export type ReplicaRepairAttemptState = "REQUESTED" | "NOT_COMMITTED" | "COMMITTED" | "AMBIGUOUS";
 export type ReplicaRepairAttempt = {
   attemptId: string; replicaId: string; repairGeneration: number; chunkIndex: number;
-  bytes: number; sha256: string; providerId: string; botSlotId: string; chatId: string;
+  bytes: number; sha256: string; targetGroupId: string; providerId: string; botSlotId: string; chatId: string;
   messageThreadId: number; state: ReplicaRepairAttemptState; attemptCount: number;
   locator?: TelegramLocator; lastErrorCode?: string; createdAt: string; updatedAt: string;
 };
 export type BeginReplicaRepairAttemptInput = {
   attemptId?: string; replicaId: string; repairGeneration: number; chunkIndex: number; bytes: number;
-  sha256: string; providerId: string; botSlotId: string; chatId: string; messageThreadId: number;
+  sha256: string; targetGroupId: string; providerId: string; botSlotId: string; chatId: string; messageThreadId: number;
 };
 export type ReplicaRepairAttemptStart = { uploadAllowed: boolean; attempt: ReplicaRepairAttempt };
 export type ReplicaRepairAttemptEvidence = { expectedChunks: number; attempts: readonly ReplicaRepairAttempt[] };
@@ -21,7 +21,7 @@ export class ReplicaRepairAttemptJournalError extends Error {
 type Row = Record<string, unknown>;
 const STATES = new Set<ReplicaRepairAttemptState>(["REQUESTED", "NOT_COMMITTED", "COMMITTED", "AMBIGUOUS"]);
 const SELECT_COLUMNS = `attempt_id, replica_id, repair_generation, chunk_index, bytes, sha256,
- provider_id, bot_slot_id, chat_id, message_thread_id, state, attempt_count,
+ target_group_id, provider_id, bot_slot_id, chat_id, message_thread_id, state, attempt_count,
  message_id, telegram_file_id, telegram_file_unique_id, last_error_code, created_at, updated_at`;
 function text(v: unknown, code: string): string { if (typeof v !== "string" || !v.trim()) throw new ReplicaRepairAttemptJournalError(code); return v.trim(); }
 function optionalText(v: unknown): string | undefined { return typeof v === "string" && v.trim() ? v.trim() : undefined; }
@@ -33,6 +33,7 @@ function iso(v: unknown, code: string): string { const d=v instanceof Date?v:new
 function errorCode(v: unknown): string { const n=text(v,"REPLICA_REPAIR_ATTEMPT_ERROR_REQUIRED"); if(!/^[A-Z][A-Z0-9_:-]{2,127}$/.test(n)) throw new ReplicaRepairAttemptJournalError("REPLICA_REPAIR_ATTEMPT_ERROR_INVALID"); return n; }
 function state(v: unknown): ReplicaRepairAttemptState { const n=text(v,"REPLICA_REPAIR_ATTEMPT_STATE_INVALID") as ReplicaRepairAttemptState; if(!STATES.has(n)) throw new ReplicaRepairAttemptJournalError("REPLICA_REPAIR_ATTEMPT_STATE_INVALID"); return n; }
 function attemptFromRow(row: Row): ReplicaRepairAttempt {
+  const targetGroupId=uuid(row.target_group_id,"REPLICA_REPAIR_TARGET_GROUP_ID_INVALID");
   const providerId=text(row.provider_id,"REPLICA_REPAIR_PROVIDER_ID_INVALID");
   const botSlotId=text(row.bot_slot_id,"REPLICA_REPAIR_BOT_SLOT_ID_INVALID");
   const chatId=text(row.chat_id,"REPLICA_REPAIR_CHAT_ID_INVALID");
@@ -45,7 +46,7 @@ function attemptFromRow(row: Row): ReplicaRepairAttempt {
   if(attemptState==="COMMITTED"&&!locator) throw new ReplicaRepairAttemptJournalError("REPLICA_REPAIR_COMMITTED_LOCATOR_MISSING");
   return {attemptId:uuid(row.attempt_id,"REPLICA_REPAIR_ATTEMPT_ID_INVALID"), replicaId:uuid(row.replica_id,"REPLICA_ID_INVALID"),
     repairGeneration:nonNegativeInt(row.repair_generation,"REPLICA_REPAIR_GENERATION_INVALID"), chunkIndex:positiveInt(row.chunk_index,"REPLICA_REPAIR_CHUNK_INDEX_INVALID"),
-    bytes:positiveInt(row.bytes,"REPLICA_REPAIR_CHUNK_BYTES_INVALID"), sha256:hash(row.sha256), providerId,botSlotId,chatId,messageThreadId,state:attemptState,
+    bytes:positiveInt(row.bytes,"REPLICA_REPAIR_CHUNK_BYTES_INVALID"), sha256:hash(row.sha256), targetGroupId, providerId,botSlotId,chatId,messageThreadId,state:attemptState,
     attemptCount:positiveInt(row.attempt_count,"REPLICA_REPAIR_ATTEMPT_COUNT_INVALID"), ...(locator?{locator}:{}),
     ...(optionalText(row.last_error_code)?{lastErrorCode:optionalText(row.last_error_code)}:{}), createdAt:iso(row.created_at,"REPLICA_REPAIR_ATTEMPT_CREATED_AT_INVALID"),
     updatedAt:iso(row.updated_at,"REPLICA_REPAIR_ATTEMPT_UPDATED_AT_INVALID")};
@@ -53,10 +54,10 @@ function attemptFromRow(row: Row): ReplicaRepairAttempt {
 function normalizeBegin(input: BeginReplicaRepairAttemptInput): BeginReplicaRepairAttemptInput {
   return {attemptId:input.attemptId?uuid(input.attemptId,"REPLICA_REPAIR_ATTEMPT_ID_INVALID"):undefined, replicaId:uuid(input.replicaId,"REPLICA_ID_INVALID"),
     repairGeneration:nonNegativeInt(input.repairGeneration,"REPLICA_REPAIR_GENERATION_INVALID"), chunkIndex:positiveInt(input.chunkIndex,"REPLICA_REPAIR_CHUNK_INDEX_INVALID"),
-    bytes:positiveInt(input.bytes,"REPLICA_REPAIR_CHUNK_BYTES_INVALID"), sha256:hash(input.sha256), providerId:text(input.providerId,"REPLICA_REPAIR_PROVIDER_ID_REQUIRED"),
+    bytes:positiveInt(input.bytes,"REPLICA_REPAIR_CHUNK_BYTES_INVALID"), sha256:hash(input.sha256), targetGroupId:uuid(input.targetGroupId,"REPLICA_REPAIR_TARGET_GROUP_ID_REQUIRED"), providerId:text(input.providerId,"REPLICA_REPAIR_PROVIDER_ID_REQUIRED"),
     botSlotId:text(input.botSlotId,"REPLICA_REPAIR_BOT_SLOT_ID_REQUIRED"), chatId:text(input.chatId,"REPLICA_REPAIR_CHAT_ID_REQUIRED"), messageThreadId:positiveInt(input.messageThreadId,"REPLICA_REPAIR_THREAD_ID_INVALID")};
 }
-function sameSnapshot(a: ReplicaRepairAttempt, b: BeginReplicaRepairAttemptInput): boolean { return a.replicaId===b.replicaId&&a.repairGeneration===b.repairGeneration&&a.chunkIndex===b.chunkIndex&&a.bytes===b.bytes&&a.sha256===b.sha256&&a.providerId===b.providerId&&a.botSlotId===b.botSlotId&&a.chatId===b.chatId&&a.messageThreadId===b.messageThreadId; }
+function sameSnapshot(a: ReplicaRepairAttempt, b: BeginReplicaRepairAttemptInput): boolean { return a.replicaId===b.replicaId&&a.repairGeneration===b.repairGeneration&&a.chunkIndex===b.chunkIndex&&a.bytes===b.bytes&&a.sha256===b.sha256&&a.targetGroupId===b.targetGroupId&&a.providerId===b.providerId&&a.botSlotId===b.botSlotId&&a.chatId===b.chatId&&a.messageThreadId===b.messageThreadId; }
 function sameLocator(a: TelegramLocator,b: TelegramLocator): boolean { return a.providerId===b.providerId&&a.botSlotId===b.botSlotId&&a.chatId===b.chatId&&a.messageThreadId===b.messageThreadId&&a.messageId===b.messageId&&a.fileId===b.fileId&&a.fileUniqueId===b.fileUniqueId; }
 
 export class PostgresReplicaRepairAttemptJournal {
@@ -68,12 +69,12 @@ export class PostgresReplicaRepairAttemptJournal {
   }
   async begin(input:BeginReplicaRepairAttemptInput):Promise<ReplicaRepairAttemptStart>{
     const n=normalizeBegin(input), attemptId=n.attemptId??randomUUID();
-    const r=await this.sql.query<Row>(`INSERT INTO tgs_replica_repair_attempts (attempt_id, replica_id, repair_generation, chunk_index, bytes, sha256, provider_id, bot_slot_id, chat_id, message_thread_id, state, attempt_count)
-      SELECT $1,r.replica_id,r.repair_generation,c.chunk_index,c.bytes,c.sha256,$7,$8,$9,$10,'REQUESTED',1
+    const r=await this.sql.query<Row>(`INSERT INTO tgs_replica_repair_attempts (attempt_id, replica_id, repair_generation, chunk_index, bytes, sha256, target_group_id, provider_id, bot_slot_id, chat_id, message_thread_id, state, attempt_count)
+      SELECT $1,r.replica_id,r.repair_generation,c.chunk_index,c.bytes,c.sha256,$7,$8,$9,$10,$11,'REQUESTED',1
       FROM tgs_object_replicas r JOIN tgs_object_chunks c ON c.object_id=r.object_id AND c.version=r.version AND c.chunk_index=$4
       WHERE r.replica_id=$2 AND r.repair_generation=$3 AND r.state='REPAIRING' AND c.bytes=$5 AND c.sha256=$6
       ON CONFLICT (replica_id, repair_generation, chunk_index) DO NOTHING RETURNING ${SELECT_COLUMNS}`,
-      [attemptId,n.replicaId,n.repairGeneration,n.chunkIndex,n.bytes,n.sha256,n.providerId,n.botSlotId,n.chatId,n.messageThreadId]);
+      [attemptId,n.replicaId,n.repairGeneration,n.chunkIndex,n.bytes,n.sha256,n.targetGroupId,n.providerId,n.botSlotId,n.chatId,n.messageThreadId]);
     if(r.rows[0]) return {uploadAllowed:true,attempt:attemptFromRow(r.rows[0])};
     const existing=await this.getChunk(n); if(!existing) throw new ReplicaRepairAttemptJournalError("REPLICA_REPAIR_ATTEMPT_TARGET_INVALID"); if(!sameSnapshot(existing,n)) throw new ReplicaRepairAttemptJournalError("REPLICA_REPAIR_ATTEMPT_MISMATCH"); return {uploadAllowed:false,attempt:existing};
   }

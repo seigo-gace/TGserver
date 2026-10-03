@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ReplicaPhysicalRepairError, VNextReplicaRepairWorker } from "./vnext-replica-repair-worker";
 const replicaId="22222222-2222-4222-8222-222222222222", objectId="11111111-1111-4111-8111-111111111111", updatedAt="2026-10-03T00:00:00.000Z";
+const targetGroupId="44444444-4444-4444-8444-444444444444";
 function candidate(){return{replicaId,objectId,version:1,replicaIndex:1,targetClass:"REPLICA",repairGeneration:0,updatedAt};}
 function chunk(){return{index:1,bytes:3,sha256:"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",locator:{providerId:"hosted",botSlotId:"bot-b",chatId:"-1002",messageId:10,fileId:"replica-file"}};}
 function healthyRecord(){return{replicaId,objectId,version:1,replicaIndex:1,state:"HEALTHY" as const,targetClass:"REPLICA",createdAt:updatedAt,verifiedAt:updatedAt,updatedAt};}
@@ -13,7 +14,7 @@ test("ambiguous physical outcome and post-copy metadata failure quarantine inste
 
 import { TelegramReplicaRepairMaterializer } from "../providers/telegram/replica-repair-materializer";
 
-test("Telegram repair materializer journals before upload and persists receipt immediately", async () => {
+test("Telegram repair materializer journals target snapshot before upload and persists receipt immediately", async () => {
   const order: string[] = [];
   let state: "REQUESTED" | "COMMITTED" = "REQUESTED";
   const attempt = {
@@ -23,6 +24,7 @@ test("Telegram repair materializer journals before upload and persists receipt i
     chunkIndex: 1,
     bytes: 3,
     sha256: chunk().sha256,
+    targetGroupId,
     providerId: "hosted",
     botSlotId: "bot-b",
     chatId: "-1002",
@@ -48,6 +50,7 @@ test("Telegram repair materializer journals before upload and persists receipt i
       async select() {
         order.push("target-select");
         return {
+          groupId: targetGroupId,
           providerId: "hosted",
           botSlotId: "bot-b",
           chatId: "-1002",
@@ -71,7 +74,10 @@ test("Telegram repair materializer journals before upload and persists receipt i
     },
     {
       async getChunk() { return null; },
-      async begin() { order.push("journal-begin"); return { uploadAllowed: true, attempt: { ...attempt } }; },
+      async begin(input) {
+        order.push(`journal-begin:${input.targetGroupId}`);
+        return { uploadAllowed: true, attempt: { ...attempt } };
+      },
       async retryNotCommitted() { throw new Error("MUST_NOT_RUN"); },
       async recordNotCommitted() { throw new Error("MUST_NOT_RUN"); },
       async recordAmbiguous() { throw new Error("MUST_NOT_RUN"); },
@@ -89,7 +95,7 @@ test("Telegram repair materializer journals before upload and persists receipt i
   assert.deepEqual(order, [
     "download:bot-a:primary-file",
     "target-select",
-    "journal-begin",
+    `journal-begin:${targetGroupId}`,
     "upload",
     "journal-committed",
   ]);
@@ -104,6 +110,7 @@ test("Telegram repair materializer never recopies an unresolved REQUESTED attemp
     chunkIndex: 1,
     bytes: 3,
     sha256: chunk().sha256,
+    targetGroupId,
     providerId: "hosted",
     botSlotId: "bot-b",
     chatId: "-1002",
@@ -139,4 +146,47 @@ test("Telegram repair materializer never recopies an unresolved REQUESTED attemp
       && error.certainty === "AMBIGUOUS",
   );
   assert.equal(uploadCalls, 0);
+});
+
+test("Telegram repair materializer retries only against the journal-pinned target snapshot", async () => {
+  const seen: string[] = [];
+  const prior = {
+    attemptId: "33333333-3333-4333-8333-333333333333",
+    replicaId,
+    repairGeneration: 0,
+    chunkIndex: 1,
+    bytes: 3,
+    sha256: chunk().sha256,
+    targetGroupId,
+    providerId: "hosted",
+    botSlotId: "bot-b",
+    chatId: "-1002",
+    messageThreadId: 12,
+    state: "NOT_COMMITTED" as const,
+    attemptCount: 1,
+    createdAt: updatedAt,
+    updatedAt,
+  };
+  const materializer = new TelegramReplicaRepairMaterializer(
+    { async load() { return [{ ...chunk(), locator: { ...chunk().locator, botSlotId: "bot-a", chatId: "-1001", messageThreadId: 11, fileId: "primary-file" } }]; } },
+    { async resolve() { return { async download() { return Buffer.from("abc"); } }; } },
+    {
+      async select() { throw new Error("MUST_NOT_RUN"); },
+      async resolve(input) {
+        seen.push(`${input.targetGroupId}:${input.botSlotId}:${input.chatId}:${input.messageThreadId}:${input.bytes}`);
+        return { async upload() { return { providerId: "hosted", botSlotId: "bot-b", chatId: "-1002", messageThreadId: 12, messageId: 41, fileId: "replica-file-2" }; } };
+      },
+    },
+    {
+      async getChunk() { return prior; },
+      async begin() { throw new Error("MUST_NOT_RUN"); },
+      async retryNotCommitted() { return { uploadAllowed: true, attempt: { ...prior, state: "REQUESTED" as const, attemptCount: 2 } }; },
+      async recordNotCommitted() { throw new Error("MUST_NOT_RUN"); },
+      async recordAmbiguous() { throw new Error("MUST_NOT_RUN"); },
+      async recordCommitted(_id, locator) { return { ...prior, state: "COMMITTED" as const, attemptCount: 2, locator }; },
+    },
+  );
+  const repaired = await materializer.materialize({ replica: candidate() });
+  assert.equal(repaired[0].locator.fileId, "replica-file-2");
+  assert.deepEqual(seen, [`${targetGroupId}:bot-b:-1002:12:3`]);
 });

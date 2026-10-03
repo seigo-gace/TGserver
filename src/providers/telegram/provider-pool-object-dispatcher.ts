@@ -5,6 +5,10 @@ import {
   BotSelectionError,
   MeasuredBotSelectionStrategy,
 } from "../../scheduler/bot-selection";
+import {
+  normalizeSchedulerOperationClass,
+  SchedulerOperationClass,
+} from "../../scheduler/operation-class";
 import { EligibleBotSlot, ProviderBotRegistry } from "../provider-registry";
 import { ProviderDeliveryError } from "../provider-errors";
 import { HostedTelegramObjectTransport } from "./hosted-object-transport";
@@ -20,6 +24,8 @@ export interface ObjectBotPressureSource {
 export type ObjectUploadDispatchContext = {
   tenantId: string;
   priority?: number;
+  operationClass?: SchedulerOperationClass;
+  requiredUploadBytes?: number;
 };
 
 export type ObjectUploadDispatch = {
@@ -42,6 +48,14 @@ function preflightError(error: unknown): ProviderDeliveryError {
   return new ProviderDeliveryError("OBJECT_DISPATCH_PLANNING_FAILED", "NOT_COMMITTED");
 }
 
+function requiredUploadBytes(value: number | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new ProviderDeliveryError("OBJECT_DISPATCH_REQUIRED_UPLOAD_BYTES_INVALID", "NOT_COMMITTED");
+  }
+  return value;
+}
+
 /** Selects one measured eligible Bot for an already-resolved destination Group. */
 export class ProviderPoolObjectUploadDispatcher {
   private readonly now: () => number;
@@ -58,6 +72,10 @@ export class ProviderPoolObjectUploadDispatcher {
     if (!Number.isFinite(nowMs) || nowMs <= 0) {
       throw new ProviderDeliveryError("DISPATCH_CLOCK_INVALID", "NOT_COMMITTED");
     }
+    const operationClass = normalizeSchedulerOperationClass(
+      context.operationClass ?? "OBJECT_WRITE",
+    );
+    const minimumUploadBytes = requiredUploadBytes(context.requiredUploadBytes);
 
     let selected: EligibleBotSlot;
     try {
@@ -65,8 +83,17 @@ export class ProviderPoolObjectUploadDispatcher {
         destination.groupId,
         new Date(nowMs).toISOString(),
       );
-      const snapshots = await this.options.pressure.snapshots(slots, nowMs);
-      selected = this.options.botSelection.select(slots, snapshots, nowMs).selected;
+      const capableSlots = minimumUploadBytes === undefined
+        ? slots
+        : slots.filter((slot) => {
+            const maxUploadBytes = slot.capabilities.maxUploadBytes;
+            return maxUploadBytes !== undefined && maxUploadBytes >= minimumUploadBytes;
+          });
+      if (minimumUploadBytes !== undefined && capableSlots.length === 0) {
+        throw new ProviderDeliveryError("NO_CAPABLE_OBJECT_UPLOAD_BOT_SLOT", "NOT_COMMITTED");
+      }
+      const snapshots = await this.options.pressure.snapshots(capableSlots, nowMs);
+      selected = this.options.botSelection.select(capableSlots, snapshots, nowMs).selected;
     } catch (error) {
       throw preflightError(error);
     }
@@ -75,7 +102,7 @@ export class ProviderPoolObjectUploadDispatcher {
       providerId: selected.providerId,
       botSlotId: selected.botSlotId,
       groupId: destination.groupId,
-      classKey: "OBJECT_WRITE",
+      classKey: operationClass,
       tenantId: context.tenantId,
       priority: context.priority,
     }, nowMs);

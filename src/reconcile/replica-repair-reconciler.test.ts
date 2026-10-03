@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ReplicaRepairReconciler } from "./replica-repair-reconciler";
 const replicaId="22222222-2222-4222-8222-222222222222", objectId="11111111-1111-4111-8111-111111111111";
+const targetGroupId="44444444-4444-4444-8444-444444444444";
 const candidate={replicaId,objectId,version:1,replicaIndex:1,targetClass:"REPLICA",repairGeneration:0,updatedAt:"2026-10-03T00:00:00.000Z"};
 const chunk={index:1,bytes:3,sha256:"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",locator:{providerId:"hosted",botSlotId:"bot-b",chatId:"-1002",messageId:10,fileId:"replica-file"}};
 function healthyRecord(){return{replicaId,objectId,version:1,replicaIndex:1,state:"HEALTHY" as const,targetClass:"REPLICA",createdAt:candidate.updatedAt,verifiedAt:candidate.updatedAt,updatedAt:candidate.updatedAt};}
@@ -25,6 +26,7 @@ test("journal evidence resolver verifies committed Telegram bytes before recover
             chunkIndex: 1,
             bytes: 3,
             sha256: chunk.sha256,
+            targetGroupId,
             providerId: "hosted",
             botSlotId: "bot-b",
             chatId: "-1002",
