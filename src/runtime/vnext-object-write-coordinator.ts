@@ -17,6 +17,7 @@ import {
   ObjectChunkAttempt,
   PostgresObjectChunkJournal,
 } from "../storage/postgres-object-chunk-journal";
+import { PostgresObjectOperationIntentStore } from "../storage/postgres-object-operation-intent-store";
 import { PostgresVNextObjectStore } from "../storage/postgres-object-store";
 import {
   VNextManifestEncryption,
@@ -64,6 +65,7 @@ export class VNextObjectWriteCoordinatorError extends Error {
 
 type RouteBindings = Pick<PostgresObjectRouteBindingStore, "get">;
 type ObjectStore = Pick<PostgresVNextObjectStore, "getCurrentManifest" | "stageVersion" | "commitVersion">;
+type ObjectIntents = Pick<PostgresObjectOperationIntentStore, "reservePut">;
 type UploadDispatcher = Pick<ProviderPoolObjectUploadDispatcher, "resolve">;
 type ChunkJournal = Pick<
   PostgresObjectChunkJournal,
@@ -132,6 +134,7 @@ function committedAttempt(attempt: ObjectChunkAttempt): TelegramLocator | null {
  * Correctness boundary:
  * - Object→Route is already bound durably before upload.
  * - one Operation Ledger record owns caller idempotency.
+ * - immutable Object PUT intent is persisted before provider I/O.
  * - each physical chunk has its own crash-safe attempt journal.
  * - REQUESTED/AMBIGUOUS attempts are never blindly resent.
  * - object metadata becomes visible only after every Telegram chunk is proven committed.
@@ -143,6 +146,7 @@ export class VNextObjectWriteCoordinator {
     private readonly routes: VNextRouteResolver,
     private readonly routeBindings: RouteBindings,
     private readonly objects: ObjectStore,
+    private readonly intents: ObjectIntents,
     private readonly dispatcher: UploadDispatcher,
     private readonly chunks: ChunkJournal,
     private readonly policy: VNextObjectWritePolicy,
@@ -215,12 +219,22 @@ export class VNextObjectWriteCoordinator {
         });
       } catch (error) {
         const failure = uploadFailure(error);
-        if (failure.certainty === "AMBIGUOUS") {
-          return this.markAmbiguous(begin.record, objectId, failure.code);
-        }
+        // Dispatcher/transport construction has not called Telegram yet. Even an
+        // unexpected local failure is therefore proven NOT_COMMITTED.
         return this.failBeforeDelivery(begin.record, objectId, failure.code, failure.retryAfterMs);
       }
     }
+
+    await this.intents.reservePut({
+      operationId: begin.record.operationId,
+      objectId,
+      version,
+      expectedChunks: plan.chunks.length,
+      logicalBytes: input.bytes.length,
+      sha256,
+      encryption: this.policy.encryption,
+      layout: plan.layout,
+    });
 
     let delivering: OperationRecord;
     try {
