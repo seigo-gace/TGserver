@@ -34,6 +34,21 @@ class FakeLifecycle {
   }
 }
 
+class FakeDeleteIntentStore {
+  reservations: Array<{ operationId: string; objectId: string; version: number; expectedChunks: number }> = [];
+  async reserveDelete(input: { operationId: string; objectId: string; version: number; expectedChunks: number }) {
+    this.reservations.push({ ...input });
+    return {
+      operationId: input.operationId,
+      kind: "OBJECT_DELETE" as const,
+      objectId: input.objectId,
+      version: input.version,
+      expectedChunks: input.expectedChunks,
+      createdAt: "2026-10-03T00:00:00.000Z",
+    };
+  }
+}
+
 class FakeDeleteJournal {
   attempt?: ObjectDeleteAttempt;
   ambiguousCount = 0;
@@ -93,11 +108,13 @@ class FakeDeleteJournal {
 function makeCoordinator(deleteImpl: (chatId: string, messageId: number) => Promise<void>) {
   const ledger = new InMemoryOperationLedger();
   const lifecycle = new FakeLifecycle();
+  const intents = new FakeDeleteIntentStore();
   const journal = new FakeDeleteJournal();
   let deleteCount = 0;
   const coordinator = new VNextObjectDeleteCoordinator(
     ledger,
     lifecycle,
+    intents,
     journal,
     {
       async resolve() {
@@ -110,7 +127,7 @@ function makeCoordinator(deleteImpl: (chatId: string, messageId: number) => Prom
       },
     },
   );
-  return { coordinator, ledger, lifecycle, journal, deleteCount: () => deleteCount };
+  return { coordinator, ledger, lifecycle, intents, journal, deleteCount: () => deleteCount };
 }
 
 const request = {
@@ -120,7 +137,7 @@ const request = {
   idempotencyKey: "idem-delete-1",
 };
 
-test("delete journals physical deletion and completed replay never deletes twice", async () => {
+test("delete persists immutable intent before provider deletion and completed replay never deletes twice", async () => {
   const state = makeCoordinator(async () => undefined);
   const first = await state.coordinator.remove(request);
   const second = await state.coordinator.remove(request);
@@ -128,6 +145,8 @@ test("delete journals physical deletion and completed replay never deletes twice
   assert.deepEqual(second, { status: "deleted", objectId, duplicate: true });
   assert.equal(state.deleteCount(), 1);
   assert.equal(state.journal.attempt?.state, "DELETED");
+  assert.equal(state.intents.reservations.length, 1);
+  assert.equal(state.intents.reservations[0].expectedChunks, 1);
 });
 
 test("unknown delete transport outcome becomes reconciliation state and is never blindly repeated", async () => {
@@ -161,6 +180,7 @@ test("explicit Telegram 429 is NOT_COMMITTED and may retry with preserved retry 
   const second = await state.coordinator.remove(request);
   assert.equal(second.status, "deleted");
   assert.equal(state.deleteCount(), 2);
+  assert.equal(state.intents.reservations.length, 2);
 });
 
 test("logical finalization waits for replica retirement without repeating primary Telegram deletion", async () => {
