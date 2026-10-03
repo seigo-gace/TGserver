@@ -1,10 +1,22 @@
-import { IngestResult, LogDocument } from "../types";
+import { IngestResult, LogDocument, LogEntry } from "../types";
 import { sanitize } from "./sanitizer";
 import { ReceiptStore, computeHash } from "./receipts";
 import { classify } from "./classifier";
 import { Router, RouterError } from "./router";
 import { LogBatcher } from "./batcher";
 import { LogIndexer } from "./indexer";
+
+export function buildLogDocument(entry: LogEntry, hash: string): LogDocument {
+  return {
+    id: hash,
+    project_id: entry.project_id,
+    severity: entry.severity,
+    message: entry.message,
+    timestamp: entry.timestamp,
+    hash,
+    ...(entry.metadata ?? {}),
+  };
+}
 
 export class IngestPipeline {
   constructor(
@@ -28,10 +40,7 @@ export class IngestPipeline {
     if (this.receipts.isDuplicate(hash)) return { status: "duplicate", hash };
 
     // Meili（個別doc・失敗は許容＝再構築可・KB-0004）
-    const doc: LogDocument = {
-      id: hash, project_id: entry.project_id, severity: entry.severity,
-      message: entry.message, timestamp: entry.timestamp, hash,
-    };
+    const doc = buildLogDocument(entry, hash);
     await this.indexer.add(doc).catch((err) =>
       console.warn(`[indexer] failed (recoverable): ${err}`));
 
