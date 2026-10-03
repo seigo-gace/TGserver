@@ -18,8 +18,6 @@ import TelegramBot from "node-telegram-bot-api";
 
 dotenv.config();
 
-// ---- 型 ----
-
 interface TopicEntry {
   topic_id: number;
   created_at: string;
@@ -32,6 +30,7 @@ interface ProjectDef {
   name: string;
   storage_group_id: string;
   topic_prefix: string;
+  topic_name?: string;
   created_at: string;
   assigned_at: string;
 }
@@ -47,12 +46,8 @@ interface Registry {
   projects: Record<string, ProjectDef>;
 }
 
-// ---- パス ----
-
 const REGISTRY_PATH  = path.resolve(__dirname, "../storage-registry.json");
 const STATE_PATH     = path.resolve(__dirname, "../.tgs-state/topics.json");
-
-// ---- ユーティリティ ----
 
 function loadJson<T>(p: string): T {
   return JSON.parse(fs.readFileSync(p, "utf-8")) as T;
@@ -69,8 +64,6 @@ function sleep(ms: number): Promise<void> {
 function nowIso(): string {
   return new Date().toISOString();
 }
-
-// ---- メイン ----
 
 async function provision(filterProject?: string): Promise<void> {
   const token  = process.env.TELEGRAM_BOT_TOKEN;
@@ -106,11 +99,10 @@ async function provision(filterProject?: string): Promise<void> {
     const targetChatId = group.telegram_chat_id;
     const topicState   = state[projectId] ?? {};
 
-    // prefix から期待するトピック名一覧を導出
-    // 例: prefix = "P003_"    → ["error","warn","info","debug","trace"] を付与
-    //     prefix = "P002_conversation_" → 同様
     const SEVERITIES = ["error", "warn", "info", "debug", "trace"] as const;
-    const expectedTopics = SEVERITIES.map((s) => `${proj.topic_prefix}${s}`);
+    const expectedTopics = proj.topic_name
+      ? [proj.topic_name]
+      : SEVERITIES.map((s) => `${proj.topic_prefix}${s}`);
 
     for (const topicName of expectedTopics) {
       const existing = topicState[topicName];
@@ -121,10 +113,8 @@ async function provision(filterProject?: string): Promise<void> {
         continue;
       }
 
-      // topic_id === 0 または未登録 → 作成
       console.log(`[CREATE] ${projectId} / ${topicName} ...`);
       try {
-        // node-telegram-bot-api の型定義に createForumTopic がない場合は any キャスト
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const result = await (bot as any).createForumTopic(targetChatId, topicName);
         const newTopicId: number = result.message_thread_id;
@@ -138,8 +128,6 @@ async function provision(filterProject?: string): Promise<void> {
 
         console.log(`[DONE]   ${projectId} / ${topicName} = ${newTopicId}`);
         created++;
-
-        // Telegram rate limit 対策: 作成は1秒に1件
         await sleep(1000);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -148,20 +136,17 @@ async function provision(filterProject?: string): Promise<void> {
     }
   }
 
-  // 更新を topics.json に書き戻す
   saveJson(STATE_PATH, state);
 
   console.log(`\n完了: 作成=${created} 件 / スキップ=${skipped} 件`);
   console.log(`topics.json を更新しました: ${STATE_PATH}`);
 }
 
-// ---- CLI エントリポイント ----
-
 const args  = process.argv.slice(2);
 const pIdx  = args.indexOf("--project");
 const filterProject = pIdx !== -1 ? args[pIdx + 1] : undefined;
 
 provision(filterProject).catch((e) => {
-  console.error("provision 失敗:", e instanceof Error ? e.message : e);
+  console.error("provision 失敗:", e instanceof Error ? e.message : String(e));
   process.exit(1);
 });
