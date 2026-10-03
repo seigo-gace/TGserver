@@ -67,6 +67,7 @@
       "name": "development-log",
       "storage_group_id": "G001",
       "topic_prefix": "P010_",
+      "topic_name": "10-Development",
       "created_at": "2026-10-03T12:01:39Z",
       "assigned_at": "2026-10-03T12:01:39Z"
     },
@@ -74,6 +75,7 @@
       "name": "system-log",
       "storage_group_id": "G001",
       "topic_prefix": "P011_",
+      "topic_name": "11-SystemLog",
       "created_at": "2026-10-03T12:01:39Z",
       "assigned_at": "2026-10-03T12:01:39Z"
     }
