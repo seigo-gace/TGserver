@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "queries": [
     {
       "purpose": "development-log",
