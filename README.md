@@ -62,6 +62,9 @@ Durable Routing / Provisioning / Group Catalog:
 - Tenant / Namespace / Entitlement lifecycleをDurable Control Storeへ追加
 - Route registrationは`READ_ONLY`から開始し、ACTIVE Tenant / Namespace / Pool確認後だけ明示activation可能
 - Object→logical Route bindingを`migrations/0013_vnext_object_route_bindings.sql`でdurable化し、物理Telegram配置をCallerへ露出しない
+- `migrations/0016_vnext_replica_target_routes.sql`でPrimary Route + `target_class` →既存Target Routeの明示BindingをDurable化
+  - PrimaryとTargetが同一Group Poolなら登録・解決をfail closed
+  - Coreは`TGS-VN-REPLICA-01`等の具体Group名やTopic名をhardcodeせず、通常Routing Registryへ委譲
 
 Placement / Provider-Bot Pool / Scheduler:
 
@@ -81,6 +84,7 @@ Placement / Provider-Bot Pool / Scheduler:
 - FIFO + injected age boostのstarvation-resistant Work Queue
 - blocked tenant/class/groupが無関係Workをhead-of-line blockしないQueue scan
 - Object writeもexact resolved Group内でmeasured Bot選択とAdmissionを通す
+- Replica repairも既存Bot Pool選択を`REPLICA` operation classで再利用し、Chunk bytesを満たすupload capabilityがないBotは除外
 - 既存Object read/deleteはdurable Locatorに記録済みの元Provider/Botを解決し、別Botへ勝手に再選択しない
 
 Credential / Telegram Bootstrap:
@@ -137,9 +141,11 @@ Native Object / Replica / Cache Foundation:
   - `HEALTHY → DEGRADED`の新しい障害ごとに`repair_generation`を進め、過去の修復証拠を次回障害へ再利用しない
   - Telegram copy前に`REQUESTED`を永続化し、copy後はLocator receiptを直ちに`COMMITTED`として保存
   - explicit `NOT_COMMITTED`だけ再送可能。`REQUESTED` / `AMBIGUOUS`はblind recopyしない
+  - 初回選択したTarget Group / Provider / Bot / Chat / TopicをJournalへ固定し、NOT_COMMITTED retryで別Targetへ勝手に移動しない
 - Canonical Primary Chunkを修復Sourceとして読み、bytes/SHAを検証してからTelegramへcopyする`TelegramReplicaRepairMaterializer`を実装
+- `DurableTelegramReplicaRepairTargetResolver`で明示Target Route→通常Route Resolver→measured Bot Pool→`REPLICA` Scheduler classへ接続
 - stale RepairはCurrent generationのJournalだけを読み、COMMITTED証拠を実Downloadしてbytes/SHA確認してから復旧する`JournalReplicaRepairEvidenceResolver`を実装
-- 上記Materializer / Evidence ResolverはSource・Unit・実PostgreSQL Gateまで検証済み。実Telegramでのend-to-end repairはまだ未実行
+- 上記Materializer / Target Resolver / Evidence ResolverはSource・Unit・実PostgreSQL Gateまで検証済み。実Telegramでのend-to-end repairはまだ未実行
 - Locator read/delete transport resolverは元Provider/BotのACTIVE/DRAININGを利用し、RETIRED/QUARANTINEDやcooldown resourceをfail closed
 - `VNextNativeObjectRuntime`でregister/write/read/deleteを一つのtransport-neutral実行境界へ統合
 - `GatedVNextRuntime`はEventとNative Object operationを同じdefault-OFF isolated gate配下でのみ実行する
@@ -166,6 +172,8 @@ Generic Event / API / Search Foundation:
 - `/v1/control/*` source boundaryを実装
   - Consumer/Sales固有AuthをCoreへ埋めず、別Control-plane authorizerを注入
   - Tenant / Namespace / Entitlement / Route / API Credential lifecycle
+  - `POST /v1/control/replica-targets`でPrimary Route + target class →Target RouteのBindingをregistration-onlyで作成
+  - Replica Target登録は専用`replica-target:provision`認可を要求し、Group/Chat等の物理配置やActivationを応答へ露出しない
   - API Credential issueはSecretを一度だけ返し、Durable StoreにはHMAC verifierのみ保存
   - API Credential revoke primitiveを実装
   - Control responseにもTelegram物理配置を露出しない
@@ -173,6 +181,10 @@ Generic Event / API / Search Foundation:
   - Admin AuthorizerをControl/Data認証から分離
   - registration-onlyで、verification/activationを暗黙実行しない
   - normal responseへCredential Ref/Secretを露出しない
+- `/v1/admin/topics/provision` source boundaryを実装
+  - 専用`topic:provision`認可から既存`TopicProvisioner`へ接続
+  - Topic Provision Journal/no-blind-retryを迂回せず、NOT_COMMITTED/AMBIGUOUS結果を明示
+  - 実Telegram Topic作成をこのSource検証では実行していない
 - `/v1/search` + vNext Meili Event Index Adapterを実装
   - filter dimensionはTenant / Namespace / Route / Severity / Timestamp
   - Consumer `project_id`とTelegram physical locatorをDerived Indexへ混入させない
@@ -191,6 +203,9 @@ Migration / Runtime Isolation Foundation:
 - `TGS_VNEXT_RUNTIME_ENABLED=1`かつ`TGS_VNEXT_RUNTIME_PROFILE=isolated`だけが現時点の有効化条件
 - disabled時はcomponent factoryを呼ばず、PostgreSQL / Telegram / Meili / Credential / Worker timerへ触れない
 - explicit start/stop/readiness/Event/Native Object lifecycle
+- `CompositeVNextRuntimeWorker`でOperation Reconciliation / Replica Repair / stale Replica Evidence Reconciliationを一つのRuntime Workerとしてstart/stop可能
+  - Worker途中start失敗時は既に開始したWorkerをreverse rollback
+  - concrete Production component factoryへの接続はまだ未実施
 - Canonical `/v1` Data / Control / Admin / Operational Router compositionを実装
 - Legacy `/ingest`と現行internal storage routeはvNextへ未切替
 - `/v1/*`はSource/Contract/isolated runtime boundaryまで実装済みだが、Production HTTP Runtimeには未mount
@@ -213,10 +228,11 @@ GitHub Actionsではephemeral PostgreSQL 16を起動し、Unit/Regressionに加�
 - Replica create/verify/degrade/repair/reverify integrity lifecycle
 - Replica repair queueのatomic claim / retryable / quarantine / stale REPAIRING分離
 - Repair JournalのCOMMITTED receipt永続化と、`repair_generation`による旧障害証拠の次回障害からの隔離
+- Replica Target Route Bindingのsame-pool拒否、別Pool Active Target解決、Target Group Snapshot永続化
 
-Latest verified Source boundary: `0d3b2e03d077390e56498eb886be4314ecac2e03`
+Latest verified Source boundary: `ed2d42ab610419a7f54a5bbe14de37b519dd04c6`
 
-GitHub Actions `TGS CI` run #189: **SUCCESS**。
+GitHub Actions `TGS CI` run #194: **SUCCESS**。
 `npm ci` / build / strict TypeScript / Unit・Contract・Regression / ephemeral PostgreSQL 16 integrationを含むGateがPASSしています。
 
 #### vNextでまだ未完のもの
@@ -224,14 +240,16 @@ GitHub Actions `TGS CI` run #189: **SUCCESS**。
 **vNextはProduction Runtimeへ未接続です。** 現在の主な残作業:
 
 - production用Concrete PostgreSQL package/client/connection pool runtime wiring
+- Production component factoryへReplica recovery worker bundleを実接続
 - production migration execution / rollback rehearsal
 - verified 7 Group / 2 BotをControl Storeへ登録するactual bootstrap execution
 - Group Pool割当、Provider/Bot capability evidenceのactual registration、Bot×Group verification evidence投入とRegistry activation
+- Replica Target Route/Binding/Topic Generationのactual Control Store設定と明示activation
 - guarded Production `/v1` mount/runtime composition
 - Local Bot API concrete provider
 - concrete Telegram Provider Evidence Resolver runtime wiring
 - real isolated Telegram vNext Event/Object E2E / failure injection / recovery drill
-- Replica repairのtarget selection / runtime compositionとreal Telegram end-to-end self-heal
+- real isolated Telegram Replica repair end-to-end self-heal / crash recovery drill
 - concrete Redis/NVMe cache composition
 - reindex/restore operational path
 - S3/WebDAV adapter
