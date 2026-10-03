@@ -1,6 +1,22 @@
-import { LogEntry, Severity, SEVERITIES } from "../types";
+import { LogEntry, LogMetadata, Severity, SEVERITIES } from "../types";
 
 type Result = { ok: true; entry: LogEntry } | { ok: false; error: string };
+
+const METADATA_FIELDS = ["source", "repo", "branch", "workflow", "run_id", "module"] as const;
+
+function sanitizeMetadata(r: Record<string, unknown>): { ok: true; metadata: LogMetadata } | { ok: false; error: string } {
+  const metadata: LogMetadata = {};
+  for (const field of METADATA_FIELDS) {
+    const value = r[field];
+    if (value === undefined) continue;
+    if (typeof value !== "string") return { ok: false, error: `${field} must be string` };
+    const normalized = value.trim();
+    if (normalized.length === 0 || normalized.length > 256 || /[\u0000-\u001f\u007f]/.test(normalized))
+      return { ok: false, error: `invalid ${field}` };
+    metadata[field] = normalized;
+  }
+  return { ok: true, metadata };
+}
 
 export function sanitize(raw: unknown): Result {
   if (typeof raw !== "object" || raw === null) return { ok: false, error: "not an object" };
@@ -19,9 +35,13 @@ export function sanitize(raw: unknown): Result {
   if (typeof r.message !== "string" || r.message.length === 0)
     return { ok: false, error: "message required" };
 
+  const meta = sanitizeMetadata(r);
+  if (!meta.ok) return meta;
+
   let ts: string;
   if (r.timestamp !== undefined) {
-    const d = new Date(r.timestamp as string);
+    if (typeof r.timestamp !== "string") return { ok: false, error: "invalid timestamp" };
+    const d = new Date(r.timestamp);
     if (isNaN(d.getTime())) return { ok: false, error: "invalid timestamp" };
     ts = d.toISOString();
   } else ts = new Date().toISOString();
@@ -34,6 +54,7 @@ export function sanitize(raw: unknown): Result {
       message: r.message,
       hint: r.hint as string | undefined,
       timestamp: ts,
+      ...meta.metadata,
     },
   };
 }
