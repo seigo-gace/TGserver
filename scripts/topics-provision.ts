@@ -6,12 +6,8 @@
  * - Provisioning trusts the supplied topics state as the runtime routing state, so it requires
  *   --confirm-live-state. Never point provisioning at the stale GitHub snapshot by accident.
  * - Group chat IDs come only from storage-registry.json. TELEGRAM_CHAT_ID is not used.
- *
- * Examples:
- *   npm run topics:provision -- --audit
- *   npm run topics:provision -- --audit --group G002
- *   npm run topics:provision -- --project P006 --confirm-live-state
- *   npm run topics:provision -- --registry /tmp/registry.json --state /srv/TGserver/.tgs-state/topics.json --confirm-live-state
+ * - Successful topic creation is persisted immediately so an interrupted run does not forget
+ *   provider-side creations and later recreate duplicate topics.
  */
 
 import * as fs from "fs";
@@ -164,7 +160,7 @@ async function auditOrProvision(options: {
       if (auditOnly) continue;
 
       try {
-        const result = await (bot as TelegramBot).createForumTopic(group.telegram_chat_id, topicName);
+        const result = await (bot as any).createForumTopic(group.telegram_chat_id, topicName);
         const topicId = Number(result.message_thread_id);
         if (!Number.isSafeInteger(topicId) || topicId <= 0) throw new Error("INVALID_TOPIC_ID");
         if (!state[projectId]) state[projectId] = {};
@@ -173,6 +169,7 @@ async function auditOrProvision(options: {
           created_at: nowIso(),
           successor_serial: 0,
         };
+        saveJson(statePath, state);
         created += 1;
         console.log(`[CREATED] ${projectId} ${project.storage_group_id} ${topicName} topic_id=${topicId}`);
         await sleep(1000);
