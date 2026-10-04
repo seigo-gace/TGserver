@@ -36,12 +36,17 @@ test("TGserver ZERO groups keep unique project routes within per-group capacity"
   assert.equal(registry.projects.P012.name, "modular-catalog");
   assert.equal(registry.projects.P013.name, "webhook-gateway");
 
-  for (const group of Object.values(registry.groups)) {
+  const groups = Object.values(registry.groups) as Array<{
+    projects: string[];
+    capacity: { max_projects: number };
+  }>;
+
+  for (const group of groups) {
     assert.equal(new Set(group.projects).size, group.projects.length);
     assert.ok(group.projects.length <= group.capacity.max_projects);
   }
 
-  const allAssigned = Object.values(registry.groups).flatMap((group: any) => group.projects);
+  const allAssigned = groups.flatMap((group) => group.projects);
   assert.equal(new Set(allAssigned).size, allAssigned.length);
   assert.equal(g001.projects.length, g001.capacity.max_projects);
   assert.equal(g002.projects.length, 3);
