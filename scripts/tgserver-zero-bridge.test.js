@@ -2,6 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { parseIssueRequest, scrub } = require('./tgserver-zero-bridge');
 
 const projectMap = {
@@ -45,6 +47,18 @@ test('maps an explicit multi-stream repository', () => {
   const result = parseIssueRequest(body, projectMap);
   assert.equal(result.search.project_id, 'P005');
   assert.equal(result.meta.stream, 'kb');
+});
+
+test('current project map registers AsteriaAI as P007', () => {
+  const mapPath = path.resolve(__dirname, '../.github/tgserver-zero-project-map.json');
+  const currentMap = JSON.parse(fs.readFileSync(mapPath, 'utf8'));
+  const body = JSON.stringify({
+    kind: 'tgserver-zero-search',
+    repo: 'seigo-gace/asteria',
+  });
+  const result = parseIssueRequest(body, currentMap);
+  assert.equal(result.search.project_id, 'P007');
+  assert.equal(result.meta.stream, 'default');
 });
 
 test('fails closed for an unregistered repository', () => {
