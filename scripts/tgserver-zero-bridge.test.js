@@ -2,7 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseIssueRequest, scrub } = require('./tgserver-zero-bridge');
+const fs = require('node:fs');
+const path = require('node:path');
+const { parseIssueRequest, parseCursor, scrub } = require('./tgserver-zero-bridge');
 
 const projectMap = {
   repos: {
@@ -25,6 +27,8 @@ test('maps a single-stream repository without requiring stream', () => {
     severity: 'error',
   });
   assert.equal(result.meta.stream, 'default');
+  assert.equal(result.meta.mode, 'search');
+  assert.equal(result.meta.start_offset, 0);
 });
 
 test('requires stream when one repository maps to multiple TGserver ZERO projects', () => {
@@ -45,6 +49,61 @@ test('maps an explicit multi-stream repository', () => {
   const result = parseIssueRequest(body, projectMap);
   assert.equal(result.search.project_id, 'P005');
   assert.equal(result.meta.stream, 'kb');
+});
+
+test('current project map registers all source-mapped single-stream repositories with dedicated IDs', () => {
+  const mapPath = path.resolve(__dirname, '../.github/tgserver-zero-project-map.json');
+  const currentMap = JSON.parse(fs.readFileSync(mapPath, 'utf8'));
+  const expected = {
+    'seigo-gace/asteria': 'P007',
+    'G-ACE-inc/server-core': 'P008',
+    'seigo-gace/astera-app': 'P010',
+    'seigo-gace/Libral-Vault': 'P011',
+    'seigo-gace/modular-catalog': 'P012',
+    'seigo-gace/webhook-gateway': 'P013',
+  };
+
+  for (const [repo, projectId] of Object.entries(expected)) {
+    const body = JSON.stringify({
+      kind: 'tgserver-zero-search',
+      repo,
+    });
+    const result = parseIssueRequest(body, currentMap);
+    assert.equal(result.search.project_id, projectId);
+    assert.equal(result.meta.stream, 'default');
+  }
+});
+
+test('accepts only bounded continuation cursor format', () => {
+  assert.equal(parseCursor('v1:2000'), 2000);
+  assert.throws(() => parseCursor('2000'), /INVALID_CURSOR/);
+  assert.throws(() => parseCursor('v1:100001'), /INVALID_CURSOR/);
+});
+
+test('audit failure mode cannot take an arbitrary continuation cursor', () => {
+  const body = JSON.stringify({
+    kind: 'tgserver-zero-search',
+    repo: 'seigo-gace/TGserver',
+    mode: 'audit_failures',
+    cursor: 'v1:100',
+  });
+  assert.throws(() => parseIssueRequest(body, projectMap), /AUDIT_FAILURE_CURSOR_UNSUPPORTED/);
+});
+
+test('rejects secret-like issue input but does not reject normal token words', () => {
+  const bad = JSON.stringify({
+    kind: 'tgserver-zero-search',
+    repo: 'seigo-gace/TGserver',
+    query: 'Bearer abcdefghijklmnop',
+  });
+  assert.throws(() => parseIssueRequest(bad, projectMap), /SECRET_LIKE_QUERY_REJECTED/);
+
+  const good = JSON.stringify({
+    kind: 'tgserver-zero-search',
+    repo: 'seigo-gace/TGserver',
+    query: 'token refresh failed without credential value',
+  });
+  assert.doesNotThrow(() => parseIssueRequest(good, projectMap));
 });
 
 test('fails closed for an unregistered repository', () => {

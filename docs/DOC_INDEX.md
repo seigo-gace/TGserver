@@ -15,12 +15,16 @@
 ## TGserver ZERO / GitHub連携
 - `README_ZERO.md` — ZEROのPurpose / Runtime / Search Bridge / vNext境界
 - `docs/TGSERVER_ZERO_PROJECT_INTEGRATION.md` — 各Projectへの導入・実利用指示
+- `docs/TGSERVER_ZERO_AUDIT_EVIDENCE.md` — pagination / completeness / time / negative evidence / correlation / topic安全契約
 - `docs/templates/dev-probe.yml` — Project owner-only Development Probe template
 - `.github/tgserver-zero-project-map.json` — Repository / stream -> ZERO project_idの明示Map
 - `.github/ISSUE_TEMPLATE/tgserver-zero-search.md` — Master用検索Issue template
 - `.github/workflows/tgserver-zero-search.yml` — 中央Reader Workflow
-- `scripts/tgserver-zero-bridge.js` — Request validation / mapping / result sanitization
+- `scripts/tgserver-zero-bridge.js` — Request validation / mapping / fail-closed input / sanitization
 - `scripts/tgserver-zero-bridge.test.js` — ZERO Bridge unit tests
+- `scripts/tgserver-zero-collect.js` — bounded multi-page Evidence collector
+- `scripts/tgserver-zero-collect.test.js` — completeness / bound / negative evidence / sanitizer regression tests
+- `scripts/topics-provision.ts` — Live state audit-first Topic provisioner
 
 ## 運用
 - `docs/WORK_REPORT.md` — 作業履歴。追記専用
@@ -34,6 +38,7 @@
 ## 実装入口
 - `src/api/server.ts` — Express API起動点
 - `src/ingest/pipeline.ts` — ingest統合処理
+- `src/ingest/indexer.ts` — Meili indexing / bounded search / Index Evidence
 - `src/telegram/ratelimiter.ts` — Telegram 20通/分制御
 - `collector/conversation_collector.py` — IDE会話生ログの自動収集・再送・checkpoint
 - `.github/workflows/tgserver-zero-search.yml` — ChatGPT向けTGserver ZERO read-only Evidence入口

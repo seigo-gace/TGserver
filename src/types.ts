@@ -11,7 +11,12 @@ export interface LogEntry {
   severity: Severity;
   message: string;
   hint?: string;
-  timestamp: string; // ISO8601（sanitizerで必ず補完）
+  /** Legacy compatibility alias. This remains the event time. */
+  timestamp: string;
+  /** Actual event occurrence time. */
+  event_timestamp: string;
+  /** TGserver acceptance time, assigned by TGserver rather than trusted from the producer. */
+  ingested_at: string;
 }
 
 export interface RoutingDestination {
@@ -25,9 +30,18 @@ export interface LogDocument {
   project_id: string;
   severity: Severity;
   message: string;
+  /** Legacy compatibility alias; same value as event_timestamp for new documents. */
   timestamp: string;
+  event_timestamp: string;
+  ingested_at: string;
+  /** Rule-based inner failure marker; independent from outer severity. */
+  audit_failure: boolean;
   hash: string;
+  /** Legacy singular correlation, retained for readers that already know it. */
   telegram_message_id?: number;
+  /** A batch may span multiple Telegram messages. */
+  telegram_message_ids?: number[];
+  telegram_correlation_scope?: "batch";
 }
 
 export type IngestResult =

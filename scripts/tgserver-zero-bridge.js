@@ -11,14 +11,33 @@ const ALLOWED_REQUEST_KEYS = new Set([
   'from',
   'to',
   'purpose',
+  'mode',
+  'cursor',
 ]);
 const SEVERITIES = new Set(['error', 'warn', 'info', 'debug', 'trace']);
+const MODES = new Set(['search', 'audit_failures']);
+const CURSOR_MAX_OFFSET = 100_000;
 const FORBIDDEN_KEY = /(authorization|cookie|api[_-]?key|secret|password|private[_-]?key|access[_-]?token|refresh[_-]?token)/i;
+const SECRET_LIKE_VALUE = /(?:Bearer\s+[A-Za-z0-9._~+/=-]{8,}|(?:api[_-]?key|secret|password|access[_-]?token|refresh[_-]?token)\s*[:=]\s*["']?[^\s"',}]{8,})/i;
 
 function fail(message) {
   const err = new Error(message);
   err.code = message;
   throw err;
+}
+
+function parseCursor(value) {
+  if (value === undefined || value === null || value === '') return 0;
+  if (typeof value !== 'string') fail('INVALID_CURSOR');
+  const match = value.match(/^v1:(\d+)$/);
+  if (!match) fail('INVALID_CURSOR');
+  const offset = Number(match[1]);
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > CURSOR_MAX_OFFSET) fail('INVALID_CURSOR');
+  return offset;
+}
+
+function rejectSecretLikeInput(value, code) {
+  if (typeof value === 'string' && SECRET_LIKE_VALUE.test(value)) fail(code);
 }
 
 function parseIssueRequest(issueBody, projectMap) {
@@ -37,7 +56,14 @@ function parseIssueRequest(issueBody, projectMap) {
   if (typeof raw.repo !== 'string' || !raw.repo) fail('INVALID_REPO');
   if (raw.query !== undefined && (typeof raw.query !== 'string' || raw.query.length > 1024)) fail('INVALID_QUERY');
   if (raw.purpose !== undefined && (typeof raw.purpose !== 'string' || raw.purpose.length > 512)) fail('INVALID_PURPOSE');
+  rejectSecretLikeInput(raw.query, 'SECRET_LIKE_QUERY_REJECTED');
+  rejectSecretLikeInput(raw.purpose, 'SECRET_LIKE_PURPOSE_REJECTED');
   if (raw.severity !== undefined && raw.severity !== null && !SEVERITIES.has(raw.severity)) fail('INVALID_SEVERITY');
+
+  const mode = raw.mode === undefined || raw.mode === null || raw.mode === '' ? 'search' : raw.mode;
+  if (typeof mode !== 'string' || !MODES.has(mode)) fail('INVALID_MODE');
+  const startOffset = parseCursor(raw.cursor);
+  if (mode === 'audit_failures' && startOffset !== 0) fail('AUDIT_FAILURE_CURSOR_UNSUPPORTED');
 
   for (const key of ['from', 'to']) {
     const value = raw[key];
@@ -75,6 +101,9 @@ function parseIssueRequest(issueBody, projectMap) {
     stream,
     project_id: projectId,
     purpose: raw.purpose || '',
+    mode,
+    start_offset: startOffset,
+    cursor: startOffset === 0 ? null : `v1:${startOffset}`,
   };
   return { search, meta };
 }
@@ -107,6 +136,8 @@ function requestMode(mapPath, eventPath, requestPath, metaPath) {
   console.log(`TGZERO_REPO=${meta.repo}`);
   console.log(`TGZERO_STREAM=${meta.stream}`);
   console.log(`TGZERO_PROJECT_ID=${meta.project_id}`);
+  console.log(`TGZERO_MODE=${meta.mode}`);
+  console.log(`TGZERO_START_OFFSET=${meta.start_offset}`);
   console.log(`TGZERO_FILTER_KEYS=${Object.keys(search).join(',')}`);
 }
 
@@ -136,4 +167,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { parseIssueRequest, scrub };
+module.exports = { parseIssueRequest, parseCursor, scrub, rejectSecretLikeInput };

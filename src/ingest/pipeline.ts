@@ -1,21 +1,32 @@
-import { IngestResult, LogDocument } from "../types";
+import type { IngestResult, LogDocument } from "../types";
 import { sanitize } from "./sanitizer";
-import { ReceiptStore, computeHash } from "./receipts";
-import { classify } from "./classifier";
-import { Router, RouterError } from "./router";
-import { LogBatcher } from "./batcher";
-import { LogIndexer } from "./indexer";
+import { computeHash } from "./hash";
+import type { ReceiptStore } from "./receipts";
+import { classify, containsAuditFailure } from "./classifier";
+import { RouterError } from "./router";
+import type { Router } from "./router";
+import type { LogBatcher } from "./batcher";
+import type { LogIndexer } from "./indexer";
+import { isTgserverSelfLog, TgserverSelfLogger } from "../runtime/self-log";
 
 export class IngestPipeline {
+  private readonly selfLog: TgserverSelfLogger;
+
   constructor(
     private receipts: ReceiptStore,
     private router: Router,
     private batcher: LogBatcher,
     private indexer: LogIndexer,
+    selfLog?: TgserverSelfLogger,
   ) {
-    // flush成功後にmarkSeen（確認後マーク・KB-0013）
-    this.batcher.onFlushed = (entries) => {
+    this.selfLog = selfLog ?? new TgserverSelfLogger((record) => this.ingest(record));
+    if (!selfLog) queueMicrotask(() => this.selfLog.info("runtime_started"));
+
+    // Telegram flush succeeds before raw-authority receipt is marked.
+    this.batcher.onFlushed = async (entries, telegramMessageIds) => {
       for (const e of entries) this.receipts.markSeen(computeHash(e));
+      await this.indexer.attachTelegramCorrelation(entries, telegramMessageIds).catch((err) =>
+        console.warn(`[indexer] telegram correlation update failed (recoverable): ${err}`));
     };
   }
 
@@ -23,32 +34,53 @@ export class IngestPipeline {
     const s = sanitize(raw);
     if (!s.ok) return { status: "rejected", reason: s.error };
     const entry = classify(s.entry);
+    const selfEntry = isTgserverSelfLog(entry);
     const hash = computeHash(entry);
 
-    if (this.receipts.isDuplicate(hash)) return { status: "duplicate", hash };
+    if (this.receipts.isDuplicate(hash)) {
+      if (!selfEntry) this.selfLog.info("ingest_duplicate", { sourceProjectId: entry.project_id });
+      return { status: "duplicate", hash };
+    }
 
-    // Meili（個別doc・失敗は許容＝再構築可・KB-0004）
+    // Meili is rebuildable and remains recoverable. accepted != index/raw completion proof.
     const doc: LogDocument = {
-      id: hash, project_id: entry.project_id, severity: entry.severity,
-      message: entry.message, timestamp: entry.timestamp, hash,
+      id: hash,
+      project_id: entry.project_id,
+      severity: entry.severity,
+      message: entry.message,
+      timestamp: entry.timestamp,
+      event_timestamp: entry.event_timestamp,
+      ingested_at: entry.ingested_at,
+      audit_failure: containsAuditFailure(entry.message),
+      hash,
     };
-    await this.indexer.add(doc).catch((err) =>
-      console.warn(`[indexer] failed (recoverable): ${err}`));
+    await this.indexer.add(doc).catch((err) => {
+      console.warn(`[indexer] failed (recoverable): ${err}`);
+      if (!selfEntry) this.selfLog.warn("indexer_failed", { sourceProjectId: entry.project_id });
+    });
 
-    // Telegram配信（fire-and-forget・個人用途）
-    // 未登録プロジェクトやTelegram障害はHTTPレスポンスをブロックしない
+    // Telegram delivery remains non-blocking for legacy compatibility.
     let dest;
     try { dest = this.router.resolve(entry.project_id, entry.severity); }
     catch (e) {
       if (e instanceof RouterError) {
         console.warn(`[pipeline] routing skipped (${e.code}): ${e.message}`);
+        if (!selfEntry) {
+          this.selfLog.warn("routing_skipped", {
+            sourceProjectId: entry.project_id,
+            code: e.code,
+          });
+        }
         return { status: "accepted", hash };
       }
       throw e;
     }
-    void this.batcher.add(entry, dest).catch((err) =>
-      console.warn(`[pipeline] telegram delivery failed (non-blocking): ${err}`));
+    void this.batcher.add(entry, dest).catch((err) => {
+      console.warn(`[pipeline] telegram delivery failed (non-blocking): ${err}`);
+      if (!selfEntry) this.selfLog.error("telegram_delivery_failed", { sourceProjectId: entry.project_id });
+    });
 
+    if (!selfEntry) this.selfLog.info("ingest_accepted", { sourceProjectId: entry.project_id });
     return { status: "accepted", hash };
   }
 }

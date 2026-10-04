@@ -14,6 +14,24 @@
     },
     "seigo-gace/Deterministic-Japanese-Parser-MCP": {
       "default": "P006"
+    },
+    "seigo-gace/asteria": {
+      "default": "P007"
+    },
+    "G-ACE-inc/server-core": {
+      "default": "P008"
+    },
+    "seigo-gace/astera-app": {
+      "default": "P010"
+    },
+    "seigo-gace/Libral-Vault": {
+      "default": "P011"
+    },
+    "seigo-gace/modular-catalog": {
+      "default": "P012"
+    },
+    "seigo-gace/webhook-gateway": {
+      "default": "P013"
     }
   }
 }

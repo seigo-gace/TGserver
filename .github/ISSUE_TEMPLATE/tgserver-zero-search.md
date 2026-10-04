@@ -13,5 +13,7 @@ assignees: ""
   "severity": null,
   "from": null,
   "to": null,
+  "mode": "search",
+  "cursor": null,
   "purpose": ""
 }
