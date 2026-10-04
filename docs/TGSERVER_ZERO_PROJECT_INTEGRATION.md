@@ -78,10 +78,10 @@ MasterがTerminalからLogをコピーしてCHATへ貼る操作は、上記で�
 GitHub Repository authorityが確認できるProjectだけを`.github/tgserver-zero-project-map.json`へ登録します。
 
 ```text
-seigo-gace/asteria        -> default -> P007
-G-ACE-inc/server-core     -> default -> P008
-seigo-gace/astera-app     -> default -> P010
-seigo-gace/Libral-Vault   -> default -> P011
+seigo-gace/asteria         -> default -> P007
+G-ACE-inc/server-core      -> default -> P008
+seigo-gace/astera-app      -> default -> P010
+seigo-gace/Libral-Vault    -> default -> P011
 seigo-gace/modular-catalog -> default -> P012
 seigo-gace/webhook-gateway -> default -> P013
 ```
@@ -193,82 +193,61 @@ Source Registryへ登録済みでも、Producer未接続・Topic未作成・実�
 # 4. Project別利用指示
 
 ## TGserver
-
 - Development Probe: TGserver自身のCurrent `npm test`をAuthority確認後に使用する。
 - Runtime Log: `repo=seigo-gace/TGserver`, `stream=default`。
-- ZERO Reader自身の障害ではWorkflow Job Logも同時に確認する。
 
 ## Astera v8
-
 - Development Probe: Astera v8側Current Authorityで確定しているVerify entryだけを使用する。
 - Runtime Log: `repo=seigo-gace/astera_v8`, `stream=default`。
-- `P002`のProducer実接続はProject側Evidenceで確認する。
 
 ## debug-ai
-
-- Development Probe: debug-ai Current AuthorityのCanonical verifyを使用する。
 - Runtime Log: `stream=runtime` -> `P004`。
 - KB Log: `stream=kb` -> `P005`。
 - stream省略は禁止する。
 
 ## Deterministic Japanese Parser MCP
-
-- Development Probe: DJPMCP Current AuthorityのCanonical verifyを使用する。
 - Runtime Log: `repo=seigo-gace/Deterministic-Japanese-Parser-MCP`, `stream=default` -> `P006`。
 
 ## AsteriaAI
-
 - Repository: `seigo-gace/asteria`。
 - Reader Map: `default -> P007`。
 - Astera v8 `P002`へ相乗りさせない。
 - Topic provision / Producer接続 / 実Log送信は別検証。
 
 ## server-core
-
 - Repository: `G-ACE-inc/server-core`。
 - Reader Map: `default -> P008`。
-- server-coreはRule Authorityであり、TGserverを実行主体として扱わない。Runtime Logを送る場合もProject Integrationとしてのみ接続する。
+- server-coreはRule Authorityであり、TGserverを実行主体として扱わない。
 
 ## ai-core
-
 - Source Registry: `P009 / G001`。
 - Current GitHub Repository authorityは未確認。
 - Repository authorityが確認できるまで中央Reader Mapに架空Repo名を追加しない。
-- Producer / Topic / Runtime接続は`NOT_VERIFIED`。
 
 ## Astera App
-
 - Repository: `seigo-gace/astera-app`。
 - Reader Map: `default -> P010`。
-- Source/Test EvidenceはAstera App自身のGitHub Actions、Runtime LogはTGserver ZERO Readerを使う。
 
 ## Libral Vault
-
 - Repository: `seigo-gace/Libral-Vault`。
 - Source Registry / Reader Map: `default -> P011 / G002`。
 - Source登録は完了。G002 Topic provision / Producer接続 / 実Log送信は別検証。
 
 ## modular-catalog
-
 - Repository: `seigo-gace/modular-catalog`。
 - Source Registry / Reader Map: `default -> P012 / G002`。
 - Source登録は完了。G002 Topic provision / Producer接続 / 実Log送信は別検証。
 
 ## webhook-gateway
-
 - Repository: `seigo-gace/webhook-gateway`。
 - Source Registry / Reader Map: `default -> P013 / G002`。
 - Source登録は完了。G002 Topic provision / Producer接続 / 実Log送信は別検証。
-
-## その他のProject
-
-TGserver ZERO Registry未登録なら、既存P番号へ勝手に相乗りさせず、Group capacityを確認して新規Project IDを正式登録します。
 
 ---
 
 # 5. Read-only Server Probe方針
 
-Read-only Server Probe案は採用しますが、TGserver ZERO Readerへ任意Server Command実行能力を混ぜません。
+TGserver ZERO Readerへ任意Server Command実行能力を混ぜません。
 
 許容するProbe operationは固定ID方式だけです。
 
@@ -283,17 +262,11 @@ DISK_USAGE
 SERVICE_STATUS
 ```
 
-これらを実Serverで動かす実行Owner / Endpoint / Credential / Runtime deploymentは別Authorityで決定・実装・検証する必要があります。
-
-**TGserver ZERO GitHub BridgeはServer command execution機能を持ちません。**
-
-GitHubから任意CommandをVPSへ渡す実装、Docker socketを無制限に公開する実装、SSH keyを各Projectへ配布する実装は禁止します。
+これらを実Serverで動かす実行Owner / Endpoint / Credential / Runtime deploymentは別Authorityで決定・実装・検証します。
 
 ---
 
 # 6. 各Project Chatへ渡す実利用指示
-
-以下を対象Projectの開発CHATへ渡します。
 
 ```text
 このProjectへTGserver ZERO / GitHub Development Evidence連携を導入する。
@@ -310,24 +283,21 @@ TGserver ZERO側Authority:
 ChatGPTがServerを直接操作できない場合でも、Source/Test/Build/CI Evidenceは対象RepoのGitHub Actionsから、Runtime LogはTGserver ZERO中央Readerから直接取得できるようにする。
 
 実装Rule:
-1. 対象Projectの既存Canonical Test/Verifyを再利用する。新しい検証系を勝手に作らない。
-2. docs/templates/dev-probe.ymlを参考に、対象Repoへowner-onlyの.github/workflows/dev-probe.ymlを実装する。
-3. Issue本文から任意Shell Commandを受け取らない。実行CommandはRepository Sourceに固定する。
+1. 対象Projectの既存Canonical Test/Verifyを再利用する。
+2. docs/templates/dev-probe.ymlを参考にowner-onlyの.github/workflows/dev-probe.ymlを実装する。
+3. Issue本文から任意Shell Commandを受け取らない。
 4. TGserver ZEROのCloudflare Secretを対象Repoへ複製しない。
 5. Runtime Log検索はseigo-gace/TGserver中央Readerだけを使う。
-6. Current TGserver ZERO mapにRepositoryが無い場合、P番号を推測しない。
-7. Source Registry登録済みでもProducer / Topic / Runtime Log送信は別Evidenceで検証する。
-8. main merge / Production deploy / Provider / Secret / Runtime変更は各AuthorityのApproval Boundaryを守る。
-9. Source/Test/CI/Runtimeを別状態で報告する。
-10. README/必要Documentを更新し、実利用方法をProject側にも残す。
-11. 実際のGitHub Actions Evidenceまで確認し、未実行をPASSにしない。
+6. Source Registry登録済みでもProducer / Topic / Runtime Log送信は別Evidenceで検証する。
+7. main merge / Production deploy / Provider / Secret / Runtime変更は各AuthorityのApproval Boundaryを守る。
+8. Source/Test/CI/Runtimeを別状態で報告する。
+9. README/必要Documentを更新する。
+10. 実際のGitHub Actions Evidenceまで確認し、未実行をPASSにしない。
 ```
 
 ---
 
 # 7. 完成判定
-
-Projectごとの導入完了は次の全条件が必要です。
 
 ```text
 PROJECT_AUTHORITY_READ=PASS
