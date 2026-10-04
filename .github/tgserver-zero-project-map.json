@@ -23,6 +23,15 @@
     },
     "seigo-gace/astera-app": {
       "default": "P010"
+    },
+    "seigo-gace/Libral-Vault": {
+      "default": "P011"
+    },
+    "seigo-gace/modular-catalog": {
+      "default": "P012"
+    },
+    "seigo-gace/webhook-gateway": {
+      "default": "P013"
     }
   }
 }
