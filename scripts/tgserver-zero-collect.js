@@ -7,6 +7,8 @@ const PAGE_SIZE = 100;
 const MAX_PAGES = 20;
 const MAX_RECORDS = 2000;
 const MAX_ARTIFACT_BYTES = 12 * 1024 * 1024;
+const ARTIFACT_OVERHEAD_RESERVE = 256 * 1024;
+const MAX_HIT_PAYLOAD_BYTES = MAX_ARTIFACT_BYTES - ARTIFACT_OVERHEAD_RESERVE;
 const SEARCH_TIMEOUT_MS = 20_000;
 const FAILURE_TERMS = ['FAIL', 'ERROR', 'UNKNOWN', 'BLOCKED', 'exit_code'];
 
@@ -93,6 +95,7 @@ async function collectOneScan({
   let duplicateShift = false;
   let stopReason = null;
   let apiMeta = null;
+  let reachedNaturalEnd = false;
 
   while (pages < remainingPages && hits.length < remainingRecords) {
     const request = {
@@ -123,13 +126,17 @@ async function collectOneScan({
     for (let i = 0; i < pageHits.length; i += 1) {
       const normalized = normalizeHit(pageHits[i]);
       const key = hitKey(normalized, `${offset}:${i}`);
-      rawPositionsConsumed += 1;
+
       if (seen.has(key)) {
         duplicateShift = true;
+        rawPositionsConsumed += 1;
         continue;
       }
       seen.add(key);
-      if (postFilter && !postFilter(normalized)) continue;
+      if (postFilter && !postFilter(normalized)) {
+        rawPositionsConsumed += 1;
+        continue;
+      }
 
       const candidate = [...hits, normalized];
       if (candidate.length > remainingRecords) {
@@ -142,6 +149,7 @@ async function collectOneScan({
       }
       hits.push(normalized);
       acceptedFromPage += 1;
+      rawPositionsConsumed += 1;
     }
 
     pages += 1;
@@ -152,24 +160,21 @@ async function collectOneScan({
       || (estimated !== null && nextOffset >= estimated);
     if (pageComplete) {
       offset = nextOffset;
+      reachedNaturalEnd = true;
       break;
     }
-    if (pageHits.length === 0 || acceptedFromPage === 0 && duplicateShift) {
+    if (pageHits.length === 0 || (acceptedFromPage === 0 && duplicateShift)) {
       stopReason = 'NO_PROGRESS';
       break;
     }
     offset = nextOffset;
   }
 
-  if (!stopReason && pages >= remainingPages) stopReason = 'MAX_PAGES';
-  if (!stopReason && hits.length >= remainingRecords) stopReason = 'MAX_RECORDS';
+  if (!stopReason && !reachedNaturalEnd && pages >= remainingPages) stopReason = 'MAX_PAGES';
+  if (!stopReason && !reachedNaturalEnd && hits.length >= remainingRecords) stopReason = 'MAX_RECORDS';
 
-  const estimated = estimatedFirst;
   const consumedEnd = startOffset + rawPositionsConsumed;
-  const reachedEnd = estimated !== null && consumedEnd >= estimated;
-  const naturallyEnded = estimated === 0 || (estimated !== null && reachedEnd)
-    || (estimated === null && stopReason === null);
-  const complete = stopReason === null && naturallyEnded && !indexChanged && !duplicateShift;
+  const complete = stopReason === null && reachedNaturalEnd && !indexChanged && !duplicateShift;
 
   return {
     hits,
@@ -183,6 +188,15 @@ async function collectOneScan({
     nextOffset: complete ? null : consumedEnd,
     apiMeta,
   };
+}
+
+function negativeEvidenceState({ zeroHit, complete, indexHealth, producerVerified, indexCoverageState }) {
+  if (!zeroHit) return 'HIT_PRESENT';
+  if (!complete) return 'INCONCLUSIVE_SEARCH_PARTIAL';
+  if (indexHealth !== 'HEALTHY') return 'INCONCLUSIVE_INDEX_UNHEALTHY_OR_UNKNOWN';
+  if (!producerVerified) return 'INCONCLUSIVE_PRODUCER_UNKNOWN';
+  if (indexCoverageState !== 'FULL_INDEX_COVERAGE_VERIFIED') return 'INCONCLUSIVE_INDEX_COVERAGE_UNPROVEN';
+  return 'NO_HIT_VERIFIED';
 }
 
 async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret, fetchImpl = fetch }) {
@@ -227,7 +241,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       break;
     }
     const currentBytes = artifactBytes(allHits);
-    if (currentBytes >= MAX_ARTIFACT_BYTES) {
+    if (currentBytes >= MAX_HIT_PAYLOAD_BYTES) {
       stoppedByBound = 'MAX_ARTIFACT_BYTES';
       break;
     }
@@ -240,7 +254,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       startOffset: mode === 'search' ? startOffset : 0,
       remainingPages: MAX_PAGES - pagesUsed,
       remainingRecords: MAX_RECORDS - allHits.length,
-      remainingBytes: MAX_ARTIFACT_BYTES - currentBytes,
+      remainingBytes: MAX_HIT_PAYLOAD_BYTES - currentBytes,
       fetchImpl,
       postFilter: scan.postFilter,
     });
@@ -279,19 +293,28 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
   const remainingEstimate = mode === 'search' && estimated !== null
     ? Math.max(0, estimated - startOffset - allHits.length)
     : complete ? 0 : null;
+  const remainingState = complete
+    ? 'NONE'
+    : mode === 'search' && remainingEstimate !== null
+      ? `AT_LEAST_${remainingEstimate}_INDEX_POSITIONS_ESTIMATED`
+      : 'UNKNOWN_MULTI_SCAN_OR_UNSTABLE_INDEX';
+
   const latestIngestAt = typeof apiMeta?.latest_ingested_at === 'string' ? apiMeta.latest_ingested_at : null;
   const producerVerified = apiMeta?.producer_verified === true;
-  const indexSearchVerified = true;
-  const indexHealth = 'HEALTHY_SEARCHABLE';
+  const producerVerificationBasis = typeof apiMeta?.producer_verification_basis === 'string'
+    ? apiMeta.producer_verification_basis
+    : 'UNKNOWN';
+  const indexSearchVerified = apiMeta?.index_search_verified === true;
+  const indexHealth = apiMeta?.index_health === 'HEALTHY'
+    ? 'HEALTHY'
+    : apiMeta?.index_health === 'UNHEALTHY' ? 'UNHEALTHY' : 'UNKNOWN';
+  const indexCoverageState = typeof apiMeta?.index_coverage_state === 'string'
+    ? apiMeta.index_coverage_state
+    : 'UNKNOWN';
   const newSchemaHits = allHits.filter((h) => typeof h.ingested_at === 'string' && h.ingested_at).length;
   const legacyTimeHits = allHits.length - newSchemaHits;
   const correlatedHits = allHits.filter((h) => Array.isArray(h.telegram_message_ids) && h.telegram_message_ids.length > 0).length;
   const zeroHit = allHits.length === 0;
-  const negativeEvidenceState = zeroHit
-    ? complete && producerVerified && indexSearchVerified
-      ? 'NO_HIT_WITH_VERIFIED_INDEX_AND_PRODUCER'
-      : 'INCONCLUSIVE_ZERO_HIT'
-    : 'HIT_PRESENT';
 
   const completeness = complete
     ? 'FULL_COMPLETE'
@@ -318,12 +341,20 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
     SEARCH_COMPLETENESS: completeness,
     NEXT_CURSOR: mode === 'search' && !complete ? nextCursor(nextOffsetForSearch) : null,
     REMAINING_ESTIMATE: remainingEstimate,
+    REMAINING_STATE: remainingState,
     INDEX_HEALTH: indexHealth,
     INDEX_SEARCH_VERIFIED: indexSearchVerified,
     PRODUCER_VERIFIED: producerVerified,
+    PRODUCER_VERIFICATION_BASIS: producerVerificationBasis,
     LAST_INGEST_AT: latestIngestAt,
-    INDEX_COVERAGE_STATE: complete ? 'SEARCHABLE_COMPLETE_WITHIN_BOUND' : 'SEARCHABLE_PARTIAL_OR_UNSTABLE',
-    NEGATIVE_EVIDENCE_STATE: negativeEvidenceState,
+    INDEX_COVERAGE_STATE: indexCoverageState,
+    NEGATIVE_EVIDENCE_STATE: negativeEvidenceState({
+      zeroHit,
+      complete,
+      indexHealth,
+      producerVerified,
+      indexCoverageState,
+    }),
     EVENT_TIME_FIELD: 'event_timestamp',
     INGEST_TIME_FIELD: 'ingested_at',
     NEW_TIME_SCHEMA_HITS: newSchemaHits,
@@ -337,6 +368,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       max_pages: MAX_PAGES,
       max_records: MAX_RECORDS,
       max_artifact_bytes: MAX_ARTIFACT_BYTES,
+      hit_payload_bytes_limit: MAX_HIT_PAYLOAD_BYTES,
       pages_fetched: pagesUsed,
       stop_reason: stoppedByBound,
     },
@@ -358,6 +390,7 @@ function writeOutputs(evidence, outputPath) {
   console.log(`TGZERO_SEARCH_COMPLETENESS=${evidence.SEARCH_COMPLETENESS}`);
   console.log(`TGZERO_INDEX_HEALTH=${evidence.INDEX_HEALTH}`);
   console.log(`TGZERO_PRODUCER_VERIFIED=${evidence.PRODUCER_VERIFIED}`);
+  console.log(`TGZERO_NEGATIVE_EVIDENCE_STATE=${evidence.NEGATIVE_EVIDENCE_STATE}`);
   if (process.env.GITHUB_OUTPUT) {
     const out = [
       `hits=${evidence.RETURNED_COUNT}`,
@@ -366,8 +399,11 @@ function writeOutputs(evidence, outputPath) {
       `search_completeness=${evidence.SEARCH_COMPLETENESS}`,
       `next_cursor=${evidence.NEXT_CURSOR ?? ''}`,
       `remaining_estimate=${evidence.REMAINING_ESTIMATE ?? ''}`,
+      `remaining_state=${evidence.REMAINING_STATE}`,
       `index_health=${evidence.INDEX_HEALTH}`,
+      `index_coverage_state=${evidence.INDEX_COVERAGE_STATE}`,
       `producer_verified=${evidence.PRODUCER_VERIFIED}`,
+      `producer_verification_basis=${evidence.PRODUCER_VERIFICATION_BASIS}`,
       `last_ingest_at=${evidence.LAST_INGEST_AT ?? ''}`,
       `negative_evidence_state=${evidence.NEGATIVE_EVIDENCE_STATE}`,
       `telegram_raw_correlation=${evidence.TELEGRAM_RAW_CORRELATION}`,
@@ -405,9 +441,11 @@ module.exports = {
   MAX_PAGES,
   MAX_RECORDS,
   MAX_ARTIFACT_BYTES,
+  MAX_HIT_PAYLOAD_BYTES,
   failureLike,
   normalizeHit,
   collectOneScan,
   collectEvidence,
+  negativeEvidenceState,
   nextCursor,
 };
