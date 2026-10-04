@@ -4,7 +4,7 @@
 
 各ProjectのAI / Developerが、TGserver ZEROを勝手に別方式へ作り替えず、GitHub経由でDevelopment EvidenceとRuntime LogをChatGPTから直接取得できるようにするための実利用指示書です。
 
-**この文書まで作成・検証されていることを、今回のTGserver ZERO GitHub Bridge改修のDocumentation完成条件とします。**
+**TGserver ZEROのSource Registry / Reader Map / Project導入境界は本書を正とします。**
 
 ## 絶対境界
 
@@ -16,6 +16,7 @@
 6. Issue本文から任意Shell Commandを受け取りません。
 7. Server restart / deploy / recreate / Secret / Provider変更はDevelopment ProbeやTGserver ZERO Readerから実行しません。
 8. Project ID、Topic、Runtime値を推測しません。
+9. Source Registry登録とRuntime Topic / Producer接続 / 実Log送信成功を同一視しません。
 
 ## 完成後の標準Flow
 
@@ -40,50 +41,68 @@ MasterがTerminalからLogをコピーしてCHATへ貼る操作は、上記で�
 
 ---
 
-# 1. 現在TGserver ZEROへ登録済みのProject
+# 1. Current TGserver ZERO Project Registry
 
-| Repository / Project | TGserver ZERO stream | project_id | Project側で必要なこと |
+## Group配置
+
+| Group | Role | Source project count | Source capacity state |
 |---|---|---:|---|
-| `seigo-gace/TGserver` | `default` | `P001` | Development ProbeをProject Authorityに合わせて導入 |
-| `seigo-gace/astera_v8` | `default` | `P002` | Development ProbeをProject Authorityに合わせて導入 |
-| `seigo-gace/debug-ai` | `runtime` | `P004` | Development Probe導入。Runtime Log検索時は`stream=runtime` |
-| `seigo-gace/debug-ai` | `kb` | `P005` | 同一RepoなのでLog検索時は`stream=kb`を明示 |
-| `seigo-gace/Deterministic-Japanese-Parser-MCP` | `default` | `P006` | Development ProbeをProject Authorityに合わせて導入 |
-| `seigo-gace/asteria` | `default` | `P007` | AsteriaAI。Source Registry / Reader Map登録済み。Topic provision / Producer接続 / 実Log送信はProject側Evidenceで別検証 |
-| `G-ACE-inc/server-core` | `default` | `P008` | Source Registry / Reader Map登録済み。Producer / Topic / 実Logは別検証 |
-| `ai-core` | — | `P009` | Source Registry登録済み。GitHub Repository authorityが未確認のため中央Reader Mapはまだ作らない |
-| `seigo-gace/astera-app` | `default` | `P010` | Source Registry / Reader Map登録済み。Producer / Topic / 実Logは別検証 |
+| `G001` | 初代TGserver ZERO Group | 10 | 10/10 |
+| `G002` | `TGserver 1st` | 3 | 3/10 |
+
+1 Groupの正規上限は10 Projectです。これは10 Project × 5 severity = 50 bufferを上限にする既存設計に基づきます。G001へ11件目以降を詰め込まず、G002へ静的配置します。
+
+`G002 / TGserver 1st`はMasterが新規作成し、Source Registryへ登録済みです。ただし、Telegram severity Topic provision / Producer接続 / 実Log送信成功は別Runtime Evidenceで確認します。
+
+## Project登録
+
+| Repository / Project | stream | project_id | Group | Current Source state |
+|---|---|---:|---|---|
+| `seigo-gace/TGserver` | `default` | `P001` | G001 | registered |
+| `seigo-gace/astera_v8` | `default` | `P002` | G001 | registered |
+| `seigo-gace/debug-ai` | `runtime` | `P004` | G001 | registered |
+| `seigo-gace/debug-ai` | `kb` | `P005` | G001 | registered |
+| `seigo-gace/Deterministic-Japanese-Parser-MCP` | `default` | `P006` | G001 | registered |
+| `seigo-gace/asteria` | `default` | `P007` | G001 | registered |
+| `G-ACE-inc/server-core` | `default` | `P008` | G001 | registered |
+| `ai-core` | — | `P009` | G001 | Source Registry registered; GitHub Repository authority not found, Reader map pending |
+| `seigo-gace/astera-app` | `default` | `P010` | G001 | registered |
+| `seigo-gace/Libral-Vault` | `default` | `P011` | G002 | registered |
+| `seigo-gace/modular-catalog` | `default` | `P012` | G002 | registered |
+| `seigo-gace/webhook-gateway` | `default` | `P013` | G002 | registered |
 
 `P003`は通常Development / Server中央Reader mapへ自動追加しません。
 
-G001は`P001-P010`で10/10です。これは10 Project × 5 severity = 50 bufferを上限にする既存設計の正規上限です。11件目以降をG001へ詰め込みません。
+### Central Reader Map
 
-## G002待ちのZERO対象Project
+GitHub Repository authorityが確認できるProjectだけを`.github/tgserver-zero-project-map.json`へ登録します。
 
-MasterがZERO対象と明示した次のProjectは、既存P番号を流用せず、G002の実体・配置先が確定してから正式登録します。
+```text
+seigo-gace/asteria        -> default -> P007
+G-ACE-inc/server-core     -> default -> P008
+seigo-gace/astera-app     -> default -> P010
+seigo-gace/Libral-Vault   -> default -> P011
+seigo-gace/modular-catalog -> default -> P012
+seigo-gace/webhook-gateway -> default -> P013
+```
 
-- `seigo-gace/Libral-Vault`
-- `seigo-gace/modular-catalog`
-- `seigo-gace/webhook-gateway`
-
-状態は`PENDING_G002 / NOT_REGISTERED`です。これは除外ではなく、G001 capacityによる配置待ちです。
+`ai-core=P009`はWorkspace ProjectとしてSource Registryへ登録済みですが、Current GitHub Repository authorityが確認できないため、架空Repository名をReader Mapへ追加しません。
 
 ## 未登録Repository
 
-上記以外のCurrent TGserver ZERO Registryへ存在しないRepositoryは、**別ProjectのP番号を流用してはいけません。**
+上表以外のCurrent TGserver ZERO Registryへ存在しないRepositoryは、**別ProjectのP番号を流用してはいけません。**
 
 実利用開始には次を順番に行います。
 
 1. TGserver ZERO側で新しいProject identifierを決定する。
 2. Log category / severity / retention / failure handlingをProject Authorityで決める。
 3. ZERO Registryへ登録する。
-4. 必要Topicをprovisionする。
-5. Producer側を接続する。
-6. 実送信Evidenceを確認する。
-7. `.github/tgserver-zero-project-map.json`へRepository mappingを追加する。
-8. 中央Readerで実検索し、検索可能Evidenceを確認する。
-
-上記が終わるまでは`UNREGISTERED / NOT_VERIFIED`です。
+4. Group capacityに従って配置する。
+5. 必要Topicをprovisionする。
+6. Producer側を接続する。
+7. 実送信Evidenceを確認する。
+8. GitHub Repository authorityがある場合だけ中央Reader Mapへ追加する。
+9. 中央Readerで実検索し、検索可能Evidenceを確認する。
 
 ---
 
@@ -112,18 +131,16 @@ Template:
 
 Issueは**実行要求だけ**です。
 
-Issue本文でShell、Script path、URL、Secret、Deploy先等を自由指定できる形にしません。
+Issue本文でShell、Script path、URL、Secret、Deploy先等を自由指定できる形にしません。Project側Workflowが実行するCommandはRepository Sourceで固定します。
 
-Project側Workflowが実行するCommandはRepository Sourceで固定します。
-
-### 良い例
+良い例:
 
 ```text
 Title: [DEV-PROBE] verify current source
 Body: Verify current source and return GitHub Actions evidence.
 ```
 
-### 禁止例
+禁止例:
 
 ```text
 run: "docker rm -f ..."
@@ -169,9 +186,11 @@ Title:
 
 失敗時はIssueを自動closeしません。
 
+Source Registryへ登録済みでも、Producer未接続・Topic未作成・実送信未実施なら検索結果0件はあり得ます。0件だけでRegistry失敗と断定しません。
+
 ---
 
-# 4. Project別の利用指示
+# 4. Project別利用指示
 
 ## TGserver
 
@@ -183,7 +202,7 @@ Title:
 
 - Development Probe: Astera v8側Current Authorityで確定しているVerify entryだけを使用する。
 - Runtime Log: `repo=seigo-gace/astera_v8`, `stream=default`。
-- `P002`が何を収集しているかをRegistry名だけから拡大解釈しない。必要なProducerが実接続済みかはProject側Evidenceで確認する。
+- `P002`のProducer実接続はProject側Evidenceで確認する。
 
 ## debug-ai
 
@@ -200,41 +219,50 @@ Title:
 ## AsteriaAI
 
 - Repository: `seigo-gace/asteria`。
-- TGserver ZERO Source registration: `stream=default` -> `P007`。
-- Central Reader Map: `repo=seigo-gace/asteria`, `stream=default` -> `P007`。
-- AsteriaAIは独立した翻訳AI Projectとして扱い、Astera v8の`P002`へ相乗りさせない。
-- Source Registry / Reader Map登録と、実Runtime Topic provision / Producer接続 / Log送信成功は別状態として扱う。
-- Producer接続前または実Log未送信時に、中央Readerで0件でも登録失敗とは断定しない。実送信Evidenceを別途確認する。
+- Reader Map: `default -> P007`。
+- Astera v8 `P002`へ相乗りさせない。
+- Topic provision / Producer接続 / 実Log送信は別検証。
 
 ## server-core
 
 - Repository: `G-ACE-inc/server-core`。
-- TGserver ZERO Source registration / Reader Map: `default` -> `P008`。
+- Reader Map: `default -> P008`。
 - server-coreはRule Authorityであり、TGserverを実行主体として扱わない。Runtime Logを送る場合もProject Integrationとしてのみ接続する。
 
 ## ai-core
 
-- TGserver ZERO Source registration: `P009`。
-- Current WorkspaceではProject folderとして確認されているが、GitHub Repository authorityは今回のGitHub discoveryで見つかっていない。
+- Source Registry: `P009 / G001`。
+- Current GitHub Repository authorityは未確認。
 - Repository authorityが確認できるまで中央Reader Mapに架空Repo名を追加しない。
 - Producer / Topic / Runtime接続は`NOT_VERIFIED`。
 
 ## Astera App
 
 - Repository: `seigo-gace/astera-app`。
-- TGserver ZERO Source registration / Reader Map: `default` -> `P010`。
-- AppのSource/Test EvidenceはAstera App自身のGitHub Actions、Runtime LogはTGserver ZERO Readerを使う。
+- Reader Map: `default -> P010`。
+- Source/Test EvidenceはAstera App自身のGitHub Actions、Runtime LogはTGserver ZERO Readerを使う。
 
-## Libral Vault / modular-catalog / webhook-gateway
+## Libral Vault
 
-- Master判断では全てTGserver ZERO対象。
-- G001は10/10のため、G001へ相乗りさせない。
-- G002の実Telegram Group / Registry entry / Topic provisionが成立後、次の未使用Project IDから順に登録する。
-- 現時点では`PENDING_G002 / NOT_REGISTERED`。
+- Repository: `seigo-gace/Libral-Vault`。
+- Source Registry / Reader Map: `default -> P011 / G002`。
+- Source登録は完了。G002 Topic provision / Producer接続 / 実Log送信は別検証。
+
+## modular-catalog
+
+- Repository: `seigo-gace/modular-catalog`。
+- Source Registry / Reader Map: `default -> P012 / G002`。
+- Source登録は完了。G002 Topic provision / Producer接続 / 実Log送信は別検証。
+
+## webhook-gateway
+
+- Repository: `seigo-gace/webhook-gateway`。
+- Source Registry / Reader Map: `default -> P013 / G002`。
+- Source登録は完了。G002 Topic provision / Producer接続 / 実Log送信は別検証。
 
 ## その他のProject
 
-TGserver ZERO Registry未登録なら、まず前述の「未登録Repository」手順を完了させます。既存P番号へ勝手に相乗りさせません。
+TGserver ZERO Registry未登録なら、既存P番号へ勝手に相乗りさせず、Group capacityを確認して新規Project IDを正式登録します。
 
 ---
 
@@ -255,11 +283,11 @@ DISK_USAGE
 SERVICE_STATUS
 ```
 
-ただし、これらを実Serverで動かす実行Owner / Endpoint / Credential / Runtime deploymentは別Authorityで決定・実装・検証する必要があります。
+これらを実Serverで動かす実行Owner / Endpoint / Credential / Runtime deploymentは別Authorityで決定・実装・検証する必要があります。
 
-**現時点のTGserver ZERO GitHub BridgeはServer command execution機能を持ちません。**
+**TGserver ZERO GitHub BridgeはServer command execution機能を持ちません。**
 
-これは未実装隠しではなく、安全境界です。GitHubから任意CommandをVPSへ渡す実装、Docker socketを無制限に公開する実装、SSH keyを各Projectへ配布する実装は禁止します。
+GitHubから任意CommandをVPSへ渡す実装、Docker socketを無制限に公開する実装、SSH keyを各Projectへ配布する実装は禁止します。
 
 ---
 
@@ -287,11 +315,12 @@ ChatGPTがServerを直接操作できない場合でも、Source/Test/Build/CI E
 3. Issue本文から任意Shell Commandを受け取らない。実行CommandはRepository Sourceに固定する。
 4. TGserver ZEROのCloudflare Secretを対象Repoへ複製しない。
 5. Runtime Log検索はseigo-gace/TGserver中央Readerだけを使う。
-6. Current TGserver ZERO mapにRepositoryが無い場合、P番号を推測せずUNREGISTEREDとしてTGserver側登録作業を分離する。
-7. main merge / Production deploy / Provider / Secret / Runtime変更は各AuthorityのApproval Boundaryを守る。
-8. Source/Test/CI/Runtimeを別状態で報告する。
-9. README/必要Documentを更新し、実利用方法をProject側にも残す。
-10. 実際のGitHub Actions Evidenceまで確認し、未実行をPASSにしない。
+6. Current TGserver ZERO mapにRepositoryが無い場合、P番号を推測しない。
+7. Source Registry登録済みでもProducer / Topic / Runtime Log送信は別Evidenceで検証する。
+8. main merge / Production deploy / Provider / Secret / Runtime変更は各AuthorityのApproval Boundaryを守る。
+9. Source/Test/CI/Runtimeを別状態で報告する。
+10. README/必要Documentを更新し、実利用方法をProject側にも残す。
+11. 実際のGitHub Actions Evidenceまで確認し、未実行をPASSにしない。
 ```
 
 ---
@@ -306,6 +335,8 @@ CANONICAL_VERIFY_REUSED=PASS
 DEV_PROBE_SOURCE=IMPLEMENTED
 DEV_PROBE_CI=PASS
 TGZERO_PROJECT_REGISTERED=PASS or NOT_REQUIRED_FOR_SOURCE_ONLY
+TGZERO_GROUP_ASSIGNED=PASS when runtime log is required
+TGZERO_TOPIC_PROVISION=VERIFIED when runtime log is required
 TGZERO_PRODUCER=VERIFIED when runtime log is required
 TGZERO_SEARCH=PASS when runtime log is required
 SECRET_DUPLICATION=NONE
