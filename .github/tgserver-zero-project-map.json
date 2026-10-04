@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "generation": "TGserver ZERO",
+  "repos": {
+    "seigo-gace/TGserver": {
+      "default": "P001"
+    },
+    "seigo-gace/astera_v8": {
+      "default": "P002"
+    },
+    "seigo-gace/debug-ai": {
+      "runtime": "P004",
+      "kb": "P005"
+    },
+    "seigo-gace/Deterministic-Japanese-Parser-MCP": {
+      "default": "P006"
+    }
+  }
+}
