@@ -1,14 +1,17 @@
 /**
- * topics-provision.ts
- * topic_id === 0 のトピックをTelegram Bot APIで自動作成し、topics.jsonを更新する。
+ * TGserver ZERO topic audit / provisioner.
  *
- * 使い方:
- *   npm run topics:provision -- --project P003
- *   npm run topics:provision           # 全プロジェクトの未プロビジョン分を一括処理
+ * Safety rules:
+ * - Audit is read-only and is the default recommended first step.
+ * - Provisioning trusts the supplied topics state as the runtime routing state, so it requires
+ *   --confirm-live-state. Never point provisioning at the stale GitHub snapshot by accident.
+ * - Group chat IDs come only from storage-registry.json. TELEGRAM_CHAT_ID is not used.
  *
- * 必要な環境変数（.env）:
- *   TELEGRAM_BOT_TOKEN
- *   TELEGRAM_CHAT_ID
+ * Examples:
+ *   npm run topics:provision -- --audit
+ *   npm run topics:provision -- --audit --group G002
+ *   npm run topics:provision -- --project P006 --confirm-live-state
+ *   npm run topics:provision -- --registry /tmp/registry.json --state /srv/TGserver/.tgs-state/topics.json --confirm-live-state
  */
 
 import * as fs from "fs";
@@ -17,8 +20,6 @@ import * as dotenv from "dotenv";
 import TelegramBot from "node-telegram-bot-api";
 
 dotenv.config();
-
-// ---- 型 ----
 
 interface TopicEntry {
   topic_id: number;
@@ -47,12 +48,9 @@ interface Registry {
   projects: Record<string, ProjectDef>;
 }
 
-// ---- パス ----
-
-const REGISTRY_PATH  = path.resolve(__dirname, "../storage-registry.json");
-const STATE_PATH     = path.resolve(__dirname, "../.tgs-state/topics.json");
-
-// ---- ユーティリティ ----
+const DEFAULT_REGISTRY_PATH = path.resolve(__dirname, "../storage-registry.json");
+const DEFAULT_STATE_PATH = path.resolve(__dirname, "../.tgs-state/topics.json");
+const SEVERITIES = ["error", "warn", "info", "debug", "trace"] as const;
 
 function loadJson<T>(p: string): T {
   return JSON.parse(fs.readFileSync(p, "utf-8")) as T;
@@ -63,105 +61,158 @@ function saveJson(p: string, data: unknown): void {
 }
 
 function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function nowIso(): string {
   return new Date().toISOString();
 }
 
-// ---- メイン ----
+function valueAfter(args: string[], flag: string): string | undefined {
+  const idx = args.indexOf(flag);
+  if (idx === -1) return undefined;
+  const value = args[idx + 1];
+  if (!value || value.startsWith("--")) throw new Error(`${flag} requires a value`);
+  return value;
+}
 
-async function provision(filterProject?: string): Promise<void> {
-  const token  = process.env.TELEGRAM_BOT_TOKEN;
-  const chatId = process.env.TELEGRAM_CHAT_ID;
-  if (!token)  throw new Error("TELEGRAM_BOT_TOKEN が未設定です");
-  if (!chatId) throw new Error("TELEGRAM_CHAT_ID が未設定です");
+function selectedProjectIds(
+  registry: Registry,
+  filterProject?: string,
+  filterGroup?: string,
+): string[] {
+  if (filterProject) return [filterProject];
+  const ids = Object.keys(registry.projects);
+  return filterGroup
+    ? ids.filter((projectId) => registry.projects[projectId]?.storage_group_id === filterGroup)
+    : ids;
+}
 
-  const registry = loadJson<Registry>(REGISTRY_PATH);
-  const state    = loadJson<TopicState>(STATE_PATH);
+function validateRegistry(registry: Registry): void {
+  for (const [groupId, group] of Object.entries(registry.groups)) {
+    if (group.projects.length > group.capacity.max_projects) {
+      throw new Error(`${groupId} exceeds max_projects`);
+    }
+    if (new Set(group.projects).size !== group.projects.length) {
+      throw new Error(`${groupId} contains duplicate project assignments`);
+    }
+    for (const projectId of group.projects) {
+      const project = registry.projects[projectId];
+      if (!project) throw new Error(`${groupId} references missing ${projectId}`);
+      if (project.storage_group_id !== groupId) {
+        throw new Error(`${projectId} storage_group_id mismatch`);
+      }
+    }
+  }
+}
 
-  const bot = new TelegramBot(token, { polling: false });
+async function auditOrProvision(options: {
+  auditOnly: boolean;
+  confirmLiveState: boolean;
+  registryPath: string;
+  statePath: string;
+  filterProject?: string;
+  filterGroup?: string;
+}): Promise<void> {
+  const { auditOnly, confirmLiveState, registryPath, statePath, filterProject, filterGroup } = options;
+  const registry = loadJson<Registry>(registryPath);
+  const state = loadJson<TopicState>(statePath);
+  validateRegistry(registry);
 
-  const projectIds = filterProject
-    ? [filterProject]
-    : Object.keys(registry.projects);
+  if (!auditOnly && !confirmLiveState) {
+    throw new Error("PROVISION_REQUIRES_--confirm-live-state");
+  }
 
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!auditOnly && !token) throw new Error("TELEGRAM_BOT_TOKEN is not configured");
+  const bot = !auditOnly && token ? new TelegramBot(token, { polling: false }) : null;
+
+  const projectIds = selectedProjectIds(registry, filterProject, filterGroup);
+  let expected = 0;
+  let present = 0;
+  let missing = 0;
   let created = 0;
-  let skipped = 0;
+  let failed = 0;
 
   for (const projectId of projectIds) {
-    const proj = registry.projects[projectId];
-    if (!proj) {
-      console.warn(`[SKIP] ${projectId}: registry に存在しません`);
+    const project = registry.projects[projectId];
+    if (!project) {
+      console.log(`[UNKNOWN_PROJECT] ${projectId}`);
+      failed += 1;
       continue;
     }
-
-    const group = registry.groups[proj.storage_group_id];
+    const group = registry.groups[project.storage_group_id];
     if (!group) {
-      console.warn(`[SKIP] ${projectId}: group ${proj.storage_group_id} が未定義です`);
+      console.log(`[UNKNOWN_GROUP] ${projectId} / ${project.storage_group_id}`);
+      failed += 1;
       continue;
     }
 
-    const targetChatId = group.telegram_chat_id;
-    const topicState   = state[projectId] ?? {};
-
-    // prefix から期待するトピック名一覧を導出
-    // 例: prefix = "P003_"    → ["error","warn","info","debug","trace"] を付与
-    //     prefix = "P002_conversation_" → 同様
-    const SEVERITIES = ["error", "warn", "info", "debug", "trace"] as const;
-    const expectedTopics = SEVERITIES.map((s) => `${proj.topic_prefix}${s}`);
-
-    for (const topicName of expectedTopics) {
-      const existing = topicState[topicName];
-
-      if (existing && existing.topic_id !== 0) {
-        console.log(`[OK]   ${projectId} / ${topicName} = ${existing.topic_id} (既存)`);
-        skipped++;
+    const projectState = state[projectId] ?? {};
+    for (const severity of SEVERITIES) {
+      const topicName = `${project.topic_prefix}${severity}`;
+      expected += 1;
+      const existing = projectState[topicName];
+      if (existing && Number.isSafeInteger(existing.topic_id) && existing.topic_id > 0) {
+        present += 1;
+        console.log(`[PRESENT] ${projectId} ${project.storage_group_id} ${topicName} topic_id=${existing.topic_id}`);
         continue;
       }
 
-      // topic_id === 0 または未登録 → 作成
-      console.log(`[CREATE] ${projectId} / ${topicName} ...`);
-      try {
-        // node-telegram-bot-api の型定義に createForumTopic がない場合は any キャスト
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const result = await (bot as any).createForumTopic(targetChatId, topicName);
-        const newTopicId: number = result.message_thread_id;
+      missing += 1;
+      console.log(`[MISSING] ${projectId} ${project.storage_group_id} ${topicName}`);
+      if (auditOnly) continue;
 
+      try {
+        const result = await (bot as TelegramBot).createForumTopic(group.telegram_chat_id, topicName);
+        const topicId = Number(result.message_thread_id);
+        if (!Number.isSafeInteger(topicId) || topicId <= 0) throw new Error("INVALID_TOPIC_ID");
         if (!state[projectId]) state[projectId] = {};
         state[projectId][topicName] = {
-          topic_id:         newTopicId,
-          created_at:       nowIso(),
+          topic_id: topicId,
+          created_at: nowIso(),
           successor_serial: 0,
         };
-
-        console.log(`[DONE]   ${projectId} / ${topicName} = ${newTopicId}`);
-        created++;
-
-        // Telegram rate limit 対策: 作成は1秒に1件
+        created += 1;
+        console.log(`[CREATED] ${projectId} ${project.storage_group_id} ${topicName} topic_id=${topicId}`);
         await sleep(1000);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error(`[ERROR]  ${projectId} / ${topicName}: ${msg}`);
+      } catch (error) {
+        failed += 1;
+        console.error(`[CREATE_FAILED] ${projectId} ${project.storage_group_id} ${topicName}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
   }
 
-  // 更新を topics.json に書き戻す
-  saveJson(STATE_PATH, state);
+  if (!auditOnly) saveJson(statePath, state);
 
-  console.log(`\n完了: 作成=${created} 件 / スキップ=${skipped} 件`);
-  console.log(`topics.json を更新しました: ${STATE_PATH}`);
+  console.log(`TOPIC_AUDIT_EXPECTED=${expected}`);
+  console.log(`TOPIC_AUDIT_PRESENT=${present}`);
+  console.log(`TOPIC_AUDIT_MISSING=${missing}`);
+  console.log(`TOPIC_CREATED=${created}`);
+  console.log(`TOPIC_CREATE_FAILED=${failed}`);
+  console.log(`TOPIC_AUDIT_MODE=${auditOnly ? "AUDIT" : "PROVISION"}`);
+  console.log(`TOPIC_REGISTRY_PATH=${registryPath}`);
+  console.log(`TOPIC_STATE_PATH=${statePath}`);
+
+  if (failed > 0) throw new Error(`TOPIC_OPERATION_FAILED:${failed}`);
 }
 
-// ---- CLI エントリポイント ----
+const args = process.argv.slice(2);
+const auditOnly = args.includes("--audit");
+const confirmLiveState = args.includes("--confirm-live-state");
+const filterProject = valueAfter(args, "--project");
+const filterGroup = valueAfter(args, "--group");
+const registryPath = path.resolve(valueAfter(args, "--registry") ?? DEFAULT_REGISTRY_PATH);
+const statePath = path.resolve(valueAfter(args, "--state") ?? DEFAULT_STATE_PATH);
 
-const args  = process.argv.slice(2);
-const pIdx  = args.indexOf("--project");
-const filterProject = pIdx !== -1 ? args[pIdx + 1] : undefined;
-
-provision(filterProject).catch((e) => {
-  console.error("provision 失敗:", e instanceof Error ? e.message : e);
+auditOrProvision({
+  auditOnly,
+  confirmLiveState,
+  registryPath,
+  statePath,
+  filterProject,
+  filterGroup,
+}).catch((error) => {
+  console.error(`TOPIC_PROVISION_ERROR=${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
 });
