@@ -49,6 +49,7 @@ MasterがTerminalからLogをコピーしてCHATへ貼る操作は、上記で�
 | `seigo-gace/debug-ai` | `runtime` | `P004` | Development Probe導入。Runtime Log検索時は`stream=runtime` |
 | `seigo-gace/debug-ai` | `kb` | `P005` | 同一RepoなのでLog検索時は`stream=kb`を明示 |
 | `seigo-gace/Deterministic-Japanese-Parser-MCP` | `default` | `P006` | Development ProbeをProject Authorityに合わせて導入 |
+| `seigo-gace/asteria` | `default` | `P007` | AsteriaAI。Source Registry / Reader Map登録済み。Topic provision / Producer接続 / 実Log送信はProject側Evidenceで別検証 |
 
 `P003`は通常Development / Server中央Reader mapへ自動追加しません。
 
@@ -180,6 +181,15 @@ Title:
 
 - Development Probe: DJPMCP Current AuthorityのCanonical verifyを使用する。
 - Runtime Log: `repo=seigo-gace/Deterministic-Japanese-Parser-MCP`, `stream=default` -> `P006`。
+
+## AsteriaAI
+
+- Repository: `seigo-gace/asteria`。
+- TGserver ZERO Source registration: `stream=default` -> `P007`。
+- Central Reader Map: `repo=seigo-gace/asteria`, `stream=default` -> `P007`。
+- AsteriaAIは独立した翻訳AI Projectとして扱い、Astera v8の`P002`へ相乗りさせない。
+- Source Registry / Reader Map登録と、実Runtime Topic provision / Producer接続 / Log送信成功は別状態として扱う。
+- Producer接続前または実Log未送信時に、中央Readerで0件でも登録失敗とは断定しない。実送信Evidenceを別途確認する。
 
 ## その他のProject
 
