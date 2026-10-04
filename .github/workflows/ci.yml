@@ -9,6 +9,20 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tgs
+          POSTGRES_PASSWORD: tgs-ci-only
+          POSTGRES_DB: tgs_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tgs -d tgs_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -17,3 +31,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: PostgreSQL registry integration
+        run: npm run test:postgres
+        env:
+          TGS_REQUIRE_POSTGRES_INTEGRATION: "1"
+          TGS_POSTGRES_INTEGRATION_URL: postgresql://tgs:tgs-ci-only@127.0.0.1:5432/tgs_test

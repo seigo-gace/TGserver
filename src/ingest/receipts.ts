@@ -1,16 +1,9 @@
-import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { LogEntry } from "../types";
 import { BloomFilter, LRU } from "../perf/perf";
 import { config } from "../config";
 
-export function computeHash(entry: LogEntry): string {
-  const bucket = Math.floor(new Date(entry.timestamp).getTime() / 60000); // 1分バケット
-  return createHash("sha256")
-    .update(`${entry.project_id}|${entry.message}|${bucket}`)
-    .digest("hex").slice(0, 16);
-}
+export { computeHash } from "./hash";
 
 export class ReceiptStore {
   private hashIndex = new LRU<string, number>(config.dedup.maxEntries);
@@ -37,11 +30,11 @@ export class ReceiptStore {
   }
 
   isDuplicate(hash: string): boolean {
-    if (!this.bloom.mightContain(hash)) return false; // 高速パス
+    if (!this.bloom.mightContain(hash)) return false;
     return this.hashIndex.has(hash);
   }
 
-  // ★ Telegram送信成功後にのみ呼ぶ（確認後マーク）
+  // Telegram送信成功後にのみ呼ぶ（確認後マーク）
   markSeen(hash: string): void {
     this.rotateIfNeeded();
     this.bloom.add(hash);
