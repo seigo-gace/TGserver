@@ -1,0 +1,114 @@
+name: ChatGPT TGserver Log Search
+
+on:
+  push:
+    branches:
+      - main
+      - feat/legacy-search-evidence-20261003
+    paths:
+      - .github/tgserver-log-search.json
+      - .github/workflows/chatgpt-tgserver-log-search.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chatgpt-tgserver-log-search
+  cancel-in-progress: true
+
+jobs:
+  search:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      LEGACY_TGSERVER_URL: ${{ vars.LEGACY_TGSERVER_URL }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.LEGACY_TGSERVER_CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.LEGACY_TGSERVER_CF_ACCESS_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate search request
+        id: cfg
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require('node:fs');
+          const p = '.github/tgserver-log-search.json';
+          const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+          const allowed = ['query','project_id','severity','from','to','source','repo','branch','workflow','run_id','module'];
+          for (const k of Object.keys(raw)) if (!allowed.includes(k)) throw new Error(`UNKNOWN_QUERY_FIELD:${k}`);
+          if (typeof raw.query !== 'string' || raw.query.length > 1024) throw new Error('INVALID_QUERY');
+          for (const k of allowed.filter((x) => x !== 'query')) {
+            if (raw[k] !== null && raw[k] !== undefined && typeof raw[k] !== 'string') throw new Error(`INVALID_${k}`);
+          }
+          const body = {};
+          for (const k of allowed) if (raw[k] !== null && raw[k] !== undefined && raw[k] !== '') body[k] = raw[k];
+          if (!('query' in body)) body.query = '';
+          fs.writeFileSync('tgserver-search-request.json', JSON.stringify(body));
+          console.log(`SEARCH_FILTER_KEYS=${Object.keys(body).join(',')}`);
+          NODE
+          if [ -z "${LEGACY_TGSERVER_URL:-}" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "LEGACY_TGSERVER_URL_CONFIGURED=FALSE"
+            exit 0
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+          echo "LEGACY_TGSERVER_URL_CONFIGURED=TRUE"
+
+      - name: Query legacy TGserver
+        if: steps.cfg.outputs.configured == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="${LEGACY_TGSERVER_URL%/}"
+          args=(--silent --show-error --connect-timeout 5 --max-time 20 -H 'accept: application/json')
+          if [ -n "${CF_ACCESS_CLIENT_ID:-}" ]; then args+=(-H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}"); fi
+          if [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ]; then args+=(-H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}"); fi
+          health_code="$(curl "${args[@]}" -o /tmp/tgs-health.json -w '%{http_code}' "$base/health")"
+          echo "TGS_HEALTH_HTTP=$health_code"
+          [[ "$health_code" =~ ^2[0-9][0-9]$ ]]
+          search_code="$(curl "${args[@]}" -H 'content-type: application/json' --data-binary @tgserver-search-request.json -o /tmp/tgs-search-raw.json -w '%{http_code}' "$base/search")"
+          echo "TGS_SEARCH_HTTP=$search_code"
+          [[ "$search_code" =~ ^2[0-9][0-9]$ ]]
+          node <<'NODE'
+          const fs = require('node:fs');
+          const raw = JSON.parse(fs.readFileSync('/tmp/tgs-search-raw.json','utf8'));
+          const forbidden = /(authorization|cookie|api[_-]?key|secret|password|private[_-]?key|access[_-]?token|refresh[_-]?token)/i;
+          function scrub(v) {
+            if (v == null) return v;
+            if (typeof v === 'string') return v.replace(/Bearer\s+\S+/gi,'Bearer [REDACTED]').replace(/(?:api[_-]?key|secret|password|token)\s*[:=]\s*\S+/gi,(m)=>m.split(/[:=]/)[0]+'=[REDACTED]');
+            if (Array.isArray(v)) return v.map(scrub);
+            if (typeof v === 'object') {
+              const out = {};
+              for (const [k,x] of Object.entries(v)) out[k] = forbidden.test(k) ? '[REDACTED]' : scrub(x);
+              return out;
+            }
+            return v;
+          }
+          const safe = scrub(raw);
+          fs.writeFileSync('tgserver-search-result.json', JSON.stringify(safe, null, 2));
+          const hits = Array.isArray(raw?.hits) ? raw.hits.length : 0;
+          console.log(`TGS_SEARCH_HITS=${hits}`);
+          NODE
+          rm -f /tmp/tgs-health.json /tmp/tgs-search-raw.json tgserver-search-request.json
+
+      - name: Upload sanitized search result
+        if: steps.cfg.outputs.configured == 'true' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tgserver-search-${{ github.run_id }}
+          path: tgserver-search-result.json
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Bridge summary
+        if: always()
+        shell: bash
+        run: |
+          echo "TGS_GENERATION=LEGACY"
+          echo "SEARCH_API=POST_/search"
+          echo "TOPIC_NUMBER_DEPENDENCY=NONE"
+          echo "PROJECT_ID_FIXED_BY_WORKFLOW=FALSE"
+          echo "VNEXT_USED=FALSE"
