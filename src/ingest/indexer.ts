@@ -2,6 +2,10 @@ import { MeiliSearch } from "meilisearch";
 import { LogDocument, LogEntry } from "../types";
 import { AsyncBatcher } from "../perf/perf";
 import { config } from "../config";
+import { computeHash } from "./receipts";
+
+export const SEARCH_PAGE_LIMIT_MAX = 100;
+export const SEARCH_OFFSET_MAX = 100_000;
 
 export interface LogSearchOptions {
   project_id?: string;
@@ -11,6 +15,18 @@ export interface LogSearchOptions {
   failure_only?: boolean;
   offset?: number;
   limit?: number;
+}
+
+export function normalizeSearchWindow(opts: LogSearchOptions): { offset: number; limit: number } {
+  const offset = opts.offset ?? 0;
+  const limit = opts.limit ?? 20;
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > SEARCH_OFFSET_MAX) {
+    throw new Error("SEARCH_OFFSET_OUT_OF_RANGE");
+  }
+  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > SEARCH_PAGE_LIMIT_MAX) {
+    throw new Error("SEARCH_LIMIT_OUT_OF_RANGE");
+  }
+  return { offset, limit };
 }
 
 export class LogIndexer {
@@ -40,7 +56,7 @@ export class LogIndexer {
     const uniqueMessageIds = [...new Set(messageIds)].filter((id) => Number.isSafeInteger(id) && id > 0);
     if (uniqueMessageIds.length === 0) return;
     const patches = entries.map((entry) => ({
-      id: this.documentId(entry),
+      id: computeHash(entry),
       telegram_message_id: uniqueMessageIds[0],
       telegram_message_ids: uniqueMessageIds,
       telegram_correlation_scope: "batch" as const,
@@ -58,12 +74,13 @@ export class LogIndexer {
   }
 
   async search(query: string, opts: LogSearchOptions = {}) {
+    const { offset, limit } = normalizeSearchWindow(opts);
     const filters = this.filters(opts);
     const result = await this.client.index("logs").search(query, {
       filter: filters.length ? filters.join(" AND ") : undefined,
       sort: ["timestamp:desc"],
-      offset: opts.offset ?? 0,
-      limit: opts.limit ?? 20,
+      offset,
+      limit,
     });
 
     const latestIngestedAt = opts.project_id
@@ -106,15 +123,6 @@ export class LogIndexer {
     } catch {
       return null;
     }
-  }
-
-  private documentId(entry: LogEntry): string {
-    const bucket = Math.floor(new Date(entry.timestamp).getTime() / 60000);
-    const crypto = require("crypto") as typeof import("crypto");
-    return crypto.createHash("sha256")
-      .update(`${entry.project_id}|${entry.message}|${bucket}`)
-      .digest("hex")
-      .slice(0, 16);
   }
 
   private escapeFilter(value: string): string {
