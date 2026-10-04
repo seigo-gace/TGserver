@@ -53,6 +53,23 @@ test("TGserver self-log emits fixed P001 metadata and ignores arbitrary fields",
   assert.equal(record.message.includes("must-not-leak"), false);
 });
 
+test("TGserver runtime event stays P001-only and carries no arbitrary payload", () => {
+  const record = buildTgserverSelfLog({
+    severity: "info",
+    event: "runtime_started",
+    timestamp: "2026-10-04T12:00:00.000Z",
+    secret: "must-not-leak",
+  } as any);
+
+  assert.equal(record.project_id, "P001");
+  assert.equal(record.hint, "tgserver-runtime");
+  assert.deepEqual(JSON.parse(record.message), {
+    event: "runtime_started",
+    component: "tgserver-runtime",
+  });
+  assert.equal(record.message.includes("must-not-leak"), false);
+});
+
 test("TGserver self-log is bounded while a delivery is in flight", async () => {
   const seen: TgserverSelfLogRecord[] = [];
   let releaseFirst!: () => void;
@@ -119,4 +136,41 @@ test("IngestPipeline produces one P001 runtime event for external logs and never
   await pipeline.ingest(selfRecord);
   await logger.flush();
   assert.equal(captured.length, 0);
+});
+
+test("default IngestPipeline emits exactly one startup event to P001 without recursion", async () => {
+  const delivered: Array<{ project_id: string; hint?: string; message: string }> = [];
+  const receipts = {
+    isDuplicate: () => false,
+    markSeen: () => undefined,
+  } as unknown as ReceiptStore;
+  const router = {
+    resolve: (projectId: string, severity: string) => {
+      assert.equal(projectId, "P001");
+      assert.equal(severity, "info");
+      return { chatId: "-1001", topicId: 5, topicName: "P001_info" };
+    },
+  } as unknown as Router;
+  const batcher = {
+    onFlushed: () => undefined,
+    add: async (entry: any) => { delivered.push(entry); },
+  } as unknown as LogBatcher;
+  const indexer = {
+    add: async () => undefined,
+    attachTelegramCorrelation: async () => undefined,
+  } as unknown as LogIndexer;
+
+  new IngestPipeline(receipts, router, batcher, indexer);
+  for (let attempt = 0; attempt < 5 && delivered.length === 0; attempt += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].project_id, "P001");
+  assert.equal(delivered[0].hint, "tgserver-runtime");
+  assert.deepEqual(JSON.parse(delivered[0].message), {
+    event: "runtime_started",
+    component: "tgserver-runtime",
+  });
 });
