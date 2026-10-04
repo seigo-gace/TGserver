@@ -137,6 +137,7 @@ ChatGPT
 | `seigo-gace/debug-ai` | `runtime` | `P004` | registered |
 | `seigo-gace/debug-ai` | `kb` | `P005` | registered |
 | `seigo-gace/Deterministic-Japanese-Parser-MCP` | `default` | `P006` | registered |
+| `seigo-gace/asteria` | `default` | `P007` | registered (AsteriaAI) |
 
 この表はSource Registryの登録状態です。各ProjectのCurrent Producer / Topic / Runtime接続が実動している証明とは別です。実利用時はProject側Evidenceで確認します。
 
@@ -209,6 +210,6 @@ TGserver ZERO中央Readerの目的は、開発・Server検証で必要なTargete
 
 TGserver vNextは新規開発Lineです。
 
-- ZEROの`P001-P006`、legacy `/search`、既存Cloudflare routeをvNext契約へ読み替えない。
+- ZEROの`P001-P007`、legacy `/search`、既存Cloudflare routeをvNext契約へ読み替えない。
 - vNextの`/v1/*`、PostgreSQL、Routing Registry、Group Pool等をZERO中央Readerで使用しない。
 - ZERO改修のためにvNext Runtime / Group / Bot / Routeを変更しない。
