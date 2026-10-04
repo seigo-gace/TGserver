@@ -17,6 +17,12 @@
     },
     "seigo-gace/asteria": {
       "default": "P007"
+    },
+    "G-ACE-inc/server-core": {
+      "default": "P008"
+    },
+    "seigo-gace/astera-app": {
+      "default": "P010"
     }
   }
 }
