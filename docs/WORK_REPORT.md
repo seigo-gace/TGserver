@@ -96,3 +96,7 @@
 - **結果:** Asteraは1コンテナのみ稼働、health正常、`ASTERA_TGS_PROJECT_ID=P002`を確認。起動ログ4件がP002へ入り、切替後のP001 Asteraログは0件、outboxは送達後0件を確認。
 - **懸念事項:** P001に過去の検証ログは残るが、Telegram原本のため削除・再送は行わない。
 - **次回作業:** P002の流量と10秒batch効率を実運用で監視する。
+
+### 2026-10-05 all-log reflection priority
+
+Master deferred detailed verification and prioritized topic reflection. Reused ZERO registry, provisioned Topics, existing collector, raw flush receipts and redaction. Corrected stale live registry from 5 to 13 Projects using approved main revision d9235c5 and approved tgs restart; no topic creation. Created local Asteria workspace from existing GitHub repository, logged actual workspace creation to P007 (Telegram ID 19166). Captured/submitted 6500 operational stdout records from the preceding 24h; accepted records are pending raw flush, not delivery PASS. Prepared opt-in continuous stdout adapter in the existing collector; activation awaits exact-SHA approval. README/tree/system docs updated; design delta appended without deleting history. Detailed failure/regression/central-reader verification deferred.

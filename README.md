@@ -57,3 +57,7 @@ vNext作業ではvNext BranchのAuthority / `docs/VNEXT_*.md`を読み、ZERO文
 - `.env`、Bot Token、API Key、SSH秘密鍵等の実値をRepositoryへ保存しない。
 - TGserver ZEROのCloudflare Access Secretを各Project Repositoryへ複製しない。
 - main merge / Production deploy / Runtime switch / Secret / Provider変更は別Approval Boundaryとして扱う。
+
+## ZERO server log collection (opt-in migration)
+
+The existing conversation collector can also forward registered production Docker stdout/stderr. See [server log forwarding](docs/SERVER_LOG_FORWARDING.md). Source readiness does not imply production activation.

@@ -1,0 +1,14 @@
+# Explicit ZERO migration override. Existing collector only; no new resident service.
+services:
+  conversation-collector:
+    environment:
+      SERVER_LOG_COLLECTION: "1"
+      SERVER_LOG_MANIFEST: /app/server-log-projects.json
+      SERVER_LOG_REGISTRY: /sources/storage-registry.json
+      SERVER_LOG_RECEIPTS: /sources/tgs-receipts
+    group_add:
+      - "${DOCKER_SOCKET_GID:?read back host Docker socket group before deployment}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./storage-registry.json:/sources/storage-registry.json:ro
+      - ./.tgs-state:/sources/tgs-receipts:ro

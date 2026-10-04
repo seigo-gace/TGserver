@@ -320,3 +320,7 @@ IngestResult:
 文書バージョン: 1.5
 対象: TGS / Cloud Log Storage Server
 設計ステータス: 設計完了・Phase 2a実装着手可能
+
+### 2026-10-05 design delta: opt-in operational stdout capture
+
+Extend the existing collector with an explicit manifest of registered production containers and a durable, redacted ZERO migration outbox. Existing conversation Source and routes remain. Socket access and collector recreate require explicit deployment approval. Full contract: `docs/SERVER_LOG_FORWARDING.md`. This addition does not replace the canonical Gateway development event migration.

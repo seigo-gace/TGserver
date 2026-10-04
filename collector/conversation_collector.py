@@ -522,8 +522,15 @@ def deliver(database: sqlite3.Connection, pending: list[tuple[str, list[dict[str
 
 def run() -> None:
     database = open_database()
+    from server_log_forwarder import from_environment
+    server_logs = from_environment(STATE_DIR, TGS_URL)
     print("[collector] conversation collector started", flush=True)
     while True:
+        if server_logs is not None:
+            try:
+                server_logs.tick()
+            except (OSError, RuntimeError, ValueError, urllib.error.URLError) as error:
+                print(f"[collector] server log retry retained: {type(error).__name__}", flush=True)
         try:
             backup_sources()
             pending = pending_events(database)

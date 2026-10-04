@@ -111,3 +111,12 @@ GitHub BridgeはCore Runtimeへ新しいSearch APIやSecret配布経路を追加
 - Cloudflare Secretを各Projectへ配布しない。
 - vNext API / Runtime / Group / Botを参照しない。
 - Deploy / restart / recreate / Server mutationを実行しない。
+
+### 2026-10-05 opt-in server log adapter
+
+- `collector/server_log_forwarder.py`: read-only Docker log requests, redacted durable queue, flush-receipt confirmation.
+- `collector/server-log-projects.json`: explicit existing Project/container mapping.
+- `collector/devlog_producer.py`: shared redaction policy reused by this adapter.
+- `scripts/server-log-backfill.py`: finite operational catch-up.
+- `docker-compose.server-logs.yml`: explicit activation of the existing collector.
+- `docs/SERVER_LOG_FORWARDING.md`: system/activation/retry/privacy contract.
