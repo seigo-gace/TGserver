@@ -1,11 +1,26 @@
 # TGS — DOC INDEX
 
+## Project Line入口
+- `README.md` — Repository全体のZERO / vNext分離入口
+- `README_ZERO.md` — TGserver ZERO Current legacy Runtime / GitHub中央Reader正本
+- TGserver vNext — 新規開発Branch固有Authority。ZERO文書と混在させない
+
 ## 正本
 - `PROJECT_INDEX.md` — プロジェクト入口
 - `docs/STRUCTURE.md` — 配置・依存・責務境界の正本
-- `docs/SPEC_v1.5.md` — 仕様・数値・API契約の正本
+- `docs/SPEC_v1.5.md` — v1.5仕様・数値・API契約の正本
 - `docs/DESIGN_DECISIONS.md` — なぜその設計になったかのKB根拠
 - `AGENT.md` — Cursor/Codex向け実装契約
+
+## TGserver ZERO / GitHub連携
+- `README_ZERO.md` — ZEROのPurpose / Runtime / Search Bridge / vNext境界
+- `docs/TGSERVER_ZERO_PROJECT_INTEGRATION.md` — 各Projectへの導入・実利用指示
+- `docs/templates/dev-probe.yml` — Project owner-only Development Probe template
+- `.github/tgserver-zero-project-map.json` — Repository / stream -> ZERO project_idの明示Map
+- `.github/ISSUE_TEMPLATE/tgserver-zero-search.md` — Master用検索Issue template
+- `.github/workflows/tgserver-zero-search.yml` — 中央Reader Workflow
+- `scripts/tgserver-zero-bridge.js` — Request validation / mapping / result sanitization
+- `scripts/tgserver-zero-bridge.test.js` — ZERO Bridge unit tests
 
 ## 運用
 - `docs/WORK_REPORT.md` — 作業履歴。追記専用
@@ -21,3 +36,4 @@
 - `src/ingest/pipeline.ts` — ingest統合処理
 - `src/telegram/ratelimiter.ts` — Telegram 20通/分制御
 - `collector/conversation_collector.py` — IDE会話生ログの自動収集・再送・checkpoint
+- `.github/workflows/tgserver-zero-search.yml` — ChatGPT向けTGserver ZERO read-only Evidence入口
