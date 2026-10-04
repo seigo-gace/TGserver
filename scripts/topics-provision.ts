@@ -6,6 +6,7 @@
  * - Provisioning trusts the supplied topics state as the runtime routing state, so it requires
  *   --confirm-live-state. Never point provisioning at the stale GitHub snapshot by accident.
  * - Group chat IDs come only from storage-registry.json. TELEGRAM_CHAT_ID is not used.
+ * - All selected Telegram Groups are preflighted before the first provider mutation.
  * - Successful topic creation is persisted immediately so an interrupted run does not forget
  *   provider-side creations and later recreate duplicate topics.
  */
@@ -102,6 +103,25 @@ function validateRegistry(registry: Registry): void {
   }
 }
 
+async function preflightProvider(bot: TelegramBot, registry: Registry, projectIds: string[]): Promise<void> {
+  const me = await (bot as any).getMe();
+  const botId = Number(me?.id);
+  if (!Number.isSafeInteger(botId) || botId <= 0) throw new Error("TELEGRAM_BOT_ID_INVALID");
+
+  const groupIds = [...new Set(projectIds.map((projectId) => registry.projects[projectId]?.storage_group_id).filter(Boolean))];
+  for (const groupId of groupIds) {
+    const group = registry.groups[groupId];
+    if (!group) throw new Error(`UNKNOWN_GROUP:${groupId}`);
+    const chat = await (bot as any).getChat(group.telegram_chat_id);
+    if (chat?.is_forum !== true) throw new Error(`GROUP_NOT_FORUM:${groupId}`);
+    const member = await (bot as any).getChatMember(group.telegram_chat_id, botId);
+    const status = String(member?.status ?? "unknown");
+    const canManageTopics = status === "creator" || (status === "administrator" && member?.can_manage_topics === true);
+    console.log(`[PREFLIGHT] ${groupId} forum=true bot_status=${status} can_manage_topics=${canManageTopics}`);
+    if (!canManageTopics) throw new Error(`BOT_CANNOT_MANAGE_TOPICS:${groupId}:${status}`);
+  }
+}
+
 async function auditOrProvision(options: {
   auditOnly: boolean;
   confirmLiveState: boolean;
@@ -122,8 +142,10 @@ async function auditOrProvision(options: {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (!auditOnly && !token) throw new Error("TELEGRAM_BOT_TOKEN is not configured");
   const bot = !auditOnly && token ? new TelegramBot(token, { polling: false }) : null;
-
   const projectIds = selectedProjectIds(registry, filterProject, filterGroup);
+
+  if (!auditOnly) await preflightProvider(bot as TelegramBot, registry, projectIds);
+
   let expected = 0;
   let present = 0;
   let missing = 0;
