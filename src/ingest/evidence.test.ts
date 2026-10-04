@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { sanitize } from "./sanitizer";
 import { containsAuditFailure } from "./classifier";
-import { normalizeSearchWindow, SEARCH_OFFSET_MAX, SEARCH_PAGE_LIMIT_MAX } from "./indexer";
+import { normalizeSearchWindow, SEARCH_OFFSET_MAX, SEARCH_PAGE_LIMIT_MAX } from "./search-window";
 
 test("legacy timestamp remains event time while TGserver assigns ingested_at", () => {
   const result = sanitize({
