@@ -49,13 +49,16 @@ test('maps an explicit multi-stream repository', () => {
   assert.equal(result.meta.stream, 'kb');
 });
 
-test('current project map registers new single-stream repositories with their dedicated IDs', () => {
+test('current project map registers all source-mapped single-stream repositories with dedicated IDs', () => {
   const mapPath = path.resolve(__dirname, '../.github/tgserver-zero-project-map.json');
   const currentMap = JSON.parse(fs.readFileSync(mapPath, 'utf8'));
   const expected = {
     'seigo-gace/asteria': 'P007',
     'G-ACE-inc/server-core': 'P008',
     'seigo-gace/astera-app': 'P010',
+    'seigo-gace/Libral-Vault': 'P011',
+    'seigo-gace/modular-catalog': 'P012',
+    'seigo-gace/webhook-gateway': 'P013',
   };
 
   for (const [repo, projectId] of Object.entries(expected)) {
