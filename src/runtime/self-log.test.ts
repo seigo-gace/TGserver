@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { IngestPipeline } from "../ingest/pipeline";
-import { LogBatcher } from "../ingest/batcher";
-import { LogIndexer } from "../ingest/indexer";
-import { ReceiptStore } from "../ingest/receipts";
-import { Router } from "../ingest/router";
+import type { LogBatcher } from "../ingest/batcher";
+import type { LogIndexer } from "../ingest/indexer";
+import type { ReceiptStore } from "../ingest/receipts";
+import type { Router } from "../ingest/router";
 import {
   buildTgserverSelfLog,
   isTgserverSelfLog,
