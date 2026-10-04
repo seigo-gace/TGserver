@@ -1,67 +1,59 @@
-# TGserver — Telegram連携クラウドログストレージサーバー
+# TGserver
 
-## 概要
+TGserver Repositoryには、**既存RuntimeのTGserver ZERO**と、**新規開発中のTGserver vNext**という別Lineがあります。
 
-TGserverは、Telegramを永続的なクラウドログストレージとして活用するための自前ログ管理サーバーです。
-VPS (Virtual Private Server) は一時的な処理層として機能し、ログの長期保管庫としてはTelegramを利用します。
-これにより、柔軟で堅牢なログ管理ソリューションを提供します。
+両者のREADME・API・Runtime・Group・検証状態を混在させません。
 
-## 設計ステータス
+## README入口
 
-*   **バージョン**: v1.5
-*   **ステータス**: 設計確定済み、Phase 2a 実装進行中
-*   **親プロジェクト**: LibralCore
+### TGserver ZERO — Current legacy Runtime / Master専用Group
 
-## はじめに (主要ドキュメント)
+- Canonical README: [`README_ZERO.md`](README_ZERO.md)
+- 既存v1.5 Log API / Telegram Group / Meilisearchを使用
+- Master本人のDevelopment / Server Log用途
+- GitHub中央Reader: `.github/workflows/tgserver-zero-search.yml`
+- Project実利用指示: `docs/TGSERVER_ZERO_PROJECT_INTEGRATION.md`
 
-TGserverを理解し、利用するために、以下のドキュメントを順に参照してください。
+### TGserver vNext — 新規開発Line
 
-1.  `PROJECT_INDEX.md`
-2.  `docs/STRUCTURE.md`
-3.  `docs/SPEC_v1.5.md`
-4.  `docs/DESIGN_DECISIONS.md`
-5.  `AGENT.md`
+TGserver vNextはZEROとは別の開発Lineです。
 
-## 重要な固定設定と制約
+- Development Branch: `feat/tgserver-vnext-capability-20261002`
+- vNext固有仕様: 同Branchの`docs/VNEXT_*.md`
+- ZEROの`P001-P006`、legacy `/search`、既存GroupをvNext仕様へ読み替えない
+- vNextの`/v1/*`、PostgreSQL、Routing Registry、Group Pool等をZERO側へ混在させない
 
-| 項目                 | 値                                      |
-| :------------------- | :-------------------------------------- |
-| TGS支配制約          | 単一グループあたり 20通/分              |
-| Telegram message上限 | 4096文字                                |
-| G001上限             | 10プロジェクト                          |
-| dedup窓              | 24時間                                  |
-| Topic形式            | `P001_error` / `P001_warn` / ... (`P001_trace`) |
+vNext BranchのREADMEにZEROとvNextの長大な説明を1ファイルへ統合し続けず、vNext側もBranch固有READMEへ分離する。
 
-**注意**: 旧案の`30 ops/sec`支配設計、`50プロジェクト`、`P001_logs_error`は現在使用されていません。
+## Current Production / Runtime Boundary
 
-## ローカル環境での起動
+Current legacy Runtimeはv1.5系です。
 
-### Docker Compose（正規・本番必須）
+- Production常駐: Docker Compose
+- Local health: `GET http://127.0.0.1:3000/health`
+- Log ingest: `POST /ingest`, `POST /ingest/bulk`
+- Search: `POST /search`
+- Durable raw-log authority: Telegram
+- Rebuildable search index: Meilisearch
 
-本番・常駐運用は Docker Compose のみです。ホストの `npm run start` / systemd 常駐は開発検証以外では使用しません。
+Current Source / GitHub / vNext Branchが存在することだけでProduction切替済みとは扱いません。
 
-```bash
-docker compose up -d --build
-curl http://127.0.0.1:3000/health # 起動確認
-```
+## Repository Documentation
 
-### Node.js（開発・検証用のみ）
+TGserver ZEROを理解・利用するとき:
 
-```bash
-cp .env.example .env
-npm install
-npm run build
-TGS_ALLOW_HOST_START=1 npm run dev
-```
+1. `README_ZERO.md`
+2. `PROJECT_INDEX.md`
+3. `docs/STRUCTURE.md`
+4. `docs/SPEC_v1.5.md`
+5. `docs/DESIGN_DECISIONS.md`
+6. `docs/TGSERVER_ZERO_PROJECT_INTEGRATION.md`
+7. `AGENT.md`
 
-`npm run start` は Docker 外では本番常駐として拒否されます。ホスト上での短時間検証のみ `TGS_ALLOW_HOST_START=1 npm run start` を使用してください。
+vNext作業ではvNext BranchのAuthority / `docs/VNEXT_*.md`を読み、ZERO文書をvNext完成状態の証拠として使いません。
 
-## セキュリティと運用に関する注意
+## Security / Approval Boundary
 
-`TELEGRAM_APP_STORAGE_CHAT_ID` は Astera App のユーザ向けストレージ専用 private Forum グループ ID です。システムログ用の `TELEGRAM_CHAT_ID`（G001 等）とは用途が異なり、severity topic や ingest レーンとは混在させません。Astera App から TGserver 経由でユーザーストレージを扱う際は `UserStorageService` がこの環境変数を参照します。
-
-ユーザストレージは **1 Telegram forum topic = 1 user** をコードで強制します。topic 名は `sha256(userId)` 由来（`U-<先頭16hex>`）で `UserStorageService` が作成・Redis にマッピングします。`storage-registry.json` は system log / ingest 用であり、ユーザストレージの topic 解決には使いません。
-
-*   `.env`ファイルはGitリポジトリに含めないでください。
-*   Bot Token、APIキー、SSH秘密鍵などの機密情報をコード、ログ、KB（知識ベース）に直接記述しないでください。
-*   本番環境へのデプロイは、必ず人間の確認と承認を経てから実行してください。
+- `.env`、Bot Token、API Key、SSH秘密鍵等の実値をRepositoryへ保存しない。
+- TGserver ZEROのCloudflare Access Secretを各Project Repositoryへ複製しない。
+- main merge / Production deploy / Runtime switch / Secret / Provider変更は別Approval Boundaryとして扱う。
