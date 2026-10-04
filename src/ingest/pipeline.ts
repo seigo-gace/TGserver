@@ -5,14 +5,20 @@ import { classify, containsAuditFailure } from "./classifier";
 import { Router, RouterError } from "./router";
 import { LogBatcher } from "./batcher";
 import { LogIndexer } from "./indexer";
+import { isTgserverSelfLog, TgserverSelfLogger } from "../runtime/self-log";
 
 export class IngestPipeline {
+  private readonly selfLog: TgserverSelfLogger;
+
   constructor(
     private receipts: ReceiptStore,
     private router: Router,
     private batcher: LogBatcher,
     private indexer: LogIndexer,
+    selfLog?: TgserverSelfLogger,
   ) {
+    this.selfLog = selfLog ?? new TgserverSelfLogger((record) => this.ingest(record));
+
     // Telegram flush succeeds before raw-authority receipt is marked.
     this.batcher.onFlushed = async (entries, telegramMessageIds) => {
       for (const e of entries) this.receipts.markSeen(computeHash(e));
@@ -25,9 +31,13 @@ export class IngestPipeline {
     const s = sanitize(raw);
     if (!s.ok) return { status: "rejected", reason: s.error };
     const entry = classify(s.entry);
+    const selfEntry = isTgserverSelfLog(entry);
     const hash = computeHash(entry);
 
-    if (this.receipts.isDuplicate(hash)) return { status: "duplicate", hash };
+    if (this.receipts.isDuplicate(hash)) {
+      if (!selfEntry) this.selfLog.info("ingest_duplicate", { sourceProjectId: entry.project_id });
+      return { status: "duplicate", hash };
+    }
 
     // Meili is rebuildable and remains recoverable. accepted != index/raw completion proof.
     const doc: LogDocument = {
@@ -41,8 +51,10 @@ export class IngestPipeline {
       audit_failure: containsAuditFailure(entry.message),
       hash,
     };
-    await this.indexer.add(doc).catch((err) =>
-      console.warn(`[indexer] failed (recoverable): ${err}`));
+    await this.indexer.add(doc).catch((err) => {
+      console.warn(`[indexer] failed (recoverable): ${err}`);
+      if (!selfEntry) this.selfLog.warn("indexer_failed", { sourceProjectId: entry.project_id });
+    });
 
     // Telegram delivery remains non-blocking for legacy compatibility.
     let dest;
@@ -50,13 +62,22 @@ export class IngestPipeline {
     catch (e) {
       if (e instanceof RouterError) {
         console.warn(`[pipeline] routing skipped (${e.code}): ${e.message}`);
+        if (!selfEntry) {
+          this.selfLog.warn("routing_skipped", {
+            sourceProjectId: entry.project_id,
+            code: e.code,
+          });
+        }
         return { status: "accepted", hash };
       }
       throw e;
     }
-    void this.batcher.add(entry, dest).catch((err) =>
-      console.warn(`[pipeline] telegram delivery failed (non-blocking): ${err}`));
+    void this.batcher.add(entry, dest).catch((err) => {
+      console.warn(`[pipeline] telegram delivery failed (non-blocking): ${err}`);
+      if (!selfEntry) this.selfLog.error("telegram_delivery_failed", { sourceProjectId: entry.project_id });
+    });
 
+    if (!selfEntry) this.selfLog.info("ingest_accepted", { sourceProjectId: entry.project_id });
     return { status: "accepted", hash };
   }
 }
