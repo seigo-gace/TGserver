@@ -1,62 +1,113 @@
 # TGS — STRUCTURE（構成図・絶対）
 > 第六原則: この構成図に従う。逸脱する実装は禁止。
 
+## Project Line分離
+
+- `README_ZERO.md` = TGserver ZERO / Current legacy Runtime / Master専用Development・Server Log Group
+- TGserver vNext = 別Branch / 別Authority。ZEROへ混在させない
+
 ## ディレクトリ構造
+```text
 tgs/
+├── README.md
+├── README_ZERO.md
 ├── PROJECT_INDEX.md
+├── .github/
+│   ├── ISSUE_TEMPLATE/
+│   │   └── tgserver-zero-search.md
+│   ├── tgserver-zero-project-map.json
+│   └── workflows/
+│       ├── ci.yml
+│       └── tgserver-zero-search.yml
 ├── docs/
-│   ├── STRUCTURE.md          # 本ファイル
+│   ├── STRUCTURE.md
 │   ├── DOC_INDEX.md
 │   ├── DESIGN_DECISIONS.md
-│   ├── WORK_REPORT.md        # 追記専用
-│   └── SPEC_v1.5.md
+│   ├── WORK_REPORT.md
+│   ├── SPEC_v1.5.md
+│   ├── TGSERVER_ZERO_PROJECT_INTEGRATION.md
+│   └── templates/
+│       └── dev-probe.yml
+├── scripts/
+│   ├── topics-provision.ts
+│   ├── tgserver-zero-bridge.js
+│   └── tgserver-zero-bridge.test.js
 ├── src/
-│   ├── types.ts              # 共通型定義
-│   ├── config.ts             # .env読込・設定
-│   ├── perf/perf.ts          # LRU/BloomFilter/AsyncBatcher
-│   ├── cache/cache.ts        # Redis client
+│   ├── types.ts
+│   ├── config.ts
+│   ├── perf/perf.ts
+│   ├── cache/cache.ts
 │   ├── telegram/
-│   │   ├── client.ts         # Bot APIラッパー
-│   │   └── ratelimiter.ts    # 20通/分 + 429
+│   │   ├── client.ts
+│   │   └── ratelimiter.ts
 │   ├── ingest/
 │   │   ├── sanitizer.ts
-│   │   ├── receipts.ts       # 確認後マーク
+│   │   ├── receipts.ts
 │   │   ├── classifier.ts
-│   │   ├── router.ts         # 静的割り当て
-│   │   ├── batcher.ts        # FIFO(2a)
-│   │   ├── indexer.ts        # Meili
-│   │   └── pipeline.ts       # Telegram First
+│   │   ├── router.ts
+│   │   ├── batcher.ts
+│   │   ├── indexer.ts
+│   │   └── pipeline.ts
 │   ├── storage/
-│   │   └── registry.ts       # storage-registry.json読込
-│   └── api/server.ts         # Express
+│   │   └── registry.ts
+│   └── api/server.ts
 ├── collector/
-│   └── conversation_collector.py # IDE会話全文の自動収集
+│   └── conversation_collector.py
 ├── clients/
-│   └── ide-conversation-bridge/ # VS Code / Cursor共通UI Extension
+│   └── ide-conversation-bridge/
 ├── storage-registry.json
 ├── .tgs-state/topics.json
-├── archive/                  # 第七原則: 退避先
+├── archive/
 ├── docker-compose.yml
 ├── Dockerfile
-├── .dockerignore            # 秘密値・実行時データをbuild contextから除外
+├── .dockerignore
 ├── .env / .env.example
 ├── tsconfig.json
 └── package.json
+```
 
 ## 依存方向（疎結合・第四原則）
-api → pipeline → {sanitizer, receipts, classifier, router, batcher, indexer}
-batcher → ratelimiter → telegram/client
-全Module → types.ts（型のみ依存）
-※ 逆流禁止。pipelineより下位はpipelineを知らない。
+
+Core Runtime:
+
+```text
+api -> pipeline -> {sanitizer, receipts, classifier, router, batcher, indexer}
+batcher -> ratelimiter -> telegram/client
+all core modules -> types.ts
+```
+
+TGserver ZERO GitHub Bridge:
+
+```text
+GitHub Issue
+  -> .github/workflows/tgserver-zero-search.yml
+  -> scripts/tgserver-zero-bridge.js
+  -> .github/tgserver-zero-project-map.json
+  -> existing Cloudflare Access
+  -> legacy GET /health + POST /search
+  -> sanitized GitHub Artifact
+```
+
+GitHub BridgeはCore Runtimeへ新しいSearch APIやSecret配布経路を追加しない。
 
 ## 責務境界（第二原則: 1 Module=1責務）
 | Module | 責務 | 触ってよい外部 |
 |---|---|---|
-| sanitizer | 形式検証 | なし |
+| sanitizer | ingest形式検証 | なし |
 | receipts | dedup | fs, perf |
 | classifier | severity分類 | なし |
 | router | 宛先解決 | registry, state |
 | batcher | 束ね+flush | ratelimiter |
 | ratelimiter | 流量制御+429 | telegram/client |
 | indexer | Meili索引 | meilisearch |
-| pipeline | 統合・順序 | 上記全部 |
+| pipeline | ingest統合・順序 | 上記全部 |
+| `tgserver-zero-bridge.js` | GitHub Issue request検証 / Project map解決 / search result sanitization | local JSON files only |
+| `tgserver-zero-search.yml` | Owner-only GitHub trigger / Cloudflare Access経由read-only検索 / Artifact化 | GitHub Actions, existing TGserver ZERO API |
+
+## TGserver ZERO Bridge禁止境界
+
+- Issue bodyから任意Shell Commandを実行しない。
+- Project IDをIssueから直接指定させない。
+- Cloudflare Secretを各Projectへ配布しない。
+- vNext API / Runtime / Group / Botを参照しない。
+- Deploy / restart / recreate / Server mutationを実行しない。
