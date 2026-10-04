@@ -42,7 +42,7 @@ MasterがTerminalからLogをコピーしてCHATへ貼る操作は、上記で�
 
 # 1. 現在TGserver ZEROへ登録済みのProject
 
-| Repository | TGserver ZERO stream | project_id | Project側で必要なこと |
+| Repository / Project | TGserver ZERO stream | project_id | Project側で必要なこと |
 |---|---|---:|---|
 | `seigo-gace/TGserver` | `default` | `P001` | Development ProbeをProject Authorityに合わせて導入 |
 | `seigo-gace/astera_v8` | `default` | `P002` | Development ProbeをProject Authorityに合わせて導入 |
@@ -50,12 +50,27 @@ MasterがTerminalからLogをコピーしてCHATへ貼る操作は、上記で�
 | `seigo-gace/debug-ai` | `kb` | `P005` | 同一RepoなのでLog検索時は`stream=kb`を明示 |
 | `seigo-gace/Deterministic-Japanese-Parser-MCP` | `default` | `P006` | Development ProbeをProject Authorityに合わせて導入 |
 | `seigo-gace/asteria` | `default` | `P007` | AsteriaAI。Source Registry / Reader Map登録済み。Topic provision / Producer接続 / 実Log送信はProject側Evidenceで別検証 |
+| `G-ACE-inc/server-core` | `default` | `P008` | Source Registry / Reader Map登録済み。Producer / Topic / 実Logは別検証 |
+| `ai-core` | — | `P009` | Source Registry登録済み。GitHub Repository authorityが未確認のため中央Reader Mapはまだ作らない |
+| `seigo-gace/astera-app` | `default` | `P010` | Source Registry / Reader Map登録済み。Producer / Topic / 実Logは別検証 |
 
 `P003`は通常Development / Server中央Reader mapへ自動追加しません。
 
+G001は`P001-P010`で10/10です。これは10 Project × 5 severity = 50 bufferを上限にする既存設計の正規上限です。11件目以降をG001へ詰め込みません。
+
+## G002待ちのZERO対象Project
+
+MasterがZERO対象と明示した次のProjectは、既存P番号を流用せず、G002の実体・配置先が確定してから正式登録します。
+
+- `seigo-gace/Libral-Vault`
+- `seigo-gace/modular-catalog`
+- `seigo-gace/webhook-gateway`
+
+状態は`PENDING_G002 / NOT_REGISTERED`です。これは除外ではなく、G001 capacityによる配置待ちです。
+
 ## 未登録Repository
 
-`astera-app`、`server-core`、`ModuleCatalog`、`g-aceKB`、`webhook-gateway`その他、Current TGserver ZERO Registryへ存在しないRepositoryは、**別ProjectのP番号を流用してはいけません。**
+上記以外のCurrent TGserver ZERO Registryへ存在しないRepositoryは、**別ProjectのP番号を流用してはいけません。**
 
 実利用開始には次を順番に行います。
 
@@ -190,6 +205,32 @@ Title:
 - AsteriaAIは独立した翻訳AI Projectとして扱い、Astera v8の`P002`へ相乗りさせない。
 - Source Registry / Reader Map登録と、実Runtime Topic provision / Producer接続 / Log送信成功は別状態として扱う。
 - Producer接続前または実Log未送信時に、中央Readerで0件でも登録失敗とは断定しない。実送信Evidenceを別途確認する。
+
+## server-core
+
+- Repository: `G-ACE-inc/server-core`。
+- TGserver ZERO Source registration / Reader Map: `default` -> `P008`。
+- server-coreはRule Authorityであり、TGserverを実行主体として扱わない。Runtime Logを送る場合もProject Integrationとしてのみ接続する。
+
+## ai-core
+
+- TGserver ZERO Source registration: `P009`。
+- Current WorkspaceではProject folderとして確認されているが、GitHub Repository authorityは今回のGitHub discoveryで見つかっていない。
+- Repository authorityが確認できるまで中央Reader Mapに架空Repo名を追加しない。
+- Producer / Topic / Runtime接続は`NOT_VERIFIED`。
+
+## Astera App
+
+- Repository: `seigo-gace/astera-app`。
+- TGserver ZERO Source registration / Reader Map: `default` -> `P010`。
+- AppのSource/Test EvidenceはAstera App自身のGitHub Actions、Runtime LogはTGserver ZERO Readerを使う。
+
+## Libral Vault / modular-catalog / webhook-gateway
+
+- Master判断では全てTGserver ZERO対象。
+- G001は10/10のため、G001へ相乗りさせない。
+- G002の実Telegram Group / Registry entry / Topic provisionが成立後、次の未使用Project IDから順に登録する。
+- 現時点では`PENDING_G002 / NOT_REGISTERED`。
 
 ## その他のProject
 
