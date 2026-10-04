@@ -34,6 +34,8 @@ export interface LogDocument {
   timestamp: string;
   event_timestamp: string;
   ingested_at: string;
+  /** Rule-based inner failure marker; independent from outer severity. */
+  audit_failure: boolean;
   hash: string;
   /** Legacy singular correlation, retained for readers that already know it. */
   telegram_message_id?: number;
