@@ -11,7 +11,7 @@
 ## 設計ステータス
 
 - **バージョン**: v1.5
-- **ステータス**: ZERO GitHub中央Readerはmainで実E2E済み。監査Evidence拡張はFeature Branchで検証中
+- **ステータス**: ZERO GitHub中央Readerはmainで実E2E済み。監査Evidence拡張はFeature BranchでSource/CI検証中
 - **親プロジェクト**: LibralCore
 
 ## 目的
@@ -212,6 +212,8 @@ npm run topics:provision -- --group G002 --confirm-live-state
 Provider mutation前に、対象となる全GroupがForumであり、BotがTopic管理権限を持つことをpreflightします。1 Groupでも条件を満たさなければ、最初のTopicを作る前にfail-closedします。
 
 作成成功したTopicは1件ごとにLive stateへ即時保存します。通信断やProcess interruptionが起きても、作成済みTopic IDを失って次回重複作成しにくい状態を維持します。
+
+Current exact HEAD `03d43cb44536194ce237709300517ba39bf86799` はTGS CI #307でSUCCESSです。Source/CI PASSはProvider Runtime作成完了を意味しません。
 
 画像・Telegram UIだけでTopic IDをSourceへ推測転記せず、作成後はProducer実送信と中央Reader検索でRuntime Evidenceを確認します。
 
