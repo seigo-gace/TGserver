@@ -51,8 +51,8 @@ function telegramLine(entry: LogEntry): string {
 export class LogBatcher {
   private buffers = new Map<string, Buffer>();
   private flushChains = new Map<string, Promise<void>>();
-  // flush成功時に呼ばれる（pipelineがmarkSeenするため・KB-0013）
-  onFlushed: (entries: LogEntry[]) => void | Promise<void> = () => {};
+  // Telegram flush成功時に呼ばれる。messageIdsはこのbatchを保存したraw Telegram message群。
+  onFlushed: (entries: LogEntry[], messageIds: number[]) => void | Promise<void> = () => {};
 
   constructor(
     private rl: TelegramRateLimiter,
@@ -135,12 +135,14 @@ export class LogBatcher {
   private async flushBuffer(buf: Buffer): Promise<void> {
     const entries = buf.entries.map(({ entry }) => entry);
     const blob = entries.map(telegramLine).join("\n");
+    const messageIds: number[] = [];
 
     try {
       for (const chunk of this.splitChunks(blob)) {
-        await this.rl.wrap(() => this.sender(buf.dest.chatId, buf.dest.topicId, chunk));
+        const messageId = await this.rl.wrap(() => this.sender(buf.dest.chatId, buf.dest.topicId, chunk));
+        if (Number.isSafeInteger(messageId) && messageId > 0) messageIds.push(messageId);
       }
-      await this.onFlushed(entries);
+      await this.onFlushed(entries, messageIds);
       buf.entries.forEach(({ resolve }) => resolve());
     } catch (error) {
       buf.entries.forEach(({ reject }) => reject(error));
