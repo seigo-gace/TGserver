@@ -41,11 +41,14 @@ TGserver ZEROを理解・利用するときは次を参照します。
 |---|---|
 | TGS支配制約 | 単一グループあたり20通/分 |
 | Telegram message上限 | 4096文字 |
-| G001上限 | 10プロジェクト |
+| 1 Group上限 | 10プロジェクト |
+| Current Group | `G001` + `G002 (TGserver 1st)` |
 | dedup窓 | 24時間 |
 | Topic形式 | `P001_error` / `P001_warn` / ... / `P001_trace` |
 
-`G001=10 Project`は、10 Project × 5 severity = 50 bufferを上限にする既存設計です。11件目以降をG001へ詰め込まず、別Groupへ静的配置する設計を維持します。
+`1 Group=10 Project`は、10 Project × 5 severity = 50 bufferを上限にする既存設計です。11件目以降をG001へ詰め込まず、別Groupへ静的配置する設計を維持します。
+
+Current Source RegistryではG001は10/10、G002は3/10です。
 
 旧案の`30 ops/sec`支配設計、`50プロジェクト`、`P001_logs_error`はCurrent ZEROでは使用しません。
 
@@ -132,23 +135,26 @@ ChatGPT
 
 ## Current Repository -> TGserver ZERO Project mapping
 
-| Repository / Project | stream | project_id | Source Registry state |
-|---|---|---:|---|
-| `seigo-gace/TGserver` | `default` | `P001` | registered |
-| `seigo-gace/astera_v8` | `default` | `P002` | registered |
-| `seigo-gace/debug-ai` | `runtime` | `P004` | registered |
-| `seigo-gace/debug-ai` | `kb` | `P005` | registered |
-| `seigo-gace/Deterministic-Japanese-Parser-MCP` | `default` | `P006` | registered |
-| `seigo-gace/asteria` | `default` | `P007` | registered (AsteriaAI) |
-| `G-ACE-inc/server-core` | `default` | `P008` | registered |
-| `ai-core` | — | `P009` | Source Registry registered; GitHub Repository authority not found, Reader map pending |
-| `seigo-gace/astera-app` | `default` | `P010` | registered |
+| Repository / Project | stream | project_id | Group | Source Registry state |
+|---|---|---:|---|---|
+| `seigo-gace/TGserver` | `default` | `P001` | G001 | registered |
+| `seigo-gace/astera_v8` | `default` | `P002` | G001 | registered |
+| `seigo-gace/debug-ai` | `runtime` | `P004` | G001 | registered |
+| `seigo-gace/debug-ai` | `kb` | `P005` | G001 | registered |
+| `seigo-gace/Deterministic-Japanese-Parser-MCP` | `default` | `P006` | G001 | registered |
+| `seigo-gace/asteria` | `default` | `P007` | G001 | registered (AsteriaAI) |
+| `G-ACE-inc/server-core` | `default` | `P008` | G001 | registered |
+| `ai-core` | — | `P009` | G001 | Source Registry registered; GitHub Repository authority not found, Reader map pending |
+| `seigo-gace/astera-app` | `default` | `P010` | G001 | registered |
+| `seigo-gace/Libral-Vault` | `default` | `P011` | G002 | registered |
+| `seigo-gace/modular-catalog` | `default` | `P012` | G002 | registered |
+| `seigo-gace/webhook-gateway` | `default` | `P013` | G002 | registered |
 
 この表はSource Registryの登録状態です。各ProjectのCurrent Producer / Topic / Runtime接続が実動している証明とは別です。実利用時はProject側Evidenceで確認します。
 
 `P003`はCurrent mapへ自動登録しません。Development / Server共通利用として必要かを別途明示決定するまでTGserver ZERO中央Readerの通常Project mapから除外します。
 
-G001は`P001-P010`で10/10に到達します。MasterがZERO対象と指定した残りのWorkspace Project `seigo-gace/Libral-Vault`、`seigo-gace/modular-catalog`、`seigo-gace/webhook-gateway`は、既存設計上G001へ追加できないため、11件目以降の正規配置先であるG002が用意されるまで`PENDING_G002`です。既存P番号へ相乗りさせません。
+G001は`P001-P010`で10/10です。Masterが新設したTelegram Group **TGserver 1st** をG002としてSource Registryへ登録し、`P011-P013`を静的配置しています。G002は3/10です。
 
 上表に無いRepositoryを推測で既存`Pxxx`へ割り当てません。新しいProjectはTGserver ZERO側で正式にProject ID / Topic / Producer contractを登録してからmapへ追加します。
 
@@ -199,6 +205,8 @@ Current legacy `/search`はMeilisearchのCurrent search responseを返します�
 
 TGserver ZERO中央Readerの目的は、開発・Server検証で必要なTargeted Logを安全に取得することです。Telegram全Archiveの完全dump機能やvNext Searchへ置き換えることは今回の範囲外です。
 
+Source RegistryへG002を追加したことは、G002のseverity Topic provision、Producer接続、Runtime Deploy、実Log送信成功までを意味しません。それらはRuntime Evidenceで別検証します。
+
 ## Project導入
 
 各ProjectでのGitHub Test/Verify連携とTGserver ZERO実利用手順は次を正とします。
@@ -217,6 +225,6 @@ TGserver ZERO中央Readerの目的は、開発・Server検証で必要なTargete
 
 TGserver vNextは新規開発Lineです。
 
-- ZEROの`P001-P010`、legacy `/search`、既存Cloudflare routeをvNext契約へ読み替えない。
+- ZEROの`P001-P013`、legacy `/search`、既存Cloudflare routeをvNext契約へ読み替えない。
 - vNextの`/v1/*`、PostgreSQL、Routing Registry、Group Pool等をZERO中央Readerで使用しない。
 - ZERO改修のためにvNext Runtime / Group / Bot / Routeを変更しない。
