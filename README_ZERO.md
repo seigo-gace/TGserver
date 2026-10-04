@@ -1,10 +1,18 @@
 # TGserver ZERO — Master専用 Development / Server Log Group
 
-## 位置づけ
+## 概要・位置づけ
 
 **TGserver ZERO** は、Master本人だけが利用する既存Telegram Groupを使ったDevelopment / Server Log基盤です。
 
+既存v1.5 RuntimeはTelegramを永続的なクラウドログストレージとして利用し、VPSは一時的な処理層、Meilisearchは再構築可能な検索Indexとして使います。
+
 このREADMEが扱うのは既存v1.5系だけです。現在別Branchで開発中のTGserver vNextはTGserver ZEROへ含めません。ZEROとvNextの仕様・Runtime・API・Group・READMEを混在させません。
+
+## 設計ステータス
+
+- **バージョン**: v1.5
+- **ステータス**: 設計確定済み、Phase 2a実装系
+- **親プロジェクト**: LibralCore
 
 ## 目的
 
@@ -14,6 +22,30 @@ ChatGPTを使った開発で、ChatGPT自身がServerへSSH操作できない場
 2. 実Runtime / Server LogはTGserver ZEROへ保存する。
 3. ChatGPTはTGserver Repositoryの中央Readerから既存`POST /search`を呼ぶ。
 4. Masterが毎回VPS LogをコピーしてCHATへ貼る作業を減らす。
+
+## 主要ドキュメント
+
+TGserver ZEROを理解・利用するときは次を参照します。
+
+1. `README_ZERO.md`
+2. `PROJECT_INDEX.md`
+3. `docs/STRUCTURE.md`
+4. `docs/SPEC_v1.5.md`
+5. `docs/DESIGN_DECISIONS.md`
+6. `docs/TGSERVER_ZERO_PROJECT_INTEGRATION.md`
+7. `AGENT.md`
+
+## 既存v1.5の固定設定と制約
+
+| 項目 | 値 |
+|---|---|
+| TGS支配制約 | 単一グループあたり20通/分 |
+| Telegram message上限 | 4096文字 |
+| G001上限 | 10プロジェクト |
+| dedup窓 | 24時間 |
+| Topic形式 | `P001_error` / `P001_warn` / ... / `P001_trace` |
+
+旧案の`30 ops/sec`支配設計、`50プロジェクト`、`P001_logs_error`はCurrent ZEROでは使用しません。
 
 ## TGserver ZEROで再利用する既存機能
 
@@ -30,13 +62,44 @@ ChatGPTを使った開発で、ChatGPT自身がServerへSSH操作できない場
 
 ## 永続保存と検索のAuthority
 
-- Telegram / TGserver ZERO Group: Durable raw-log authority
+- Telegram / TGserver ZERO Group: durable raw-log authority
 - Meilisearch: rebuildable search index
+- Redis: dedup / hot state
 - GitHub Artifact: ChatGPTへ渡す一時的な検索結果Evidence
 
 `POST /search`はMeilisearchを検索します。Telegram全履歴を毎回直接走査するAPIではありません。
 
 したがって、Telegramに存在する古いLogがCurrent Meili Indexへ入っていない場合、そのLogは現在の`/search`だけでは取得できません。全Telegram Archiveの再Index / Rebuildは別作業です。
+
+## ローカル環境での起動
+
+### Docker Compose（正規・本番必須）
+
+本番・常駐運用はDocker Composeのみです。ホストの`npm run start` / systemd常駐は開発検証以外では使用しません。
+
+```bash
+docker compose up -d --build
+curl http://127.0.0.1:3000/health
+```
+
+### Node.js（開発・検証用のみ）
+
+```bash
+cp .env.example .env
+npm install
+npm run build
+TGS_ALLOW_HOST_START=1 npm run dev
+```
+
+`npm run start`はDocker外では本番常駐として拒否されます。ホスト上での短時間検証だけ`TGS_ALLOW_HOST_START=1 npm run start`を使用します。
+
+## Existing User Storage境界
+
+`TELEGRAM_APP_STORAGE_CHAT_ID`はAstera Appのユーザ向けストレージ専用private Forum Group IDです。System Log用の`TELEGRAM_CHAT_ID` / TGserver ZEROとは用途が異なり、severity topicやingest laneと混在させません。
+
+Current user storageは**1 Telegram forum topic = 1 user**をコードで強制します。Topic名は`sha256(userId)`由来の`U-<先頭16hex>`で、`UserStorageService`が作成しRedisへMappingします。
+
+`storage-registry.json`はsystem log / ingest用であり、user storageのtopic解決には使いません。
 
 ## GitHub中央Reader
 
@@ -67,13 +130,15 @@ ChatGPT
 
 ## Current Repository -> TGserver ZERO Project mapping
 
-| Repository | stream | project_id | Current status |
+| Repository | stream | project_id | Source Registry state |
 |---|---|---:|---|
 | `seigo-gace/TGserver` | `default` | `P001` | registered |
 | `seigo-gace/astera_v8` | `default` | `P002` | registered |
 | `seigo-gace/debug-ai` | `runtime` | `P004` | registered |
 | `seigo-gace/debug-ai` | `kb` | `P005` | registered |
 | `seigo-gace/Deterministic-Japanese-Parser-MCP` | `default` | `P006` | registered |
+
+この表はSource Registryの登録状態です。各ProjectのCurrent Producer / Topic / Runtime接続が実動している証明とは別です。実利用時はProject側Evidenceで確認します。
 
 `P003`はCurrent mapへ自動登録しません。Development / Server共通利用として必要かを別途明示決定するまでTGserver ZERO中央Readerの通常Project mapから除外します。
 
@@ -132,6 +197,13 @@ TGserver ZERO中央Readerの目的は、開発・Server検証で必要なTargete
 
 - `docs/TGSERVER_ZERO_PROJECT_INTEGRATION.md`
 - `docs/templates/dev-probe.yml`
+
+## セキュリティと運用
+
+- `.env`をGit Repositoryへ含めません。
+- Bot Token、API Key、SSH秘密鍵などの機密情報をCode、Log、KBへ直接記述しません。
+- Production deployはMaster Approval Boundaryを守ります。
+- GitHub ReaderへServer任意Command実行能力を入れません。
 
 ## vNextとの境界
 
