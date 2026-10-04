@@ -1,0 +1,139 @@
+'use strict';
+
+const fs = require('node:fs');
+
+const ALLOWED_REQUEST_KEYS = new Set([
+  'kind',
+  'repo',
+  'stream',
+  'query',
+  'severity',
+  'from',
+  'to',
+  'purpose',
+]);
+const SEVERITIES = new Set(['error', 'warn', 'info', 'debug', 'trace']);
+const FORBIDDEN_KEY = /(authorization|cookie|api[_-]?key|secret|password|private[_-]?key|access[_-]?token|refresh[_-]?token)/i;
+
+function fail(message) {
+  const err = new Error(message);
+  err.code = message;
+  throw err;
+}
+
+function parseIssueRequest(issueBody, projectMap) {
+  let raw;
+  try {
+    raw = JSON.parse(issueBody || '');
+  } catch {
+    fail('INVALID_JSON_BODY');
+  }
+
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('INVALID_REQUEST_OBJECT');
+  for (const key of Object.keys(raw)) {
+    if (!ALLOWED_REQUEST_KEYS.has(key)) fail(`UNKNOWN_REQUEST_FIELD:${key}`);
+  }
+  if (raw.kind !== 'tgserver-zero-search') fail('INVALID_KIND');
+  if (typeof raw.repo !== 'string' || !raw.repo) fail('INVALID_REPO');
+  if (raw.query !== undefined && (typeof raw.query !== 'string' || raw.query.length > 1024)) fail('INVALID_QUERY');
+  if (raw.purpose !== undefined && (typeof raw.purpose !== 'string' || raw.purpose.length > 512)) fail('INVALID_PURPOSE');
+  if (raw.severity !== undefined && raw.severity !== null && !SEVERITIES.has(raw.severity)) fail('INVALID_SEVERITY');
+
+  for (const key of ['from', 'to']) {
+    const value = raw[key];
+    if (value !== undefined && value !== null && value !== '') {
+      if (typeof value !== 'string' || Number.isNaN(Date.parse(value))) fail(`INVALID_${key.toUpperCase()}`);
+    }
+  }
+
+  const repoMap = projectMap?.repos?.[raw.repo];
+  if (!repoMap || typeof repoMap !== 'object') fail('UNREGISTERED_REPO');
+
+  let stream = raw.stream;
+  if (stream === undefined || stream === null || stream === '') {
+    const keys = Object.keys(repoMap);
+    if (keys.length !== 1 || !repoMap.default) fail('STREAM_REQUIRED');
+    stream = 'default';
+  }
+  if (typeof stream !== 'string' || !repoMap[stream]) fail('UNREGISTERED_STREAM');
+
+  const projectId = repoMap[stream];
+  if (!/^P\d+$/.test(projectId)) fail('INVALID_PROJECT_MAP');
+
+  const search = {
+    query: raw.query || '',
+    project_id: projectId,
+  };
+  for (const key of ['severity', 'from', 'to']) {
+    const value = raw[key];
+    if (value !== undefined && value !== null && value !== '') search[key] = value;
+  }
+
+  const meta = {
+    generation: 'TGserver ZERO',
+    repo: raw.repo,
+    stream,
+    project_id: projectId,
+    purpose: raw.purpose || '',
+  };
+  return { search, meta };
+}
+
+function scrub(value) {
+  if (value == null) return value;
+  if (typeof value === 'string') {
+    return value
+      .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+      .replace(/(?:api[_-]?key|secret|password|token)\s*[:=]\s*\S+/gi, (m) => `${m.split(/[:=]/)[0]}=[REDACTED]`);
+  }
+  if (Array.isArray(value)) return value.map(scrub);
+  if (typeof value === 'object') {
+    const out = {};
+    for (const [key, child] of Object.entries(value)) {
+      out[key] = FORBIDDEN_KEY.test(key) ? '[REDACTED]' : scrub(child);
+    }
+    return out;
+  }
+  return value;
+}
+
+function requestMode(mapPath, eventPath, requestPath, metaPath) {
+  const projectMap = JSON.parse(fs.readFileSync(mapPath, 'utf8'));
+  const event = JSON.parse(fs.readFileSync(eventPath, 'utf8'));
+  const issueBody = event?.issue?.body;
+  const { search, meta } = parseIssueRequest(issueBody, projectMap);
+  fs.writeFileSync(requestPath, `${JSON.stringify(search)}\n`);
+  fs.writeFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`);
+  console.log(`TGZERO_REPO=${meta.repo}`);
+  console.log(`TGZERO_STREAM=${meta.stream}`);
+  console.log(`TGZERO_PROJECT_ID=${meta.project_id}`);
+  console.log(`TGZERO_FILTER_KEYS=${Object.keys(search).join(',')}`);
+}
+
+function sanitizeMode(rawPath, outputPath) {
+  const raw = JSON.parse(fs.readFileSync(rawPath, 'utf8'));
+  const safe = scrub(raw);
+  fs.writeFileSync(outputPath, `${JSON.stringify(safe, null, 2)}\n`);
+  const hits = Array.isArray(raw?.hits) ? raw.hits.length : 0;
+  const estimated = Number.isFinite(raw?.estimatedTotalHits) ? raw.estimatedTotalHits : '';
+  console.log(`TGZERO_SEARCH_HITS=${hits}`);
+  console.log(`TGZERO_ESTIMATED_TOTAL_HITS=${estimated}`);
+  if (process.env.GITHUB_OUTPUT) {
+    fs.appendFileSync(process.env.GITHUB_OUTPUT, `hits=${hits}\n`);
+    fs.appendFileSync(process.env.GITHUB_OUTPUT, `estimated_total_hits=${estimated}\n`);
+  }
+}
+
+if (require.main === module) {
+  const [mode, ...args] = process.argv.slice(2);
+  try {
+    if (mode === 'request' && args.length === 4) requestMode(...args);
+    else if (mode === 'sanitize' && args.length === 2) sanitizeMode(...args);
+    else fail('USAGE_ERROR');
+  } catch (err) {
+    console.error(`TGZERO_BRIDGE_ERROR=${err?.code || err?.message || 'UNKNOWN'}`);
+    process.exit(2);
+  }
+}
+
+module.exports = { parseIssueRequest, scrub };
