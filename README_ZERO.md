@@ -209,6 +209,10 @@ npm run topics:provision -- --group G002 --confirm-live-state
 
 `--registry` / `--state`でAuthority pathを明示できます。Live state不明のままProvisionしません。
 
+Provider mutation前に、対象となる全GroupがForumであり、BotがTopic管理権限を持つことをpreflightします。1 Groupでも条件を満たさなければ、最初のTopicを作る前にfail-closedします。
+
+作成成功したTopicは1件ごとにLive stateへ即時保存します。通信断やProcess interruptionが起きても、作成済みTopic IDを失って次回重複作成しにくい状態を維持します。
+
 画像・Telegram UIだけでTopic IDをSourceへ推測転記せず、作成後はProducer実送信と中央Reader検索でRuntime Evidenceを確認します。
 
 ## ChatGPT開発時の使い分け
