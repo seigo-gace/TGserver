@@ -1,10 +1,12 @@
-import { IngestResult, LogDocument } from "../types";
+import type { IngestResult, LogDocument } from "../types";
 import { sanitize } from "./sanitizer";
-import { ReceiptStore, computeHash } from "./receipts";
+import { computeHash } from "./hash";
+import type { ReceiptStore } from "./receipts";
 import { classify, containsAuditFailure } from "./classifier";
-import { Router, RouterError } from "./router";
-import { LogBatcher } from "./batcher";
-import { LogIndexer } from "./indexer";
+import { RouterError } from "./router";
+import type { Router } from "./router";
+import type { LogBatcher } from "./batcher";
+import type { LogIndexer } from "./indexer";
 import { isTgserverSelfLog, TgserverSelfLogger } from "../runtime/self-log";
 
 export class IngestPipeline {
