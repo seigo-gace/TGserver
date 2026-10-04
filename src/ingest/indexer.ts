@@ -22,11 +22,19 @@ export class LogIndexer {
       "event_timestamp",
       "ingested_at",
       "audit_failure",
+      "event_id", "event_type", "source_surface", "source_instance", "session_id", "repository",
     ]);
     await idx.updateSortableAttributes(["timestamp", "event_timestamp", "ingested_at"]);
   }
 
   async add(doc: LogDocument): Promise<void> { await this.batcher.add(doc); }
+
+  /** Development webhook ACK requires completed Meili task, not only task enqueue. */
+  async addConfirmed(doc: LogDocument): Promise<void> {
+    const task = await this.client.index("logs").addDocuments([doc], { primaryKey: "id" });
+    const completed = await this.client.waitForTask(task.taskUid, { timeOutMs: 20000 });
+    if (completed.status !== "succeeded") throw new Error("DEVELOPMENT_INDEX_FAILED");
+  }
 
   async attachTelegramCorrelation(entries: LogEntry[], messageIds: number[]): Promise<void> {
     if (entries.length === 0 || messageIds.length === 0) return;
@@ -108,6 +116,13 @@ export class LogIndexer {
     if (opts.from) filters.push(`timestamp >= "${this.escapeFilter(opts.from)}"`);
     if (opts.to) filters.push(`timestamp <= "${this.escapeFilter(opts.to)}"`);
     if (opts.failure_only) filters.push("audit_failure = true");
+    for (const field of ["event_id", "event_type", "session_id", "repository"] as const) {
+      const value = opts[field];
+      if (value !== undefined) {
+        if (typeof value !== "string" || value.length === 0 || value.length > 256) throw new Error("INVALID_DEVELOPMENT_SEARCH_FILTER");
+        filters.push(`${field} = "${this.escapeFilter(value)}"`);
+      }
+    }
     return filters;
   }
 

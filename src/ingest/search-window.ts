@@ -9,6 +9,10 @@ export interface LogSearchOptions {
   failure_only?: boolean;
   offset?: number;
   limit?: number;
+  event_id?: string;
+  event_type?: string;
+  session_id?: string;
+  repository?: string;
 }
 
 export function normalizeSearchWindow(opts: LogSearchOptions): { offset: number; limit: number } {

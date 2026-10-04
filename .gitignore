@@ -11,6 +11,8 @@ coverage/
 .tgs-state/*.log
 .tgs-state/receipts*.log
 .tgs-state/conversation-collector/
+.tgs-state/development-events/
+__pycache__/
 clients/**/*.vsix
 .DS_Store
 service-account.json

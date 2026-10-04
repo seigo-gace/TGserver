@@ -7,6 +7,8 @@ import { pipeline as streamPipeline } from "stream/promises";
 import { Transform } from "stream";
 import { createHash, randomUUID, timingSafeEqual } from "crypto";
 import { config } from "../config";
+import { developmentWebhookRouter } from "./development-webhooks";
+import { DevelopmentIngest } from "../ingest/development-ingest";
 
 function assertDockerProductionResidency(): void {
   if (process.env.TGS_ALLOW_HOST_START === "1") return;
@@ -145,6 +147,24 @@ async function main() {
     : null;
 
   const app = express();
+  // A dedicated buffer shares the existing group limiter but does not run legacy
+  // index/receipt callbacks, which use a different hash contract.
+  const developmentBatcher = new LogBatcher(rl);
+  const projectMap = JSON.parse(fs.readFileSync(resolve(".github/tgserver-zero-project-map.json"), "utf8"));
+  const development = new DevelopmentIngest(resolve(".tgs-state/development-events"), projectMap.repos, {
+    resolve: (project, severity) => router.resolve(project, severity),
+    send: (entry, destination) => developmentBatcher.addWithReceipt(entry, destination),
+    index: (doc) => indexer.addConfirmed(doc),
+  });
+  const gatewaySources = JSON.parse(process.env.TGS_GATEWAY_SOURCES ?? "{}");
+  if (!gatewaySources || typeof gatewaySources !== "object" || Array.isArray(gatewaySources)
+    || !Object.values(gatewaySources).every(value => Array.isArray(value) && value.every(item => typeof item === "string"))) {
+    throw new Error("INVALID_GATEWAY_SOURCE_ALLOWLIST");
+  }
+  app.use(developmentWebhookRouter(development, {
+    signingSecret: () => process.env.TGS_GATEWAY_SIGNING_SECRET ?? "",
+    sources: gatewaySources,
+  }));
   app.use(express.json({ limit: "5mb" }));
 
   app.get("/health", (_req, res) =>

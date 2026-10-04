@@ -5,7 +5,7 @@ import { config } from "../config";
 
 interface PendingEntry {
   entry: LogEntry;
-  resolve: () => void;
+  resolve: (messageIds: number[]) => void;
   reject: (error: unknown) => void;
 }
 
@@ -64,7 +64,11 @@ export class LogBatcher {
   }
 
   add(entry: LogEntry, dest: RoutingDestination): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
+    return this.addWithReceipt(entry, dest).then(() => undefined);
+  }
+
+  addWithReceipt(entry: LogEntry, dest: RoutingDestination): Promise<number[]> {
+    return new Promise<number[]>((resolve, reject) => {
       const key = `${dest.chatId}:${dest.topicId}`;
       let buf = this.buffers.get(key);
       if (!buf) {
@@ -143,7 +147,7 @@ export class LogBatcher {
         if (Number.isSafeInteger(messageId) && messageId > 0) messageIds.push(messageId);
       }
       await this.onFlushed(entries, messageIds);
-      buf.entries.forEach(({ resolve }) => resolve());
+      buf.entries.forEach(({ resolve }) => resolve(messageIds));
     } catch (error) {
       buf.entries.forEach(({ reject }) => reject(error));
       throw error;
