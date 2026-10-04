@@ -115,7 +115,7 @@ test("IngestPipeline produces one P001 runtime event for external logs and never
 
   captured.length = 0;
   const selfRecord = buildTgserverSelfLog({ severity: "info", event: "ingest_accepted", sourceProjectId: "P013" });
-  assert.equal(isTgserverSelfLog({ ...selfRecord, event_timestamp: selfRecord.timestamp, ingested_at: selfRecord.timestamp }), true);
+  assert.equal(isTgserverSelfLog(selfRecord), true);
   await pipeline.ingest(selfRecord);
   await logger.flush();
   assert.equal(captured.length, 0);
