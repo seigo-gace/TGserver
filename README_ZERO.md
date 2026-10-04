@@ -246,3 +246,9 @@ TGserver vNextは新規開発Lineです。
 - ZEROのlegacy `/search`、既存Cloudflare routeをvNext契約へ読み替えない。
 - vNextの`/v1/*`、PostgreSQL、Routing Registry、Group Pool等をZERO中央Readerで使用しない。
 - ZERO改修のためにvNext Runtime / Group / Bot / Routeを変更しない。
+
+## Canonical Development Event Source extension
+
+Feature-branch Source adds `POST /internal/webhooks`, strict canonical events, immutable recovery/dedup, confirmed Telegram/Meili ACK and exact event search filters. Collector/PC bridge reuse existing readers with redaction before storage and a durable Gateway outbox. See [integration and recovery contract](docs/UNIFIED_DEVELOPMENT_EVENTS.md) and [Design Delta](docs/DESIGN_DELTA.md).
+
+Local Source/HTTP/SQLite tests and isolated Gateway/PostgreSQL/Redis/Meili integration pass. That integration uses a Telegram test sender. Live Telegram, actual GitHub CHAT/Work relay, PC/IDE, knowledge-MCP and production activation remain NOT_VERIFIED; KB Project Mapping is unresolved. Merge/deploy/route/Secret changes require separate approval.

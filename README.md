@@ -13,6 +13,7 @@ TGserver Repositoryには、**既存RuntimeのTGserver ZERO**と、**新規開�
 - Master本人のDevelopment / Server Log用途
 - GitHub中央Reader: `.github/workflows/tgserver-zero-search.yml`
 - Project実利用指示: `docs/TGSERVER_ZERO_PROJECT_INTEGRATION.md`
+- Canonical Development Event Source / recovery contract: `docs/UNIFIED_DEVELOPMENT_EVENTS.md`（本番Activationは別Gate）
 
 ### TGserver vNext — 新規開発Line
 

@@ -96,3 +96,44 @@
 - **結果:** Asteraは1コンテナのみ稼働、health正常、`ASTERA_TGS_PROJECT_ID=P002`を確認。起動ログ4件がP002へ入り、切替後のP001 Asteraログは0件、outboxは送達後0件を確認。
 - **懸念事項:** P001に過去の検証ログは残るが、Telegram原本のため削除・再送は行わない。
 - **次回作業:** P002の流量と10秒batch効率を実運用で監視する。
+
+### 2026-10-05（統一Development Event Source / P001実ログ最優先反映）
+
+- **Authority:** server-core read-only。Task Packetと補完A–Pを一体として適用。Notion不使用。
+- **内容:** 既存Gateway、ZERO Router/Batcher/Meili、会話Collector、Dev KB MVSを再利用する署名付きcanonical event adapter、redacted durable outbox、可視会話projection、明示的Knowledge admissionを追加。Sourceと本番Runtimeを分離。
+- **対象:** `seigo-gace/TGserver` (基点 `d9235c558f6d775e566a2885f8f970b303a44d6c`)、`seigo-gace/webhook-gateway` (再利用基点 `5eb227ac087259e9865a01b2bd74663a7bde7f42`, 既存PR #11は未merge)、`seigo-gace/gace-dev-kb` (基点 `9520098d9666bdf33372bcd34f15758bb9c66f01`)。各Source branchは `feat/unified-devlog-20261005`。
+- **Source変更:** TGserver内部Webhook/schema/checkpoint、batch receipt/index確認、Python producer/collector、IDE可視message projection、署名・retry・mapping・privacy tests。Gateway opt-in canonical ingressとconflicting duplicate拒否。KB producer/admissionと異なる同一identity recordのcombiner拒否。既存Runtime Producerを一括移行していない。
+- **LOCAL_TEST:** TGserver buildと49 tests PASS、最終targeted 8 tests PASS、Python producer/collector 5 PASS、KB 18 PASS、Gateway build・27 files/111 tests・production Docker build・Compose config・high audit (0 vulnerabilities) PASS。既存testsをskip/deleteしていない。
+- **Integration:** 隔離PostgreSQL/Redis/Meili＋実Gateway HTTP/outbox/worker→TGadapterでCHAT/Work/Cursor/Codex/Runtimeの5 surface、署名reject、409 conflict、retry、原文一致、event ID検索、redaction PASS。Telegram senderは明示test double。実GitHub relay/PC/MCP/本番canonical adapterのPASSではない。
+- **Priority Runtime:** Master指示でTGserver自己ログを最優先化。旧実コンテナstdout 7件をP001既存info/error/warnへ送信し、全7件のflush後receipt・exact hash/message検索を確認。旧Runtimeはmessage ID correlationを保存しない。
+- **承認:** Masterが「tgsだけの本番更新・再起動を承認」と明示。GitHub main `d9235c5` のCI SUCCESSを再取得し、確認済みrevisionのみからimageをbuild。未mergeの本Source featureはdeployしていない。
+- **Deploy:** 既存Compose project `tgserver`、service `tgs` のみ `up -d --no-deps --no-build tgs`。image `sha256:fd4d3df40a42bd0bcce3e677ed1aa6ae3741847c77eae6aff6c5d31e79ae18ca`。shared checkout `6f1cfca` とdirty live Topicsを上書きせず、image overrideで反映。再起動 `2026-10-04T16:57:53.661589762Z` (UTC)。
+- **Runtime確認:** P001 `runtime_started` hash `3c44385c9ccf20a2`、Telegram message ID `19157`、event time `2026-10-04T16:57:54.303Z` / ingest time `.304Z` を検索で確認。health/Topic checksum一致。バックフィル7件の再起動後再送は全件duplicate。
+- **Durable evidence:** `/home/admin1/logs/TGserver/deployments/20261005/` にruntime plan、image override、before Topics、redacted入力/検索/receipts確認を保存。今後のCompose再構築は確認済みGitHub source、live Topics保持、当該image overrideを含むRuntime記録を先に照合する。旧shared checkoutからの無条件buildで旧版に戻さない。
+- **Documentation Gate:** README=YES、PROJECT_TREE=YES、DESIGN_DELTA=YES、SYSTEM_DOCUMENT=YES、すべて更新。Architecture履歴を削除せず追加。Workspace全体登録/Authority変更=NO。
+- **Remaining:** KBの正式Project mappingなし (`UNKNOWN_PROJECT_MAPPING`)。実GitHub relay registration、Gateway source/destination契約・approved secret injection、本番canonical adapter deploy、PC client install、Cursor visible SQLite decoder、Knowledge admission→実MVS/MCP→別Project reuse、process crash checkpoint recoveryは未検証。Telegram ack→checkpoint間のat-least-once gapとcrash lock recoveryはSystem Documentに記載。
+
+#### Task Packet Completion Gate（統一canonical経路の本番判定）
+
+| # | Gate | State | Evidence / limit |
+|---|---|---|---|
+| 1 | Normal CHAT search | NOT_VERIFIED | signed relay payloadはLAB PASS、実Chat relay未実行 |
+| 2 | Work same schema search | NOT_VERIFIED | LAB PASS、実Work relay未実行 |
+| 3 | Dev KB PC search | BLOCKED | 正式Project mappingなし、PC未接続 |
+| 4 | Cursor / Codex search | NOT_VERIFIED | Source/local capture PASS、実PC経路未実行 |
+| 5 | Server Runtime search | NOT_VERIFIED | canonical経路LAB PASS。別のlegacy P001自己ログは本番PASS |
+| 6 | Secret redaction measured | PASS | schema/producer/client/Gateway persistence LAB実測 |
+| 7 | Gateway/TG stop retry | NOT_VERIFIED | isolated HTTP 503・Telegram障害retry PASS、実停止未実行 |
+| 8 | No duplicate event save | NOT_VERIFIED | LAB canonical duplicate PASS、既存P001 7件duplicate PASS、canonical本番未実行 |
+| 9 | occurred_at / ingested_at | PASS | LAB原時刻保持/受信時刻分離、P001実Runtime時刻も分離 |
+| 10 | Telegram raw / Meili | NOT_VERIFIED | canonicalはtest sender。別のP001 runtime_startedは実ID相関PASS |
+| 11 | Git commit / PR evidence | NOT_VERIFIED | admissionコード/testsあり、実admissionへ供給未実行 |
+| 12 | FAILED / BLOCKER / REPLAN | NOT_VERIFIED | enum/schema/retrieval LAB PASS、本番未実行 |
+| 13 | Session interruption restore | NOT_VERIFIED | SQLite reopen/adapter reconstruction local PASS、実中断未実行 |
+| 14 | Completed case → KB | NOT_VERIFIED | evidence admission tests PASS、実事例未投入 |
+| 15 | KB MCP retrieval | NOT_VERIFIED | 既存MVS/MCPを維持、今回実検索なし |
+| 16 | Cross-project reuse | NOT_VERIFIED | 今回実利用なし |
+
+#### Latest priority checkpoint
+
+Master subsequently deferred detailed verification and prioritized all-topic reflection. Live registry was still the old 5-Project file after image reflection; it was synchronized from the same approved main d9235c5, preserving prior Project entries and all 65 Topics, then tgs restarted within its existing approval. Local Asteria workspace was created from existing repository main 45b139d; its actual creation log reached P007 with Telegram ID 19166. Separate operational Source PR #26 (d5dae0c) extends the existing collector, and is excluded from this canonical source unit. The finite catch-up submitted 6500 preceding-24h records; HTTP accepted does not mean all Telegram flushes completed. The local prototype was moved to archive/2026-10-05/operator-prototypes and is not staged. Final automatic-ingest confirmation obtained ingest_accepted but not ingest_duplicate because self-entry duplicate suppression intentionally prevents recursion. No missing duplicate self-event is claimed PASS.

@@ -3,6 +3,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { visibleEvents } = require("./visible-events");
 
 let timer;
 let syncing = false;
@@ -140,10 +141,17 @@ function remoteUri(folder, absolutePath) {
 }
 
 async function uploadArtifact(context, output, folder, basePath, artifact) {
+  if (artifact.kind === "sqlite") {
+    output.appendLine("[bridge] raw SQLite snapshot blocked: visible-message decoder required");
+    return false;
+  }
   const buffers = [];
   for (const file of artifact.files) {
     try {
-      buffers.push(await fs.promises.readFile(file));
+      const raw = await fs.promises.readFile(file, "utf8");
+      const events = visibleEvents(raw, `${artifact.source}:${file}`);
+      if (events.length === 0) return false;
+      buffers.push(Buffer.from(events.map(event => JSON.stringify(event)).join("\n") + "\n", "utf8"));
     } catch (error) {
       output.appendLine(`[bridge] read failed ${file}: ${error.message}`);
       return false;
@@ -166,7 +174,7 @@ async function uploadArtifact(context, output, folder, basePath, artifact) {
 
   const uploadedFiles = [];
   for (let index = 0; index < artifact.files.length; index += 1) {
-    const fileName = safeName(path.basename(artifact.files[index]));
+    const fileName = safeName(path.basename(artifact.files[index])) + ".visible.jsonl";
     await vscode.workspace.fs.writeFile(
       remoteUri(folder, path.posix.join(destination, fileName)),
       buffers[index],
@@ -183,6 +191,7 @@ async function uploadArtifact(context, output, folder, basePath, artifact) {
     digest,
     local_path: artifact.files[0],
     relative_path: relative,
+    cwd: folder.uri.path,
     files: uploadedFiles,
     captured_at: new Date().toISOString(),
   }), "utf8");

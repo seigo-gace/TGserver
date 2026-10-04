@@ -3,11 +3,14 @@ import hashlib
 import json
 import os
 import re
-import shutil
+import subprocess
+import itertools
+from devlog_producer import enqueue, flush, open_outbox, redact as redact_development
 import sqlite3
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -110,10 +113,38 @@ def codex_events() -> Iterator[tuple[str, dict[str, Any], str]]:
                     if event.get("type") != "response_item":
                         continue
                     payload = event.get("payload")
+                    if isinstance(payload, dict) and payload.get("type") in ("function_call", "function_call_output"):
+                        timestamp = str(event.get("timestamp") or "")
+                        if not timestamp:
+                            continue
+                        try:
+                            repository = repository_identity({"cwd": metadata.get("cwd")})
+                        except ValueError:
+                            continue
+                        event_id = hashlib.sha256(f"codex:{relative}:{line_number}:{line}".encode("utf-8")).hexdigest()
+                        name = str(payload.get("name") or "tool_result")
+                        observation = "tool_call" if payload["type"] == "function_call" else "tool_result"
+                        observed = {key: payload[key] for key in ("name", "call_id", "arguments", "output") if key in payload}
+                        canonical = {
+                            "schema": "gace.development.event.v1", "event_id": event_id, "occurred_at": timestamp,
+                            "source_surface": "codex", "source_instance": os.getenv("DEVLOG_SOURCE_INSTANCE", "generic-hmac-sha256:devlog"),
+                            "session_id": session_id, "turn_id": str(payload.get("call_id")) if payload.get("call_id") else None,
+                            "change_unit_id": None, "project": {"repository": repository, "stream": os.getenv("DEVLOG_STREAM", "default")},
+                            "event_type": "COMMAND_EXECUTION" if any(term in name for term in ("exec_command", "shell", "terminal")) else "TOOL_EXECUTION",
+                            "severity": "info", "summary": f"Observed {observation}: {name}"[:2000],
+                            "details": {"observation": observation, **observed}, "evidence": [],
+                            "privacy": {"redacted": True, "contains_internal_reasoning": False},
+                        }
+                        try:
+                            clean = redact_development(canonical)
+                        except ValueError:
+                            continue
+                        yield event_id, {"role": "development_event", "raw_event": clean}, timestamp
+                        continue
                     if not isinstance(payload, dict) or payload.get("type") != "message":
                         continue
                     role = payload.get("role")
-                    if role not in ("user", "assistant"):
+                    if role not in ("user", "assistant") or payload.get("channel") == "analysis":
                         continue
                     text = text_from_content(payload.get("content"))
                     if not text:
@@ -155,20 +186,21 @@ def inbox_events() -> Iterator[tuple[str, dict[str, Any], str]]:
                         continue
                     if not isinstance(event, dict):
                         continue
-                    text = event.get("text") or event.get("content")
+                    canonical_event = event.get("schema") == "gace.development.event.v1"
+                    text = event.get("summary") if canonical_event else event.get("text") or event.get("content")
                     if not isinstance(text, str) or not text:
                         continue
                     event_id = str(event.get("event_id") or hashlib.sha256(
                         f"inbox:{relative}:{line_number}:{line}".encode("utf-8")
                     ).hexdigest())
-                    timestamp = str(event.get("timestamp") or "")
+                    timestamp = str(event.get("occurred_at") if canonical_event else event.get("timestamp") or "")
                     envelope = {
                         "schema": "conversation.raw.v1",
                         "source": event.get("source") or "client",
                         "originator": event.get("originator") or "client",
                         "session_id": event.get("session_id") or path.stem,
                         "event_id": event_id,
-                        "role": event.get("role") or "unknown",
+                        "role": "development_event" if canonical_event else event.get("role") or "unknown",
                         "timestamp": timestamp,
                         "text": text,
                         "raw_event": event,
@@ -229,15 +261,16 @@ def snapshot_file_events(
                     or event.get("type") != "response_item"
                     or payload.get("type") != "message"
                     or payload.get("role") not in ("user", "assistant")
+                    or payload.get("channel") == "analysis"
                 ):
                     continue
                 text = text_from_content(payload.get("content"))
                 if not text:
                     continue
                 codex_lines += 1
-                event_id = hashlib.sha256(
+                event_id = str(event.get("event_id") or hashlib.sha256(
                     f"snapshot:{digest}:{file_name}:{line_number}:{line}".encode("utf-8")
-                ).hexdigest()
+                ).hexdigest())
                 timestamp = str(event.get("timestamp") or captured_at)
                 envelope = {
                     "schema": "conversation.raw.v1",
@@ -248,6 +281,7 @@ def snapshot_file_events(
                     "role": payload.get("role"),
                     "timestamp": timestamp,
                     "device_id": device_id,
+                    "cwd": manifest.get("cwd"),
                     "text": text,
                     "raw_event": event,
                 }
@@ -392,30 +426,9 @@ def snapshot_events() -> Iterator[tuple[str, dict[str, Any], str]]:
 
 
 def backup_sources() -> None:
-    for source_name, root in (("codex", CODEX_ROOT), ("inbox", INBOX_ROOT)):
-        if not root.exists():
-            continue
-        for source in root.rglob("*"):
-            if not source.is_file():
-                continue
-            try:
-                relative = source.relative_to(root)
-                destination = BACKUP_ROOT / source_name / relative
-                source_stat = source.stat()
-                if destination.exists():
-                    destination_stat = destination.stat()
-                    if (
-                        destination_stat.st_size == source_stat.st_size
-                        and destination_stat.st_mtime_ns >= source_stat.st_mtime_ns
-                    ):
-                        continue
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                temporary = destination.with_suffix(destination.suffix + ".tmp")
-                shutil.copyfile(source, temporary)
-                os.chmod(temporary, 0o600)
-                os.replace(temporary, destination)
-            except OSError as error:
-                print(f"[collector] backup failed for {source}: {error}", flush=True)
+    # Raw session/SQLite backup can persist credentials and internal reasoning.
+    # Durable recovery is the redacted devlog outbox, never a raw source copy.
+    raise RuntimeError("RAW_SOURCE_BACKUP_DISABLED")
 
 
 def open_database() -> sqlite3.Connection:
@@ -426,6 +439,7 @@ def open_database() -> sqlite3.Connection:
         "CREATE TABLE IF NOT EXISTS delivered ("
         "event_id TEXT PRIMARY KEY, delivered_at TEXT NOT NULL)"
     )
+    database.execute("CREATE TABLE IF NOT EXISTS gateway_captured (event_id TEXT PRIMARY KEY, captured_at TEXT NOT NULL)")
     database.commit()
     return database
 
@@ -520,18 +534,94 @@ def deliver(database: sqlite3.Connection, pending: list[tuple[str, list[dict[str
     return delivered
 
 
+
+def repository_identity(envelope: dict[str, Any]) -> str:
+    fixed = os.getenv("DEVLOG_REPOSITORY", "")
+    if fixed:
+        return fixed
+    cwd = envelope.get("cwd")
+    if not isinstance(cwd, str) or not Path(cwd).is_dir():
+        raise ValueError("UNKNOWN_PROJECT_MAPPING")
+    result = subprocess.run(["git", "-C", cwd, "remote", "get-url", "origin"], capture_output=True, text=True, timeout=5)
+    if result.returncode:
+        raise ValueError("UNKNOWN_PROJECT_MAPPING")
+    remote = result.stdout.strip().removesuffix(".git")
+    repository = remote.split(":", 1)[1] if remote.startswith("git@") else urllib.parse.urlparse(remote).path.lstrip("/")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise ValueError("UNKNOWN_PROJECT_MAPPING")
+    return repository
+
+
+def collect_gateway_events(database: sqlite3.Connection) -> int:
+    outbox = open_outbox(STATE_DIR / "devlog-outbox.db")
+    count = 0
+    try:
+        # Existing source readers and stable IDs are retained. No blanket source backup.
+        for event_id, envelope, timestamp in itertools.chain(codex_events(), inbox_events(), snapshot_events()):
+            if database.execute("SELECT 1 FROM gateway_captured WHERE event_id=?", (event_id,)).fetchone():
+                continue
+            # Arbitrary IDE database snapshots may contain hidden reasoning. Keep them
+            # outside this route until a surface supplies explicit visible-message events.
+            if envelope.get("role") not in ("user", "assistant", "development_event") or not timestamp:
+                continue
+            try:
+                if envelope.get("role") == "development_event":
+                    enqueue(outbox, envelope["raw_event"])
+                    with database:
+                        database.execute("INSERT OR IGNORE INTO gateway_captured(event_id,captured_at) VALUES(?,datetime('now'))", (event_id,))
+                    count += 1
+                    if count >= MAX_BATCH_RECORDS:
+                        break
+                    continue
+                repository = repository_identity(envelope)
+                event = {
+                    "schema": "gace.development.event.v1", "event_id": event_id,
+                    "occurred_at": timestamp, "source_surface": "codex" if envelope.get("source") == "codex" else "cursor",
+                    "source_instance": os.getenv("DEVLOG_SOURCE_INSTANCE", "generic-hmac-sha256:devlog"),
+                    "session_id": str(envelope.get("session_id") or "unknown"), "turn_id": None, "change_unit_id": None,
+                    "project": {"repository": repository, "stream": os.getenv("DEVLOG_STREAM", "default")},
+                    "event_type": "MASTER_INSTRUCTION" if envelope["role"] == "user" else "ACTIVE",
+                    "severity": "info", "summary": "Visible " + envelope["role"] + " message",
+                    "details": {"text": envelope["text"]}, "evidence": [],
+                    "privacy": {"redacted": True, "contains_internal_reasoning": False},
+                }
+                enqueue(outbox, redact_development(event))
+            except ValueError:
+                print("[collector] event blocked: identity/privacy/size validation", flush=True)
+                continue
+            # This checkpoint now means local durable capture, not downstream delivery.
+            # Network retry uses devlog_outbox.gateway_accepted independently.
+            with database:
+                database.execute("INSERT OR IGNORE INTO gateway_captured(event_id,captured_at) VALUES(?,datetime('now'))", (event_id,))
+            count += 1
+            if count >= MAX_BATCH_RECORDS:
+                break
+    finally:
+        outbox.close()
+    return count
+
+
 def run() -> None:
     database = open_database()
     print("[collector] conversation collector started", flush=True)
     while True:
         try:
-            backup_sources()
+            if os.getenv("TGS_DIRECT_MIGRATION_COMPAT") != "1":
+                collect_gateway_events(database)
+                gateway_database = open_outbox(STATE_DIR / "devlog-outbox.db")
+                try:
+                    count = flush(gateway_database, os.environ["DEVLOG_GATEWAY_URL"], os.environ["DEVLOG_HMAC_SECRET"])
+                    print(f"[collector] gateway durable accepted={count}", flush=True)
+                finally:
+                    gateway_database.close()
+                time.sleep(POLL_SECONDS)
+                continue
             pending = pending_events(database)
             if pending:
                 count = deliver(database, pending)
                 print(f"[collector] delivered {count} conversation events", flush=True)
-        except (OSError, RuntimeError, urllib.error.URLError, json.JSONDecodeError) as error:
-            print(f"[collector] retrying after error: {error}", flush=True)
+        except (OSError, RuntimeError, ValueError, KeyError, urllib.error.URLError, json.JSONDecodeError) as error:
+            print(f"[collector] retrying after error class={type(error).__name__}", flush=True)
         time.sleep(POLL_SECONDS)
 
 

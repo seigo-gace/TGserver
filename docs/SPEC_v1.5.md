@@ -320,3 +320,7 @@ IngestResult:
 文書バージョン: 1.5
 対象: TGS / Cloud Log Storage Server
 設計ステータス: 設計完了・Phase 2a実装着手可能
+
+## 変更履歴 — 2026-10-05 Canonical Development Event extension
+
+上記Baselineは保持する。ZEROに署名付き内部Webhook Adapter、immutable Event identity/checkpoint、正確なEvent検索フィルターを追加する。既存legacy ingestとは別の確認済みACK契約とする。ProducerはGateway経由を既定とし、秘密情報/内部推論を含む原文Backupと未解析IDE snapshot転送を停止する。正式差分・理由・互換性は `DESIGN_DELTA.md`、現行接続/復旧Contractは `UNIFIED_DEVELOPMENT_EVENTS.md` を参照する。本番ActivationをSource検証から推測しない。

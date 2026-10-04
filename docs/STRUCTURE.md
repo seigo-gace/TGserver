@@ -111,3 +111,16 @@ GitHub BridgeはCore Runtimeへ新しいSearch APIやSecret配布経路を追加
 - Cloudflare Secretを各Projectへ配布しない。
 - vNext API / Runtime / Group / Botを参照しない。
 - Deploy / restart / recreate / Server mutationを実行しない。
+
+## Canonical Development Event extension navigation
+
+- `src/ingest/development-event.ts`: canonical schema/type/redaction/serialization contract.
+- `src/ingest/development-ingest.ts`: confirmed raw/index recovery, event dedup and writer locks.
+- `src/api/development-webhooks.ts`: signature-first internal CloudEvent receiver.
+- `src/ingest/development-ingest.test.ts`: schema, HTTP, mapping, retry, dedup and time checks.
+- `collector/devlog_producer.py` / `collector/test_devlog_producer.py`: reusable redacted SQLite Gateway outbox and tests.
+- `clients/ide-conversation-bridge/visible-events.js` / `.test.js`: PC visible-message projection/redaction and stable-ID test.
+- `scripts/unified-devlog-e2e.cjs`: isolated Gateway/DB/Redis/Meili integration with explicit Telegram test sender.
+- `docs/UNIFIED_DEVELOPMENT_EVENTS.md` / `docs/DESIGN_DELTA.md`: completed source contract and preserved baseline difference.
+
+Direction: API -> canonical validator + development-ingest -> existing routing/batcher/limiter/indexer via ports. Legacy pipeline is not imported below its boundary. KB promotion stays in the owning KB repository.

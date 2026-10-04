@@ -26,6 +26,12 @@ export interface RoutingDestination {
 }
 
 export interface LogDocument {
+  event_id?: string;
+  event_type?: string;
+  source_surface?: string;
+  source_instance?: string;
+  session_id?: string;
+  repository?: string;
   id: string;          // = hash（primaryKey）
   project_id: string;
   severity: Severity;
