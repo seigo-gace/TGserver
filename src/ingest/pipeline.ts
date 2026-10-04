@@ -1,7 +1,7 @@
 import { IngestResult, LogDocument } from "../types";
 import { sanitize } from "./sanitizer";
 import { ReceiptStore, computeHash } from "./receipts";
-import { classify } from "./classifier";
+import { classify, containsAuditFailure } from "./classifier";
 import { Router, RouterError } from "./router";
 import { LogBatcher } from "./batcher";
 import { LogIndexer } from "./indexer";
@@ -13,9 +13,11 @@ export class IngestPipeline {
     private batcher: LogBatcher,
     private indexer: LogIndexer,
   ) {
-    // flush成功後にmarkSeen（確認後マーク・KB-0013）
-    this.batcher.onFlushed = (entries) => {
+    // Telegram flush succeeds before raw-authority receipt is marked.
+    this.batcher.onFlushed = async (entries, telegramMessageIds) => {
       for (const e of entries) this.receipts.markSeen(computeHash(e));
+      await this.indexer.attachTelegramCorrelation(entries, telegramMessageIds).catch((err) =>
+        console.warn(`[indexer] telegram correlation update failed (recoverable): ${err}`));
     };
   }
 
@@ -27,16 +29,22 @@ export class IngestPipeline {
 
     if (this.receipts.isDuplicate(hash)) return { status: "duplicate", hash };
 
-    // Meili（個別doc・失敗は許容＝再構築可・KB-0004）
+    // Meili is rebuildable and remains recoverable. accepted != index/raw completion proof.
     const doc: LogDocument = {
-      id: hash, project_id: entry.project_id, severity: entry.severity,
-      message: entry.message, timestamp: entry.timestamp, hash,
+      id: hash,
+      project_id: entry.project_id,
+      severity: entry.severity,
+      message: entry.message,
+      timestamp: entry.timestamp,
+      event_timestamp: entry.event_timestamp,
+      ingested_at: entry.ingested_at,
+      audit_failure: containsAuditFailure(entry.message),
+      hash,
     };
     await this.indexer.add(doc).catch((err) =>
       console.warn(`[indexer] failed (recoverable): ${err}`));
 
-    // Telegram配信（fire-and-forget・個人用途）
-    // 未登録プロジェクトやTelegram障害はHTTPレスポンスをブロックしない
+    // Telegram delivery remains non-blocking for legacy compatibility.
     let dest;
     try { dest = this.router.resolve(entry.project_id, entry.severity); }
     catch (e) {
