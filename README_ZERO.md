@@ -11,7 +11,7 @@
 ## 設計ステータス
 
 - **バージョン**: v1.5
-- **ステータス**: 設計確定済み、Phase 2a実装系
+- **ステータス**: ZERO GitHub中央Readerはmainで実E2E済み。監査Evidence拡張はFeature Branchで検証中
 - **親プロジェクト**: LibralCore
 
 ## 目的
@@ -22,6 +22,7 @@ ChatGPTを使った開発で、ChatGPT自身がServerへSSH操作できない場
 2. 実Runtime / Server LogはTGserver ZEROへ保存する。
 3. ChatGPTはTGserver Repositoryの中央Readerから既存`POST /search`を呼ぶ。
 4. Masterが毎回VPS LogをコピーしてCHATへ貼る作業を減らす。
+5. 長時間開発では検索Coverage、Event time / Ingest time、Producer / Index状態、内部Failure、Telegram raw correlationをEvidenceとして分離する。
 
 ## 主要ドキュメント
 
@@ -33,7 +34,8 @@ TGserver ZEROを理解・利用するときは次を参照します。
 4. `docs/SPEC_v1.5.md`
 5. `docs/DESIGN_DECISIONS.md`
 6. `docs/TGSERVER_ZERO_PROJECT_INTEGRATION.md`
-7. `AGENT.md`
+7. `docs/TGSERVER_ZERO_AUDIT_EVIDENCE.md`
+8. `AGENT.md`
 
 ## 既存v1.5の固定設定と制約
 
@@ -42,15 +44,10 @@ TGserver ZEROを理解・利用するときは次を参照します。
 | TGS支配制約 | 単一グループあたり20通/分 |
 | Telegram message上限 | 4096文字 |
 | 1 Group上限 | 10プロジェクト |
-| Current Group | `G001` + `G002 (TGserver 1st)` |
 | dedup窓 | 24時間 |
 | Topic形式 | `P001_error` / `P001_warn` / ... / `P001_trace` |
 
-`1 Group=10 Project`は、10 Project × 5 severity = 50 bufferを上限にする既存設計です。11件目以降をG001へ詰め込まず、別Groupへ静的配置する設計を維持します。
-
-Current Source RegistryではG001は10/10、G002は3/10です。
-
-旧案の`30 ops/sec`支配設計、`50プロジェクト`、`P001_logs_error`はCurrent ZEROでは使用しません。
+G001は`P001-P010`で10/10、G002=`TGserver 1st`は`P011-P013`で3/10のSource Registry状態です。11件目以降をG001へ押し込まずGroupを分散します。
 
 ## TGserver ZEROで再利用する既存機能
 
@@ -74,7 +71,7 @@ Current Source RegistryではG001は10/10、G002は3/10です。
 
 `POST /search`はMeilisearchを検索します。Telegram全履歴を毎回直接走査するAPIではありません。
 
-したがって、Telegramに存在する古いLogがCurrent Meili Indexへ入っていない場合、そのLogは現在の`/search`だけでは取得できません。全Telegram Archiveの再Index / Rebuildは別作業です。
+したがって、Telegramに存在するLogがCurrent Meili Indexへ入っていない場合、そのLogは現在の`/search`だけでは取得できません。**検索0件は、それだけで「事象なし」の証明にはなりません。**
 
 ## ローカル環境での起動
 
@@ -96,23 +93,14 @@ npm run build
 TGS_ALLOW_HOST_START=1 npm run dev
 ```
 
-`npm run start`はDocker外では本番常駐として拒否されます。ホスト上での短時間検証だけ`TGS_ALLOW_HOST_START=1 npm run start`を使用します。
-
-## Existing User Storage境界
-
-`TELEGRAM_APP_STORAGE_CHAT_ID`はAstera Appのユーザ向けストレージ専用private Forum Group IDです。System Log用の`TELEGRAM_CHAT_ID` / TGserver ZEROとは用途が異なり、severity topicやingest laneと混在させません。
-
-Current user storageは**1 Telegram forum topic = 1 user**をコードで強制します。Topic名は`sha256(userId)`由来の`U-<先頭16hex>`で、`UserStorageService`が作成しRedisへMappingします。
-
-`storage-registry.json`はsystem log / ingest用であり、user storageのtopic解決には使いません。
-
 ## GitHub中央Reader
 
 中央Readerは次です。
 
 - Workflow: `.github/workflows/tgserver-zero-search.yml`
 - Repository map: `.github/tgserver-zero-project-map.json`
-- Parser / sanitizer: `scripts/tgserver-zero-bridge.js`
+- Request parser / sanitizer: `scripts/tgserver-zero-bridge.js`
+- Bounded multi-page collector: `scripts/tgserver-zero-collect.js`
 - Request template: `.github/ISSUE_TEMPLATE/tgserver-zero-search.md`
 
 ### 実行Flow
@@ -123,15 +111,36 @@ ChatGPT
   -> Owner-only GitHub Actions
   -> Cloudflare Access
   -> TGserver ZERO GET /health
-  -> TGserver ZERO POST /search
+  -> TGserver ZERO POST /search をbounded multi-page取得
   -> response sanitize
+  -> Coverage / Producer / Index / Correlation Evidence付与
   -> 3日保持Artifact
-  -> Issueへrun/artifact情報を記録
-  -> Success時Issue close
+  -> COMPLETE=true の時だけIssue close
   -> ChatGPTがActions Log / Artifactを読む
 ```
 
 検索のためにRepository Source JSONを変更・Commitする方式は使用しません。
+
+## Audit Evidence
+
+詳細Contractは`docs/TGSERVER_ZERO_AUDIT_EVIDENCE.md`を正とします。
+
+固定Bound:
+
+- 100 records/page
+- max 20 pages
+- max 2000 records
+- max Artifact 12 MiB
+- 20 seconds/request
+- 5 minutes/workflow
+
+Artifactは`RETURNED_COUNT / ESTIMATED_TOTAL / COMPLETE / SEARCH_COMPLETENESS / NEXT_CURSOR / REMAINING_STATE`を明示します。途中取得をFULL_COMPLETEとして扱いません。
+
+新しいLogでは`event_timestamp`とTGserverが付与する`ingested_at`を分離し、legacy`timestamp`はEvent time aliasとして維持します。
+
+`mode=audit_failures`では外側severityだけに依存せず、内部`FAIL / ERROR / UNKNOWN / BLOCKED / non-zero exit_code`を探索します。
+
+Index全件Coverageを証明するdurable ledger / complete reindex verificationはCurrent ZEROにはまだ無いため、Current Queryを最後まで読めても`INDEX_COVERAGE_STATE=FULL_INDEX_COVERAGE_NOT_PROVEN`を維持します。0件を安易なNegative Evidenceに昇格しません。
 
 ## Current Repository -> TGserver ZERO Project mapping
 
@@ -139,24 +148,19 @@ ChatGPT
 |---|---|---:|---|---|
 | `seigo-gace/TGserver` | `default` | `P001` | G001 | registered |
 | `seigo-gace/astera_v8` | `default` | `P002` | G001 | registered |
+| `astera-v8-personal` | - | `P003` | G001 | registered / normal Reader map除外 |
 | `seigo-gace/debug-ai` | `runtime` | `P004` | G001 | registered |
 | `seigo-gace/debug-ai` | `kb` | `P005` | G001 | registered |
 | `seigo-gace/Deterministic-Japanese-Parser-MCP` | `default` | `P006` | G001 | registered |
-| `seigo-gace/asteria` | `default` | `P007` | G001 | registered (AsteriaAI) |
+| `seigo-gace/asteria` | `default` | `P007` | G001 | registered |
 | `G-ACE-inc/server-core` | `default` | `P008` | G001 | registered |
-| `ai-core` | — | `P009` | G001 | Source Registry registered; GitHub Repository authority not found, Reader map pending |
+| `ai-core` | - | `P009` | G001 | Source Registry only / GitHub Repo authority pending |
 | `seigo-gace/astera-app` | `default` | `P010` | G001 | registered |
 | `seigo-gace/Libral-Vault` | `default` | `P011` | G002 | registered |
 | `seigo-gace/modular-catalog` | `default` | `P012` | G002 | registered |
 | `seigo-gace/webhook-gateway` | `default` | `P013` | G002 | registered |
 
-この表はSource Registryの登録状態です。各ProjectのCurrent Producer / Topic / Runtime接続が実動している証明とは別です。実利用時はProject側Evidenceで確認します。
-
-`P003`はCurrent mapへ自動登録しません。Development / Server共通利用として必要かを別途明示決定するまでTGserver ZERO中央Readerの通常Project mapから除外します。
-
-G001は`P001-P010`で10/10です。Masterが新設したTelegram Group **TGserver 1st** をG002としてSource Registryへ登録し、`P011-P013`を静的配置しています。G002は3/10です。
-
-上表に無いRepositoryを推測で既存`Pxxx`へ割り当てません。新しいProjectはTGserver ZERO側で正式にProject ID / Topic / Producer contractを登録してからmapへ追加します。
+この表はSource Registryの登録状態です。Producer / Topic / Runtime接続が実動している証明とは別です。
 
 ## Search Issue Contract
 
@@ -168,10 +172,12 @@ Issue titleは`[TGZERO]`で開始します。Issue bodyはJSONだけを置きま
   "repo": "seigo-gace/debug-ai",
   "stream": "runtime",
   "query": "",
-  "severity": "error",
+  "severity": null,
   "from": null,
   "to": null,
-  "purpose": "current runtime error verification"
+  "mode": "search",
+  "cursor": null,
+  "purpose": "current runtime verification"
 }
 ```
 
@@ -180,39 +186,45 @@ Issue titleは`[TGZERO]`で開始します。Issue bodyはJSONだけを置きま
 - `repo`はRepository mapの完全一致だけを許可します。
 - 1 Repositoryに複数streamがある場合は`stream`必須です。
 - `severity`は`error / warn / info / debug / trace`だけです。
-- 任意Command、Shell、URL、Secret、Project ID直接指定はIssue入力から受けません。
+- `mode`は`search / audit_failures`だけです。
+- `cursor`はReader発行の`v1:<offset>`だけを受けます。
+- 任意Command、Shell、URL、Secret、Project ID直接指定、任意Meili optionはIssue入力から受けません。
 - Cloudflare service tokenはTGserver Repository Secretだけに保持し、各Projectへ複製しません。
+- query / purposeに明確なSecret形状が含まれる場合はfail-closed rejectします。
 - Search resultはArtifact化前にSecret / Token形状をsanitizerで除去します。
-- 成功Artifact保持は3日です。
+
+## Topic audit / provision
+
+GitHubへCommitされている`.tgs-state/topics.json`はLive Runtime stateの証明ではありません。Topic作成前はVPS上のLive `.tgs-state/topics.json`をReadbackします。
+
+```bash
+npm run topics:provision -- --audit
+```
+
+ProvisionはLive stateを明示確認した場合だけ実行します。
+
+```bash
+npm run topics:provision -- --group G002 --confirm-live-state
+```
+
+`--registry` / `--state`でAuthority pathを明示できます。Live state不明のままProvisionしません。
+
+画像・Telegram UIだけでTopic IDをSourceへ推測転記せず、作成後はProducer実送信と中央Reader検索でRuntime Evidenceを確認します。
 
 ## ChatGPT開発時の使い分け
 
 ### Source / Test / Build
-
 対象Project自身のGitHub Actionsを使用します。
 
-### Runtime Logが必要
-
+### Runtime Log
 TGserver ZERO中央Readerを使用します。
 
-### Server Mutationが必要
+### Server Mutation
+TGserver ZERO Readerからは実行しません。Deploy / restart / recreate / Secret / Provider変更はserver-core Approval Boundaryに従う別操作です。
 
-TGserver ZERO Readerでは実行しません。Deploy / restart / recreate / Secret / Provider変更はserver-core Approval Boundaryに従う別操作です。
+## Existing User Storage境界
 
-## Known Boundary
-
-Current legacy `/search`はMeilisearchのCurrent search responseを返します。広い条件の検索では返却件数より`estimatedTotalHits`が多い場合があります。
-
-TGserver ZERO中央Readerの目的は、開発・Server検証で必要なTargeted Logを安全に取得することです。Telegram全Archiveの完全dump機能やvNext Searchへ置き換えることは今回の範囲外です。
-
-Source RegistryへG002を追加したことは、G002のseverity Topic provision、Producer接続、Runtime Deploy、実Log送信成功までを意味しません。それらはRuntime Evidenceで別検証します。
-
-## Project導入
-
-各ProjectでのGitHub Test/Verify連携とTGserver ZERO実利用手順は次を正とします。
-
-- `docs/TGSERVER_ZERO_PROJECT_INTEGRATION.md`
-- `docs/templates/dev-probe.yml`
+`TELEGRAM_APP_STORAGE_CHAT_ID`はAstera Appのユーザ向けストレージ専用private Forum Group IDです。System Log用のTGserver ZEROとは用途が異なり、severity topicやingest laneと混在させません。
 
 ## セキュリティと運用
 
@@ -225,6 +237,6 @@ Source RegistryへG002を追加したことは、G002のseverity Topic provision
 
 TGserver vNextは新規開発Lineです。
 
-- ZEROの`P001-P013`、legacy `/search`、既存Cloudflare routeをvNext契約へ読み替えない。
+- ZEROのlegacy `/search`、既存Cloudflare routeをvNext契約へ読み替えない。
 - vNextの`/v1/*`、PostgreSQL、Routing Registry、Group Pool等をZERO中央Readerで使用しない。
 - ZERO改修のためにvNext Runtime / Group / Bot / Routeを変更しない。
