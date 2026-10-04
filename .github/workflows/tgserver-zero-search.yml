@@ -1,0 +1,158 @@
+name: TGserver ZERO Search Bridge
+
+on:
+  issues:
+    types: [opened, reopened]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: tgserver-zero-search-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  search:
+    if: >-
+      github.event.issue.user.login == github.repository_owner &&
+      startsWith(github.event.issue.title, '[TGZERO]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      LEGACY_TGSERVER_URL: ${{ vars.LEGACY_TGSERVER_URL }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.LEGACY_TGSERVER_CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.LEGACY_TGSERVER_CF_ACCESS_CLIENT_SECRET }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build fail-closed TGserver ZERO request
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/tgserver-zero-bridge.js request \
+            .github/tgserver-zero-project-map.json \
+            "$GITHUB_EVENT_PATH" \
+            tgserver-zero-search-request.json \
+            tgserver-zero-search-meta.json
+
+      - name: Verify bridge configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${LEGACY_TGSERVER_URL:-}" || { echo 'LEGACY_TGSERVER_URL_CONFIGURED=FALSE'; exit 21; }
+          test -n "${CF_ACCESS_CLIENT_ID:-}" || { echo 'CF_ACCESS_CLIENT_ID_CONFIGURED=FALSE'; exit 22; }
+          test -n "${CF_ACCESS_CLIENT_SECRET:-}" || { echo 'CF_ACCESS_CLIENT_SECRET_CONFIGURED=FALSE'; exit 23; }
+          echo 'LEGACY_TGSERVER_URL_CONFIGURED=TRUE'
+          echo 'CF_ACCESS_SERVICE_TOKEN_CONFIGURED=TRUE'
+
+      - name: Query TGserver ZERO legacy API
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="${LEGACY_TGSERVER_URL%/}"
+          args=(
+            --silent
+            --show-error
+            --connect-timeout 5
+            --max-time 20
+            -H 'accept: application/json'
+            -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}"
+            -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}"
+          )
+
+          health_code="$(curl "${args[@]}" -o /tmp/tgzero-health.json -w '%{http_code}' "$base/health")"
+          echo "TGZERO_HEALTH_HTTP=$health_code"
+          [[ "$health_code" =~ ^2[0-9][0-9]$ ]]
+
+          search_code="$(curl "${args[@]}" \
+            -H 'content-type: application/json' \
+            --data-binary @tgserver-zero-search-request.json \
+            -o /tmp/tgzero-search-raw.json \
+            -w '%{http_code}' \
+            "$base/search")"
+          echo "TGZERO_SEARCH_HTTP=$search_code"
+          [[ "$search_code" =~ ^2[0-9][0-9]$ ]]
+          rm -f /tmp/tgzero-health.json
+
+      - name: Sanitize result
+        id: result
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/tgserver-zero-bridge.js sanitize \
+            /tmp/tgzero-search-raw.json \
+            tgserver-zero-search-result.json
+          rm -f /tmp/tgzero-search-raw.json tgserver-zero-search-request.json
+
+      - name: Upload sanitized evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: tgserver-zero-search-${{ github.run_id }}
+          path: |
+            tgserver-zero-search-result.json
+            tgserver-zero-search-meta.json
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Comment result and close request
+        uses: actions/github-script@v7
+        env:
+          TGZERO_HITS: ${{ steps.result.outputs.hits }}
+          TGZERO_ESTIMATED: ${{ steps.result.outputs.estimated_total_hits }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const meta = JSON.parse(fs.readFileSync('tgserver-zero-search-meta.json', 'utf8'));
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const lines = [
+              'TGserver ZERO search completed.',
+              '',
+              `- generation: ${meta.generation}`,
+              `- repository: ${meta.repo}`,
+              `- stream: ${meta.stream}`,
+              `- project_id: ${meta.project_id}`,
+              `- hits returned: ${process.env.TGZERO_HITS || '0'}`,
+              `- estimated total hits: ${process.env.TGZERO_ESTIMATED || 'unknown'}`,
+              `- artifact: tgserver-zero-search-${context.runId}`,
+              `- workflow run: ${runUrl}`,
+              '- vNext used: FALSE',
+            ];
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: lines.join('\n'),
+            });
+            await github.rest.issues.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              state: 'closed',
+              state_reason: 'completed',
+            });
+
+      - name: Comment failure without closing request
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `TGserver ZERO search failed. The request was left open for investigation.\n\nWorkflow run: ${runUrl}`,
+            });
+
+      - name: Bridge identity
+        if: always()
+        shell: bash
+        run: |
+          echo 'TGS_GENERATION=TGserver_ZERO'
+          echo 'SEARCH_API=POST_/search'
+          echo 'REQUEST_TRIGGER=OWNER_ONLY_GITHUB_ISSUE'
+          echo 'TOPIC_NUMBER_DEPENDENCY=NONE'
+          echo 'CLOUDFLARE_SECRET_DUPLICATION=FALSE'
+          echo 'VNEXT_USED=FALSE'
