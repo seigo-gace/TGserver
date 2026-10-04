@@ -1,0 +1,50 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { sanitize } from "./sanitizer";
+import { containsAuditFailure } from "./classifier";
+import { normalizeSearchWindow, SEARCH_OFFSET_MAX, SEARCH_PAGE_LIMIT_MAX } from "./indexer";
+
+test("legacy timestamp remains event time while TGserver assigns ingested_at", () => {
+  const result = sanitize({
+    project_id: "P004",
+    severity: "info",
+    message: "archive event",
+    timestamp: "2026-10-01T00:00:00Z",
+    ingested_at: "2000-01-01T00:00:00Z",
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.entry.timestamp, "2026-10-01T00:00:00.000Z");
+  assert.equal(result.entry.event_timestamp, "2026-10-01T00:00:00.000Z");
+  assert.notEqual(result.entry.ingested_at, "2000-01-01T00:00:00.000Z");
+  assert.ok(!Number.isNaN(Date.parse(result.entry.ingested_at)));
+});
+
+test("event_timestamp is accepted without breaking legacy timestamp alias", () => {
+  const result = sanitize({
+    project_id: "P004",
+    severity: "debug",
+    message: "event-time test",
+    event_timestamp: "2026-09-30T12:34:56Z",
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.entry.event_timestamp, "2026-09-30T12:34:56.000Z");
+  assert.equal(result.entry.timestamp, result.entry.event_timestamp);
+});
+
+test("internal failure evidence is independent of outer severity", () => {
+  assert.equal(containsAuditFailure("status=FAIL outer severity info"), true);
+  assert.equal(containsAuditFailure('{"exit_code": 17, "status":"done"}'), true);
+  assert.equal(containsAuditFailure('{"exit_code": 0, "status":"done"}'), false);
+  assert.equal(containsAuditFailure("normal successful operation"), false);
+});
+
+test("search pagination window is bounded", () => {
+  assert.deepEqual(normalizeSearchWindow({ offset: SEARCH_OFFSET_MAX, limit: SEARCH_PAGE_LIMIT_MAX }), {
+    offset: SEARCH_OFFSET_MAX,
+    limit: SEARCH_PAGE_LIMIT_MAX,
+  });
+  assert.throws(() => normalizeSearchWindow({ offset: SEARCH_OFFSET_MAX + 1, limit: 1 }), /SEARCH_OFFSET_OUT_OF_RANGE/);
+  assert.throws(() => normalizeSearchWindow({ offset: 0, limit: SEARCH_PAGE_LIMIT_MAX + 1 }), /SEARCH_LIMIT_OUT_OF_RANGE/);
+});
