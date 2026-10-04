@@ -49,16 +49,24 @@ test('maps an explicit multi-stream repository', () => {
   assert.equal(result.meta.stream, 'kb');
 });
 
-test('current project map registers AsteriaAI as P007', () => {
+test('current project map registers new single-stream repositories with their dedicated IDs', () => {
   const mapPath = path.resolve(__dirname, '../.github/tgserver-zero-project-map.json');
   const currentMap = JSON.parse(fs.readFileSync(mapPath, 'utf8'));
-  const body = JSON.stringify({
-    kind: 'tgserver-zero-search',
-    repo: 'seigo-gace/asteria',
-  });
-  const result = parseIssueRequest(body, currentMap);
-  assert.equal(result.search.project_id, 'P007');
-  assert.equal(result.meta.stream, 'default');
+  const expected = {
+    'seigo-gace/asteria': 'P007',
+    'G-ACE-inc/server-core': 'P008',
+    'seigo-gace/astera-app': 'P010',
+  };
+
+  for (const [repo, projectId] of Object.entries(expected)) {
+    const body = JSON.stringify({
+      kind: 'tgserver-zero-search',
+      repo,
+    });
+    const result = parseIssueRequest(body, currentMap);
+    assert.equal(result.search.project_id, projectId);
+    assert.equal(result.meta.stream, 'default');
+  }
 });
 
 test('fails closed for an unregistered repository', () => {
