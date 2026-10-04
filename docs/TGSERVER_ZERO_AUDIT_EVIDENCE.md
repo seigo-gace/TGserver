@@ -121,7 +121,23 @@ Bot APIにはCurrent Forum Topic全件を安全に列挙する既存ZERO経路�
 
 Topic作成後はProducerから実Logを送信し、TGserver ZERO中央Readerで検索できることまで別途Runtime Evidenceで確認する。
 
-## 8. Completion gates
+## 8. TGserver self-log / P001
+
+TGserver ZERO自身のRuntime Evidenceは`P001`へ送る。Self-logは通常のIngest Pipelineを再利用し、別の保存経路・別Secret・別Databaseを追加しない。
+
+Current Sourceでは次を固定する。
+
+- `project_id=P001`
+- `hint=tgserver-runtime`
+- Runtime起動時に`runtime_started`を`info`として1件生成する
+- 外部Logの`accepted` / `duplicate`、Index recoverable failure、Routing skip、Telegram delivery failureをP001へ記録する
+- Self-log自身を再度Self-logしない
+- Queueはboundedとし、Self-log配送失敗でTGserver本体の処理を停止させない
+- Self-log messageはallow-listされたEvent / Project ID / Codeだけを組み立て、任意payloadやSecret値を転記しない
+
+Source/CIでこの契約がPASSしても、Production Runtimeへ対象Revisionが反映されるまでは`P001_RUNTIME=NOT_VERIFIED`を維持する。Runtime検証では少なくとも、反映Revision、TGserver起動後の`P001_info` raw保存、同じEventのIndex/Reader取得を別々に確認する。
+
+## 9. Completion gates
 
 ```text
 TGZERO_PAGINATION=PASS
@@ -133,6 +149,8 @@ INDEX_HEALTH_EVIDENCE=PASS
 PRODUCER_STATE_DISTINGUISHED=PASS
 FAILURE_SEARCHABILITY=PASS
 TELEGRAM_RAW_CORRELATION=PASS or BLOCKED_WITH_REASON
+TGSERVER_SELF_LOG_SOURCE=PASS
+TGSERVER_SELF_LOG_RUNTIME=PASS or NOT_VERIFIED_WITH_REASON
 SANITIZER_REGRESSION=PASS
 OWNER_ONLY_REQUEST=PASS
 ARBITRARY_COMMAND=NONE
