@@ -5,7 +5,11 @@ export type TgserverSelfEvent =
   | "ingest_duplicate"
   | "indexer_failed"
   | "routing_skipped"
-  | "telegram_delivery_failed";
+  | "telegram_delivery_failed"
+  | "runtime_started"
+  | "runtime_fatal"
+  | "upstream_failure"
+  | "storage_operation_failed";
 
 export interface TgserverSelfLogMetadata {
   sourceProjectId?: string;
@@ -32,6 +36,13 @@ type LocalWarning = (message: string) => void;
 const PROJECT_ID = "P001" as const;
 const HINT = "tgserver-runtime" as const;
 const DEFAULT_QUEUE_LIMIT = 256;
+const INGEST_EVENTS: ReadonlySet<TgserverSelfEvent> = new Set([
+  "ingest_accepted",
+  "ingest_duplicate",
+  "indexer_failed",
+  "routing_skipped",
+  "telegram_delivery_failed",
+]);
 
 function safeProjectId(value: string | undefined): string | undefined {
   return value && /^P\d+$/.test(value) ? value : undefined;
@@ -47,10 +58,14 @@ function eventTime(value: string | undefined): string {
   return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
 }
 
+function componentFor(event: TgserverSelfEvent): "tgserver-ingest" | "tgserver-runtime" {
+  return INGEST_EVENTS.has(event) ? "tgserver-ingest" : "tgserver-runtime";
+}
+
 export function buildTgserverSelfLog(input: TgserverSelfLogInput): TgserverSelfLogRecord {
   const message: Record<string, string> = {
     event: input.event,
-    component: "tgserver-ingest",
+    component: componentFor(input.event),
   };
   const sourceProjectId = safeProjectId(input.sourceProjectId);
   const code = safeCode(input.code);
