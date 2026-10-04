@@ -20,6 +20,7 @@ export class IngestPipeline {
     selfLog?: TgserverSelfLogger,
   ) {
     this.selfLog = selfLog ?? new TgserverSelfLogger((record) => this.ingest(record));
+    if (!selfLog) queueMicrotask(() => this.selfLog.info("runtime_started"));
 
     // Telegram flush succeeds before raw-authority receipt is marked.
     this.batcher.onFlushed = async (entries, telegramMessageIds) => {
