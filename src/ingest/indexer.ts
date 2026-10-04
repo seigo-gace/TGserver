@@ -3,6 +3,7 @@ import { LogDocument, LogEntry } from "../types";
 import { AsyncBatcher } from "../perf/perf";
 import { config } from "../config";
 import { computeHash } from "./receipts";
+import { containsAuditFailure } from "./classifier";
 
 export const SEARCH_PAGE_LIMIT_MAX = 100;
 export const SEARCH_OFFSET_MAX = 100_000;
@@ -55,13 +56,28 @@ export class LogIndexer {
     if (entries.length === 0 || messageIds.length === 0) return;
     const uniqueMessageIds = [...new Set(messageIds)].filter((id) => Number.isSafeInteger(id) && id > 0);
     if (uniqueMessageIds.length === 0) return;
-    const patches = entries.map((entry) => ({
-      id: computeHash(entry),
-      telegram_message_id: uniqueMessageIds[0],
-      telegram_message_ids: uniqueMessageIds,
-      telegram_correlation_scope: "batch" as const,
-    }));
-    await this.client.index("logs").updateDocuments(patches);
+
+    // Use complete documents, not id-only partial patches. If the initial recoverable Meili
+    // write failed but Telegram raw storage succeeded, this becomes a safe second indexing
+    // opportunity instead of creating an incomplete correlation-only document.
+    const documents: LogDocument[] = entries.map((entry) => {
+      const hash = computeHash(entry);
+      return {
+        id: hash,
+        project_id: entry.project_id,
+        severity: entry.severity,
+        message: entry.message,
+        timestamp: entry.timestamp,
+        event_timestamp: entry.event_timestamp,
+        ingested_at: entry.ingested_at,
+        audit_failure: containsAuditFailure(entry.message),
+        hash,
+        telegram_message_id: uniqueMessageIds[0],
+        telegram_message_ids: uniqueMessageIds,
+        telegram_correlation_scope: "batch",
+      };
+    });
+    await this.client.index("logs").updateDocuments(documents);
   }
 
   async healthStatus(): Promise<"HEALTHY" | "UNHEALTHY"> {
@@ -78,24 +94,32 @@ export class LogIndexer {
     const filters = this.filters(opts);
     const result = await this.client.index("logs").search(query, {
       filter: filters.length ? filters.join(" AND ") : undefined,
+      // Legacy timestamp remains the event-time compatibility alias for new documents,
+      // so old and new records keep one chronological ordering contract.
       sort: ["timestamp:desc"],
       offset,
       limit,
     });
 
-    const latestIngestedAt = opts.project_id
-      ? await this.latestIngestedAt(opts.project_id)
-      : null;
+    const [latestIngestedAt, indexHealth] = await Promise.all([
+      opts.project_id ? this.latestIngestedAt(opts.project_id) : Promise.resolve(null),
+      this.healthStatus(),
+    ]);
 
     return {
       ...result,
       tgserver_zero: {
         index_search_verified: true,
+        index_health: indexHealth,
         latest_ingested_at: latestIngestedAt,
         producer_verified: latestIngestedAt !== null,
         producer_verification_basis: latestIngestedAt !== null
-          ? "INDEXED_INGEST_EVIDENCE"
+          ? "INDEXED_NEW_SCHEMA_INGEST_EVIDENCE"
           : "NO_NEW_SCHEMA_INGEST_EVIDENCE",
+        // Successful pagination proves only the current index query was exhausted. It does
+        // not prove every accepted/raw Telegram event was indexed because legacy indexing
+        // remains recoverable and asynchronous by design.
+        index_coverage_state: "FULL_INDEX_COVERAGE_NOT_PROVEN",
       },
     };
   }
@@ -104,6 +128,7 @@ export class LogIndexer {
     const filters: string[] = [];
     if (opts.project_id) filters.push(`project_id = "${this.escapeFilter(opts.project_id)}"`);
     if (opts.severity) filters.push(`severity = "${this.escapeFilter(opts.severity)}"`);
+    // timestamp is the compatibility alias for event_timestamp on all new documents.
     if (opts.from) filters.push(`timestamp >= "${this.escapeFilter(opts.from)}"`);
     if (opts.to) filters.push(`timestamp <= "${this.escapeFilter(opts.to)}"`);
     if (opts.failure_only) filters.push("audit_failure = true");
