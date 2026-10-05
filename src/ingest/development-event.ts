@@ -68,7 +68,7 @@ export interface DevelopmentEventRedis {
 }
 
 interface LegacyPipeline {
-  ingest(raw: unknown): Promise<IngestResult>;
+  ingest(raw: unknown, options?: { requireRawDelivery?: boolean }): Promise<IngestResult>;
 }
 
 export class DevelopmentEventError extends Error {
@@ -273,7 +273,7 @@ export class DevelopmentEventIngress {
 
     let result: IngestResult;
     try {
-      result = await this.pipeline.ingest(toLegacyLog(event, projectId));
+      result = await this.pipeline.ingest(toLegacyLog(event, projectId), { requireRawDelivery: true });
     } catch (error) {
       await this.releaseClaim(key, pending);
       throw error;
@@ -284,6 +284,8 @@ export class DevelopmentEventIngress {
       throw new DevelopmentEventError(502, "LEGACY_INGEST_REJECTED", result.reason);
     }
 
+    // Mark event_id complete only after the new canonical lane has raw Telegram delivery proof.
+    // Legacy /ingest keeps its existing non-blocking semantics; this stricter option is internal-only.
     await this.redis.set(key, `done:${digest}`, "PX", this.dedupWindowMs);
     return {
       status: result.status === "duplicate" ? "duplicate" : "accepted",

@@ -10,6 +10,7 @@ import {
   DevelopmentEventRedis,
   DevelopmentProjectMap,
 } from "./development-event";
+import { IngestPipeline } from "./pipeline";
 
 class FakeRedis implements DevelopmentEventRedis {
   private readonly values = new Map<string, string>();
@@ -60,10 +61,15 @@ function makeEvent(overrides: Partial<CanonicalDevelopmentEvent> = {}): Canonica
   return event;
 }
 
-function pipeline(seen: unknown[], result: IngestResult = { status: "accepted", hash: "hash-1" }) {
+function pipeline(
+  seen: unknown[],
+  result: IngestResult = { status: "accepted", hash: "hash-1" },
+  optionsSeen: unknown[] = [],
+) {
   return {
-    async ingest(raw: unknown): Promise<IngestResult> {
+    async ingest(raw: unknown, options?: { requireRawDelivery?: boolean }): Promise<IngestResult> {
       seen.push(raw);
+      optionsSeen.push(options);
       return result;
     },
   };
@@ -92,10 +98,11 @@ test("event_id is the lowercase SHA-256 of the exact six-line canonical string",
   assert.match(event.event_id, /^[a-f0-9]{64}$/);
 });
 
-test("valid event resolves repository+stream centrally and reuses legacy ingest", async () => {
+test("valid event resolves repository+stream centrally and requires raw delivery before completion", async () => {
   const seen: unknown[] = [];
+  const optionsSeen: unknown[] = [];
   const ingress = new DevelopmentEventIngress(
-    pipeline(seen),
+    pipeline(seen, { status: "accepted", hash: "hash-1" }, optionsSeen),
     new FakeRedis(),
     projectMap,
     (projectId) => projectId === "P004" || projectId === "P005" || projectId === "P001",
@@ -107,6 +114,7 @@ test("valid event resolves repository+stream centrally and reuses legacy ingest"
   assert.equal(result.status, "accepted");
   assert.equal(result.project_id, "P004");
   assert.equal(seen.length, 1);
+  assert.deepEqual(optionsSeen, [{ requireRawDelivery: true }]);
 
   const legacy = seen[0] as Record<string, unknown>;
   assert.equal(legacy.project_id, "P004");
@@ -122,6 +130,64 @@ test("valid event resolves repository+stream centrally and reuses legacy ingest"
   const retry = await ingress.ingest(event);
   assert.equal(retry.status, "duplicate");
   assert.equal(seen.length, 1);
+});
+
+test("pipeline keeps legacy non-blocking behavior but can require raw delivery for canonical ingress", async () => {
+  let resolveDelivery!: () => void;
+  const delivery = new Promise<void>((resolve) => { resolveDelivery = resolve; });
+  let addCalls = 0;
+  const receipts = {
+    isDuplicate: () => false,
+    markSeen: () => undefined,
+  };
+  const router = {
+    resolve: () => ({ chatId: "1", topicId: 1, topicName: "P004_info" }),
+  };
+  const batcher = {
+    onFlushed: async () => undefined,
+    add: () => {
+      addCalls += 1;
+      return delivery;
+    },
+  };
+  const indexer = {
+    add: async () => undefined,
+    attachTelegramCorrelation: async () => undefined,
+  };
+  const selfLog = { info: () => undefined, warn: () => undefined, error: () => undefined };
+  const ingestPipeline = new IngestPipeline(
+    receipts as never,
+    router as never,
+    batcher as never,
+    indexer as never,
+    selfLog as never,
+  );
+
+  const base = {
+    project_id: "P004",
+    severity: "info",
+    event_timestamp: "2026-10-05T06:30:00Z",
+  };
+  let durableSettled = false;
+  const durable = ingestPipeline.ingest(
+    { ...base, message: "canonical raw delivery" },
+    { requireRawDelivery: true },
+  ).then((result) => {
+    durableSettled = true;
+    return result;
+  });
+
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(durableSettled, false);
+
+  const legacy = await ingestPipeline.ingest({ ...base, message: "legacy non-blocking" });
+  assert.equal(legacy.status, "accepted");
+  assert.equal(durableSettled, false);
+
+  resolveDelivery();
+  const durableResult = await durable;
+  assert.equal(durableResult.status, "accepted");
+  assert.equal(addCalls, 2);
 });
 
 test("same event_id with changed payload is rejected as conflict", async () => {
