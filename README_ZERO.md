@@ -11,7 +11,7 @@
 ## 設計ステータス
 
 - **バージョン**: v1.5
-- **ステータス**: ZERO GitHub中央Readerはmainで実E2E済み。監査Evidence拡張はFeature BranchでSource/CI検証中
+- **ステータス**: ZERO GitHub中央Readerはmainで実E2E済み。Canonical Development Event v1 internal ingressはPR #45でSource/CI PASS、Runtime/Productionは未反映
 - **親プロジェクト**: LibralCore
 
 ## 目的
@@ -33,9 +33,10 @@ TGserver ZEROを理解・利用するときは次を参照します。
 3. `docs/STRUCTURE.md`
 4. `docs/SPEC_v1.5.md`
 5. `docs/DESIGN_DECISIONS.md`
-6. `docs/TGSERVER_ZERO_PROJECT_INTEGRATION.md`
-7. `docs/TGSERVER_ZERO_AUDIT_EVIDENCE.md`
-8. `AGENT.md`
+6. `docs/DESIGN_DELTA.md`
+7. `docs/TGSERVER_ZERO_PROJECT_INTEGRATION.md`
+8. `docs/TGSERVER_ZERO_AUDIT_EVIDENCE.md`
+9. `AGENT.md`
 
 ## 既存v1.5の固定設定と制約
 
@@ -61,6 +62,23 @@ G001は`P001-P010`で10/10、G002=`TGserver 1st`は`P011-P013`で3/10のSource R
 外部からのReaderは既存Cloudflare Access経由のURLを使用し、TGserver本体は従来どおりlocalhost bindを維持します。
 
 新しい公開Log API、別Database、別Search Engine、別Secret配布経路は作りません。
+
+### Canonical Development Event v1 internal ingress
+
+Wave 1のFeature Branchでは、既存Runtime Log経路とは別に`POST /internal/development/events`を追加しています。これは**新しい公開Log APIではなく、既存TGserver ZEROへCanonical Development Eventを接続する内部Adapter入口**です。
+
+- Schemaは`gace.development.event.v1`固定。
+- `event_id`は`schema / source_surface / project.repository / project.stream / session_id / sequence`の6行Canonical Stringから生成したlowercase SHA-256 hexを検証する。
+- Producerは`project_id`を指定せず、`project.repository + project.stream`を渡す。TGserverが`.github/tgserver-zero-project-map.json`で中央解決する。
+- Mapping先`project_id`は`storage-registry.json`にも存在することを確認し、不一致はfail-closed。
+- `summary`は既存BatcherのJSON `text`抽出でTelegramへ表示し、Canonical Event全体は検索用`message`内に保持する。
+- `occurred_at`は既存`event_timestamp`へ接続し、`ingested_at`は従来どおりTGserverが付与する。
+- `event_id`はRedis hot stateで第一Idempotency Keyとして扱い、同一IDのPayload差分はConflict拒否する。
+- Canonical laneだけはTelegram raw保存完了を待ってから`event_id=done`へ確定する。配送失敗時はclaimを解放してRetry可能にする。
+- legacy`POST /ingest` / `POST /ingest/bulk`は従来どおりnon-blocking deliveryを維持する。
+- Webhook Gateway / DevLog Relay / Runtime DeployはこのChange Unitに含まれない。
+
+Source/CIはPR #45でPASS済みですが、Production Runtimeには未反映です。Source/CI PASSをRuntime PASSへ昇格しません。
 
 ## 永続保存と検索のAuthority
 

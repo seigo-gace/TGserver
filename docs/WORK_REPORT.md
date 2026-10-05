@@ -96,3 +96,13 @@
 - **結果:** Asteraは1コンテナのみ稼働、health正常、`ASTERA_TGS_PROJECT_ID=P002`を確認。起動ログ4件がP002へ入り、切替後のP001 Asteraログは0件、outboxは送達後0件を確認。
 - **懸念事項:** P001に過去の検証ログは残るが、Telegram原本のため削除・再送は行わない。
 - **次回作業:** P002の流量と10秒batch効率を実運用で監視する。
+
+
+### 2026-10-05（G-ACE Development Platform Wave 1 / Canonical Development Event v1）
+
+- **作業内容:** G-ACE Development Platform Wave 1の最初のChange Unitとして、`gace.development.event.v1`をTGserver ZERO既存Ingestへ接続するinternal Adapterを実装。Canonical Schema / 6行SHA-256 event_id / Repository+stream中央Mapping / Redis event_id idempotency / Payload Conflict拒否 / summary・evidence bound / legacy Log変換を追加した。
+- **変更ファイル:** `src/ingest/development-event.ts` / `src/ingest/development-event.test.ts` / `src/ingest/pipeline.ts` / `src/api/server.ts` / `Dockerfile` / `package.json` / `README_ZERO.md` / `docs/STRUCTURE.md` / `docs/DOC_INDEX.md` / `docs/DESIGN_DELTA.md` / `docs/WORK_REPORT.md`
+- **重要修正:** 初期実装ではlegacy Pipelineが`accepted`を返した直後にevent_idを`done`化する設計だったが、Telegram raw保存前の配送失敗でRetryがduplicate化し得ることをReviewで検出。legacy `/ingest`のnon-blocking挙動は維持したまま、Canonical laneのみ`requireRawDelivery=true`でBatcher flush完了を待ち、raw保存成功後にだけevent_idを`done`化する形へ修正した。
+- **結果:** Task Issue #44、Draft PR #45。Source commit `235b0611cd4b271953e966dce03c095e7b64e7a3`でTGS CI #336 SUCCESS。`npm ci` PASS、`npm test` PASS。Canonical Event Unit Testではevent_id生成、中央Mapping、legacy変換、raw delivery待機、legacy non-blocking維持、duplicate/conflict、invalid mapping、bounds、claim解放を検証した。
+- **境界:** TGserver vNext / Webhook Gateway / DevLog Relay / Secret / Provider / Topic / Runtime / Productionは変更していない。Production deploy / Runtime E2Eは`NOT_RUN`であり、Source/CI PASSをRuntime PASSへ昇格しない。
+- **次回作業:** Documentation Commit後のCIを再確認し、PR #45をDraftのままSource Completion Gateまで閉じる。Merge / DeployはMaster明示承認後のみ。

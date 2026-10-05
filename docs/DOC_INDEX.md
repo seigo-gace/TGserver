@@ -10,6 +10,7 @@
 - `docs/STRUCTURE.md` — 配置・依存・責務境界の正本
 - `docs/SPEC_v1.5.md` — v1.5仕様・数値・API契約の正本
 - `docs/DESIGN_DECISIONS.md` — なぜその設計になったかのKB根拠
+- `docs/DESIGN_DELTA.md` — 既存設計を保持したままCurrent実装差分を追跡する履歴
 - `AGENT.md` — Cursor/Codex向け実装契約
 
 ## TGserver ZERO / GitHub連携
@@ -37,7 +38,9 @@
 
 ## 実装入口
 - `src/api/server.ts` — Express API起動点
-- `src/ingest/pipeline.ts` — ingest統合処理
+- `src/ingest/development-event.ts` — Canonical Development Event v1 internal ingress /中央Mapping / event_id idempotency Adapter
+- `src/ingest/development-event.test.ts` — Canonical Contract / raw delivery / legacy互換回帰Test
+- `src/ingest/pipeline.ts` — ingest統合処理。legacy non-blockingを維持しつつCanonical laneのrequired raw deliveryを選択可能
 - `src/ingest/indexer.ts` — Meili indexing / bounded search / Index Evidence
 - `src/telegram/ratelimiter.ts` — Telegram 20通/分制御
 - `collector/conversation_collector.py` — IDE会話生ログの自動収集・再送・checkpoint
