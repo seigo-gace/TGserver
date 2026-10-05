@@ -61,3 +61,7 @@ vNext作業ではvNext BranchのAuthority / `docs/VNEXT_*.md`を読み、ZERO文
 ## ZERO server log collection (opt-in migration)
 
 The existing conversation collector can also forward registered production Docker stdout/stderr. See [server log forwarding](docs/SERVER_LOG_FORWARDING.md). Source readiness does not imply production activation.
+
+### Server log collector activation — 2026-10-05
+
+Master-approved Source `d5dae0cfd7aa47494b37918bd9a624e690d96a10` is reflected in the existing conversation collector. All 22 manifest containers have active durable cursors; the 6500-record catch-up outbox was imported intact, and new records have post-Telegram-flush confirmations. Backlog delivery continues under the existing group limiter. TGserver container and live Topics were preserved. Detailed failure/regression verification is deferred by Master. Runtime evidence: `/home/admin1/logs/TGserver/deployments/20261005/collector-approved-deploy-after.json`.

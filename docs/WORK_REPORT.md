@@ -100,3 +100,13 @@
 ### 2026-10-05 all-log reflection priority
 
 Master deferred detailed verification and prioritized topic reflection. Reused ZERO registry, provisioned Topics, existing collector, raw flush receipts and redaction. Corrected stale live registry from 5 to 13 Projects using approved main revision d9235c5 and approved tgs restart; no topic creation. Created local Asteria workspace from existing GitHub repository, logged actual workspace creation to P007 (Telegram ID 19166). Captured/submitted 6500 operational stdout records from the preceding 24h; accepted records are pending raw flush, not delivery PASS. Prepared opt-in continuous stdout adapter in the existing collector; activation awaits exact-SHA approval. README/tree/system docs updated; design delta appended without deleting history. Detailed failure/regression/central-reader verification deferred.
+
+### 2026-10-05 approved existing-collector reflection
+
+- Master explicitly approved the pending Collector update/socket connection request. Selected GitHub Source d5dae0cfd7aa47494b37918bd9a624e690d96a10, PR #26 exact-head CI SUCCESS, remote branch SHA and every extracted collector blob verified before reflection.
+- Preserved existing conversation checkpoint using consistent SQLite backup; atomically imported all 6500 catch-up records into the existing collector state. No existing state file overwritten.
+- Recreated only conversation-collector with the prepared immutable Source mount and Docker socket group 988. Existing state, inbox, Codex sources and residency preserved. No main merge.
+- Minimal activation evidence at 2026-10-05T01:43:01Z: running container, 22 active cursors, 17147 captured records, 6800 HTTP-accepted, 6615 Telegram flush-confirmed (including new continuous records). HTTP acceptance remains pending raw persistence. Backlog continues; these are timestamped observations, not full delivery or coverage claims.
+- TGserver container ID and Topics SHA256 unchanged across the operation. Asteria workspace/Project creation log remains P007 message ID 19166; its translation application is not activated.
+- Documentation gate: README=YES updated; Project tree=NO (structure unchanged from implementation); Design delta=NO (approved existing design activation); System document=NO (contract unchanged); Work report appended. Detailed failure/regression/central-reader checks deferred by Master.
+- Runtime evidence and override: /home/admin1/logs/TGserver/deployments/20261005/. Pending outbox records retained.
