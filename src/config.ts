@@ -25,6 +25,7 @@ export const config = {
     maxWaitMs: Number(process.env.TGS_MAX_WAIT_MS ?? 10000),
     storageTempDir: process.env.TGS_STORAGE_TMP_DIR?.trim() || "/tmp/tgs-astera-storage",
     storageInternalToken: process.env.TGS_STORAGE_INTERNAL_TOKEN?.trim() ?? "",
+    developmentEventAuthorization: process.env.TGS_DEVELOPMENT_EVENT_AUTHORIZATION?.trim() ?? "",
   },
   // 個人用途: fire-and-forgetのためHTTPをブロックしない。Telegram側は控えめに維持。
   rate: { maxTokens: 20, refillMs: 3000, maxRetries: 1 },

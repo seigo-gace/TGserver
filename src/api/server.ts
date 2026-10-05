@@ -44,6 +44,7 @@ import {
 } from "../telegram/client";
 import { BotChunkFileTransport } from "../telegram/bot-file-transport";
 import { MAX_STORAGE_FILE_BYTES, RedisLike, UserStorageService } from "../storage/user-storage";
+import { isDevelopmentEventAuthorizationValid } from "./development-event-auth";
 
 class StorageHttpError extends Error {
   constructor(public readonly status: number, public readonly code: string, message: string) {
@@ -192,6 +193,12 @@ async function main() {
 
   app.post("/internal/development/events", async (req, res) => {
     try {
+      if (!isDevelopmentEventAuthorizationValid(
+        req.header("authorization"),
+        config.tgs.developmentEventAuthorization,
+      )) {
+        throw new DevelopmentEventError(401, "DEVELOPMENT_EVENT_AUTHENTICATION_FAILED");
+      }
       res.json(await developmentEvents.ingest(req.body));
     } catch (error) {
       if (error instanceof DevelopmentEventError) {
