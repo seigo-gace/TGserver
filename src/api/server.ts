@@ -28,6 +28,12 @@ import { Router as TgsRouter } from "../ingest/router";
 import { LogBatcher } from "../ingest/batcher";
 import { LogIndexer } from "../ingest/indexer";
 import { IngestPipeline } from "../ingest/pipeline";
+import {
+  DevelopmentEventError,
+  DevelopmentEventIngress,
+  DevelopmentEventRedis,
+  loadDevelopmentProjectMap,
+} from "../ingest/development-event";
 import { TelegramRateLimiter } from "../telegram/ratelimiter";
 import { redis } from "../cache/cache";
 import {
@@ -120,6 +126,13 @@ async function main() {
   const indexer = new LogIndexer();
   await indexer.init();
   const pipeline = new IngestPipeline(receipts, router, batcher, indexer);
+  const developmentEvents = new DevelopmentEventIngress(
+    pipeline,
+    redis as unknown as DevelopmentEventRedis,
+    loadDevelopmentProjectMap(),
+    (projectId) => Boolean(reg.registry.projects[projectId]),
+    config.dedup.windowMs,
+  );
 
   const storageConfigured = Boolean(
     config.tgs.storageInternalToken &&
@@ -173,6 +186,18 @@ async function main() {
       const results = await Promise.all(req.body.logs.map((log: unknown) => pipeline.ingest(log)));
       res.json({ results });
     } catch (error) {
+      handleUpstreamError(error, res);
+    }
+  });
+
+  app.post("/internal/development/events", async (req, res) => {
+    try {
+      res.json(await developmentEvents.ingest(req.body));
+    } catch (error) {
+      if (error instanceof DevelopmentEventError) {
+        res.status(error.status).json({ status: "rejected", code: error.code });
+        return;
+      }
       handleUpstreamError(error, res);
     }
   });
