@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const ALLOWED_REQUEST_KEYS = new Set([
   'kind',
   'repo',
+  'workspace',
   'stream',
   'query',
   'severity',
@@ -53,7 +54,12 @@ function parseIssueRequest(issueBody, projectMap) {
     if (!ALLOWED_REQUEST_KEYS.has(key)) fail(`UNKNOWN_REQUEST_FIELD:${key}`);
   }
   if (raw.kind !== 'tgserver-zero-search') fail('INVALID_KIND');
-  if (typeof raw.repo !== 'string' || !raw.repo) fail('INVALID_REPO');
+  if (raw.repo !== undefined && (typeof raw.repo !== 'string' || !raw.repo)) fail('INVALID_REPO');
+  if (raw.workspace !== undefined && (typeof raw.workspace !== 'string' || !raw.workspace)) fail('INVALID_WORKSPACE');
+  const hasRepo = typeof raw.repo === 'string' && raw.repo.length > 0;
+  const hasWorkspace = typeof raw.workspace === 'string' && raw.workspace.length > 0;
+  if (!hasRepo && !hasWorkspace) fail('IDENTITY_REQUIRED');
+  if (hasRepo && hasWorkspace) fail('IDENTITY_CONFLICT');
   if (raw.query !== undefined && (typeof raw.query !== 'string' || raw.query.length > 1024)) fail('INVALID_QUERY');
   if (raw.purpose !== undefined && (typeof raw.purpose !== 'string' || raw.purpose.length > 512)) fail('INVALID_PURPOSE');
   rejectSecretLikeInput(raw.query, 'SECRET_LIKE_QUERY_REJECTED');
@@ -72,18 +78,22 @@ function parseIssueRequest(issueBody, projectMap) {
     }
   }
 
-  const repoMap = projectMap?.repos?.[raw.repo];
-  if (!repoMap || typeof repoMap !== 'object') fail('UNREGISTERED_REPO');
+  const identityMap = hasRepo
+    ? projectMap?.repos?.[raw.repo]
+    : projectMap?.workspaces?.[raw.workspace];
+  if (!identityMap || typeof identityMap !== 'object') {
+    fail(hasRepo ? 'UNREGISTERED_REPO' : 'UNREGISTERED_WORKSPACE');
+  }
 
   let stream = raw.stream;
   if (stream === undefined || stream === null || stream === '') {
-    const keys = Object.keys(repoMap);
-    if (keys.length !== 1 || !repoMap.default) fail('STREAM_REQUIRED');
+    const keys = Object.keys(identityMap);
+    if (keys.length !== 1 || !identityMap.default) fail('STREAM_REQUIRED');
     stream = 'default';
   }
-  if (typeof stream !== 'string' || !repoMap[stream]) fail('UNREGISTERED_STREAM');
+  if (typeof stream !== 'string' || !identityMap[stream]) fail('UNREGISTERED_STREAM');
 
-  const projectId = repoMap[stream];
+  const projectId = identityMap[stream];
   if (!/^P\d+$/.test(projectId)) fail('INVALID_PROJECT_MAP');
 
   const search = {
@@ -97,7 +107,9 @@ function parseIssueRequest(issueBody, projectMap) {
 
   const meta = {
     generation: 'TGserver ZERO',
-    repo: raw.repo,
+    repo: hasRepo ? raw.repo : null,
+    workspace: hasWorkspace ? raw.workspace : null,
+    identity_type: hasRepo ? 'repo' : 'workspace',
     stream,
     project_id: projectId,
     purpose: raw.purpose || '',
@@ -133,7 +145,9 @@ function requestMode(mapPath, eventPath, requestPath, metaPath) {
   const { search, meta } = parseIssueRequest(issueBody, projectMap);
   fs.writeFileSync(requestPath, `${JSON.stringify(search)}\n`);
   fs.writeFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`);
-  console.log(`TGZERO_REPO=${meta.repo}`);
+  console.log(`TGZERO_IDENTITY_TYPE=${meta.identity_type}`);
+  console.log(`TGZERO_REPO=${meta.repo || ''}`);
+  console.log(`TGZERO_WORKSPACE=${meta.workspace || ''}`);
   console.log(`TGZERO_STREAM=${meta.stream}`);
   console.log(`TGZERO_PROJECT_ID=${meta.project_id}`);
   console.log(`TGZERO_MODE=${meta.mode}`);
