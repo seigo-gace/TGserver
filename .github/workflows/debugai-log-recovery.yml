@@ -1,0 +1,87 @@
+name: DebugAI Runtime Log Recovery
+
+on:
+  push:
+    branches:
+      - automation/debugai-log-recovery-20261006
+    paths:
+      - .github/debugai-log-recovery-query.json
+      - .github/workflows/debugai-log-recovery.yml
+
+permissions:
+  contents: read
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      LEGACY_TGSERVER_URL: ${{ vars.LEGACY_TGSERVER_URL }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.LEGACY_TGSERVER_CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.LEGACY_TGSERVER_CF_ACCESS_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read bounded P004 logs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${LEGACY_TGSERVER_URL:-}"
+          test -n "${CF_ACCESS_CLIENT_ID:-}"
+          test -n "${CF_ACCESS_CLIENT_SECRET:-}"
+          base="${LEGACY_TGSERVER_URL%/}"
+          args=(--silent --show-error --connect-timeout 5 --max-time 20 --retry 2 --retry-all-errors -H 'accept: application/json' -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}" -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}")
+          health_code="$(curl "${args[@]}" -o /tmp/health.json -w '%{http_code}' "$base/health")"
+          echo "RECOVERY_HEALTH_HTTP=$health_code"
+          [[ "$health_code" =~ ^2[0-9][0-9]$ ]]
+          node <<'NODE'
+          const fs=require('node:fs');
+          const cfg=JSON.parse(fs.readFileSync('.github/debugai-log-recovery-query.json','utf8'));
+          if(cfg.project_id!=='P004'||!Array.isArray(cfg.queries)||cfg.queries.length<1||cfg.queries.length>10) throw new Error('INVALID_QUERY');
+          NODE
+          mkdir -p /tmp/recovery
+          count="$(node -p "JSON.parse(require('node:fs').readFileSync('.github/debugai-log-recovery-query.json','utf8')).queries.length")"
+          for ((i=0;i<count;i++)); do
+            node -e 'const fs=require("node:fs");const c=JSON.parse(fs.readFileSync(".github/debugai-log-recovery-query.json","utf8"));fs.writeFileSync("/tmp/request.json",JSON.stringify({project_id:c.project_id,query:String(c.queries[Number(process.argv[1])]||""),limit:Number(c.limit||50)}));' "$i"
+            code="$(curl "${args[@]}" -H 'content-type: application/json' --data-binary @/tmp/request.json -o "/tmp/recovery/$i.json" -w '%{http_code}' "$base/search")"
+            echo "RECOVERY_SEARCH_${i}_HTTP=$code"
+            [[ "$code" =~ ^2[0-9][0-9]$ ]]
+          done
+          node <<'NODE'
+          const fs=require('node:fs');
+          const cfg=JSON.parse(fs.readFileSync('.github/debugai-log-recovery-query.json','utf8'));
+          const forbidden=/(authorization|cookie|api[_-]?key|secret|password|private[_-]?key|access[_-]?token|refresh[_-]?token)/i;
+          function scrub(v){
+            if(v==null)return v;
+            if(typeof v==='string')return v.replace(/Bearer\s+\S+/gi,'Bearer [REDACTED]').replace(/(?:api[_-]?key|secret|password|token)\s*[:=]\s*\S+/gi,m=>m.split(/[:=]/)[0]+'=[REDACTED]');
+            if(Array.isArray(v))return v.map(scrub);
+            if(typeof v==='object'){const o={};for(const [k,x] of Object.entries(v))o[k]=forbidden.test(k)?'[REDACTED]':scrub(x);return o;}
+            return v;
+          }
+          const out=[];
+          for(let i=0;i<cfg.queries.length;i++){
+            const raw=JSON.parse(fs.readFileSync('/tmp/recovery/'+i+'.json','utf8'));
+            const hits=Array.isArray(raw?.hits)?raw.hits:[];
+            const safe=scrub(hits.slice(0,20));
+            console.log('RECOVERY_QUERY_'+i+'='+JSON.stringify(cfg.queries[i]));
+            console.log('RECOVERY_HITS_'+i+'='+hits.length);
+            safe.forEach((h,n)=>console.log('RECOVERY_LOG_'+i+'_'+(n+1)+'='+JSON.stringify(h)));
+            out.push({query:cfg.queries[i],hits:safe});
+          }
+          fs.writeFileSync('debugai-log-recovery.json',JSON.stringify({schema:'debugai-log-recovery/v1',project_id:'P004',retrieved_at:new Date().toISOString(),streams:out},null,2));
+          NODE
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: debugai-log-recovery-${{ github.run_id }}
+          path: debugai-log-recovery.json
+          if-no-files-found: ignore
+          retention-days: 1
+
+      - name: Safety summary
+        if: always()
+        run: |
+          echo "RECOVERY_READ_ONLY=TRUE"
+          echo "SOURCE_MUTATION=NONE"
+          echo "SECRET_VALUE_OUTPUT=NONE"
