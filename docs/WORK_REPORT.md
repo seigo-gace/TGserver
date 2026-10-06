@@ -96,3 +96,12 @@
 - **結果:** Asteraは1コンテナのみ稼働、health正常、`ASTERA_TGS_PROJECT_ID=P002`を確認。起動ログ4件がP002へ入り、切替後のP001 Asteraログは0件、outboxは送達後0件を確認。
 - **懸念事項:** P001に過去の検証ログは残るが、Telegram原本のため削除・再送は行わない。
 - **次回作業:** P002の流量と10秒batch効率を実運用で監視する。
+
+
+### 2026-10-06（GPT CHAT Development Log Relay / Issue #50）
+
+- **作業内容:** G-ACE Development Platformの未接続Sourceとして、GPT CHATの観測可能なDevelopment Checkpointをowner-only GitHub Issue Commentから既存TGserver ZEROへ流すRelayを実装。新基盤を作らず、既存Project Map / Cloudflare Access / `POST /ingest` / Telegram / Meilisearch / Central Readerを再利用。
+- **変更ファイル:** `scripts/tgserver-zero-devlog-relay.js` / `scripts/tgserver-zero-devlog-relay.test.js` / `.github/workflows/tgserver-zero-devlog-relay.yml` / `package.json` / `README_ZERO.md` / `docs/STRUCTURE.md` / `docs/TGSERVER_ZERO_PROJECT_INTEGRATION.md` / `docs/WORK_REPORT.md`
+- **結果:** owner-only、Project Map解決、任意Command/URL/project_id拒否、Secret/internal reasoning fail-closed、stable event/time、既存`/ingest`固定送信を実装。Focused local test 10/10、JavaScript syntax、Workflow YAML parseはPASS。GitHub Exact-head CIはこの記録時点では未確認。
+- **懸念事項:** `issue_comment` Workflowはdefault branchへ入るまでLive実行されない。Merge / Production activation / 実Telegram・Meili・Central Reader E2Eは未実行・未検証。
+- **次回作業:** Draft PRを作成しExact-head CIを確認する。MergeはMasterの別Approval後に行い、その後Live Relay→Central Reader readbackを実測する。
