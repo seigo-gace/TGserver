@@ -11,6 +11,9 @@ const projectMap = {
     'seigo-gace/TGserver': { default: 'P001' },
     'seigo-gace/debug-ai': { runtime: 'P004', kb: 'P005' },
   },
+  workspaces: {
+    'ai-core': { default: 'P009' },
+  },
 };
 
 test('maps a single-stream repository without requiring stream', () => {
@@ -72,6 +75,62 @@ test('current project map registers all source-mapped single-stream repositories
     assert.equal(result.search.project_id, projectId);
     assert.equal(result.meta.stream, 'default');
   }
+});
+
+
+test('maps a registered workspace source without inventing a repository', () => {
+  const body = JSON.stringify({
+    kind: 'tgserver-zero-search',
+    workspace: 'ai-core',
+  });
+  const result = parseIssueRequest(body, projectMap);
+  assert.equal(result.search.project_id, 'P009');
+  assert.equal(result.meta.identity_type, 'workspace');
+  assert.equal(result.meta.workspace, 'ai-core');
+  assert.equal(result.meta.repo, null);
+  assert.equal(result.meta.stream, 'default');
+});
+
+test('fails closed for an unknown workspace', () => {
+  const body = JSON.stringify({
+    kind: 'tgserver-zero-search',
+    workspace: 'not-registered',
+  });
+  assert.throws(() => parseIssueRequest(body, projectMap), /UNREGISTERED_WORKSPACE/);
+});
+
+test('requires exactly one identity source', () => {
+  const missing = JSON.stringify({
+    kind: 'tgserver-zero-search',
+  });
+  assert.throws(() => parseIssueRequest(missing, projectMap), /IDENTITY_REQUIRED/);
+
+  const conflict = JSON.stringify({
+    kind: 'tgserver-zero-search',
+    repo: 'seigo-gace/TGserver',
+    workspace: 'ai-core',
+  });
+  assert.throws(() => parseIssueRequest(conflict, projectMap), /IDENTITY_CONFLICT/);
+});
+
+test('direct project_id remains rejected for workspace requests', () => {
+  const body = JSON.stringify({
+    kind: 'tgserver-zero-search',
+    workspace: 'ai-core',
+    project_id: 'P009',
+  });
+  assert.throws(() => parseIssueRequest(body, projectMap), /UNKNOWN_REQUEST_FIELD:project_id/);
+});
+
+test('current project map registers ai-core only in workspace namespace', () => {
+  const mapPath = path.resolve(__dirname, '../.github/tgserver-zero-project-map.json');
+  const currentMap = JSON.parse(fs.readFileSync(mapPath, 'utf8'));
+  const result = parseIssueRequest(JSON.stringify({
+    kind: 'tgserver-zero-search',
+    workspace: 'ai-core',
+  }), currentMap);
+  assert.equal(result.search.project_id, 'P009');
+  assert.equal(currentMap.repos['ai-core'], undefined);
 });
 
 test('accepts only bounded continuation cursor format', () => {

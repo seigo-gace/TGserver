@@ -66,13 +66,13 @@ MasterがTerminalからLogをCHATへ貼る操作は、この経路で取得で�
 | `seigo-gace/Deterministic-Japanese-Parser-MCP` | `default` | `P006` | G001 | registered |
 | `seigo-gace/asteria` | `default` | `P007` | G001 | registered |
 | `G-ACE-inc/server-core` | `default` | `P008` | G001 | registered |
-| `ai-core` | - | `P009` | G001 | Source Registry only / GitHub Repository authority pending |
+| `ai-core` | `default` | `P009` | G001 | registered workspace identity / no fake GitHub repository |
 | `seigo-gace/astera-app` | `default` | `P010` | G001 | registered |
 | `seigo-gace/Libral-Vault` | `default` | `P011` | G002 | registered |
 | `seigo-gace/modular-catalog` | `default` | `P012` | G002 | registered |
 | `seigo-gace/webhook-gateway` | `default` | `P013` | G002 | registered |
 
-`ai-core=P009`はRepository authorityが確認できるまで架空Repo名をReader Mapへ追加しません。
+`ai-core=P009`はGitHub Repository identityを捏造せず、Reader Mapの`workspaces.ai-core.default=P009`で解決します。Repository-based sourceとは別namespaceで管理します。
 
 Source Registryへ存在しないProjectへ既存P番号を流用しません。
 
@@ -115,6 +115,25 @@ Template: `docs/templates/dev-probe.yml`
   "purpose": "runtime evidence verification"
 }
 ```
+
+Workspace source検索例:
+
+```json
+{
+  "kind": "tgserver-zero-search",
+  "workspace": "ai-core",
+  "stream": "default",
+  "query": "",
+  "severity": null,
+  "from": null,
+  "to": null,
+  "mode": "search",
+  "cursor": null,
+  "purpose": "ai-core runtime evidence verification"
+}
+```
+
+Reader identityは`repo`または`workspace`のどちらか一方だけを許可します。両方指定・両方省略・未登録workspace・直接`project_id`指定はfail-closedです。
 
 内部Failure監査では`mode=audit_failures`を使います。外側severityを指定せず、新Schemaの`audit_failure`とlegacy全文Keyword scanを併用します。
 
@@ -202,7 +221,7 @@ Bot APIを使った現在のZERO経路にはForum Topic全件を履歴から安�
 - `Deterministic Japanese Parser MCP`: P006 / default
 - `AsteriaAI`: P007 / default。Astera v8へ相乗りしない
 - `server-core`: P008 / default。Rule AuthorityとTGserver実行主体を混同しない
-- `ai-core`: P009 Source Registryのみ。Repository authority確認までReader map pending
+- `ai-core`: P009 / default。`workspace=ai-core`で中央Readerへ解決し、架空Repository identityは作らない
 - `Astera App`: P010 / default
 - `Libral Vault`: P011 / default / G002
 - `modular-catalog`: P012 / default / G002

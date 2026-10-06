@@ -31,7 +31,9 @@ tgs/
 ├── scripts/
 │   ├── topics-provision.ts
 │   ├── tgserver-zero-bridge.js
-│   └── tgserver-zero-bridge.test.js
+│   ├── tgserver-zero-bridge.test.js
+│   ├── tgserver-zero-collect.js
+│   └── tgserver-zero-collect.test.js
 ├── src/
 │   ├── types.ts
 │   ├── config.ts
@@ -82,7 +84,7 @@ TGserver ZERO GitHub Bridge:
 GitHub Issue
   -> .github/workflows/tgserver-zero-search.yml
   -> scripts/tgserver-zero-bridge.js
-  -> .github/tgserver-zero-project-map.json
+  -> .github/tgserver-zero-project-map.json (repo/workspace identity namespaces)
   -> existing Cloudflare Access
   -> legacy GET /health + POST /search
   -> sanitized GitHub Artifact
@@ -101,7 +103,8 @@ GitHub BridgeはCore Runtimeへ新しいSearch APIやSecret配布経路を追加
 | ratelimiter | 流量制御+429 | telegram/client |
 | indexer | Meili索引 | meilisearch |
 | pipeline | ingest統合・順序 | 上記全部 |
-| `tgserver-zero-bridge.js` | GitHub Issue request検証 / Project map解決 / search result sanitization | local JSON files only |
+| `tgserver-zero-bridge.js` | GitHub Issue request検証 / repo-or-workspace identity map解決 / search request生成 / result sanitization | local JSON files only |
+| `tgserver-zero-collect.js` | 既存ZERO `/search`のbounded取得 / Evidence metadata / Artifact安全化 | existing TGserver ZERO API response only |
 | `tgserver-zero-search.yml` | Owner-only GitHub trigger / Cloudflare Access経由read-only検索 / Artifact化 | GitHub Actions, existing TGserver ZERO API |
 
 ## TGserver ZERO Bridge禁止境界

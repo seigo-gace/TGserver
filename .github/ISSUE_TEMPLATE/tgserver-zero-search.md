@@ -17,3 +17,5 @@ assignees: ""
   "cursor": null,
   "purpose": ""
 }
+
+<!-- Use exactly one identity: `repo` or `workspace`. For ai-core/P009 replace the `repo` line with `"workspace": "ai-core"`. Never add `project_id`. -->

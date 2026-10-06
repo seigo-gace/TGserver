@@ -98,7 +98,7 @@ TGS_ALLOW_HOST_START=1 npm run dev
 中央Readerは次です。
 
 - Workflow: `.github/workflows/tgserver-zero-search.yml`
-- Repository map: `.github/tgserver-zero-project-map.json`
+- Repository / workspace identity map: `.github/tgserver-zero-project-map.json`
 - Request parser / sanitizer: `scripts/tgserver-zero-bridge.js`
 - Bounded multi-page collector: `scripts/tgserver-zero-collect.js`
 - Request template: `.github/ISSUE_TEMPLATE/tgserver-zero-search.md`
@@ -142,7 +142,7 @@ Artifactは`RETURNED_COUNT / ESTIMATED_TOTAL / COMPLETE / SEARCH_COMPLETENESS / 
 
 Index全件Coverageを証明するdurable ledger / complete reindex verificationはCurrent ZEROにはまだ無いため、Current Queryを最後まで読めても`INDEX_COVERAGE_STATE=FULL_INDEX_COVERAGE_NOT_PROVEN`を維持します。0件を安易なNegative Evidenceに昇格しません。
 
-## Current Repository -> TGserver ZERO Project mapping
+## Current Reader identity -> TGserver ZERO Project mapping
 
 | Repository / Project | stream | project_id | Group | Source Registry state |
 |---|---|---:|---|---|
@@ -154,13 +154,13 @@ Index全件Coverageを証明するdurable ledger / complete reindex verification
 | `seigo-gace/Deterministic-Japanese-Parser-MCP` | `default` | `P006` | G001 | registered |
 | `seigo-gace/asteria` | `default` | `P007` | G001 | registered |
 | `G-ACE-inc/server-core` | `default` | `P008` | G001 | registered |
-| `ai-core` | - | `P009` | G001 | Source Registry only / GitHub Repo authority pending |
+| `ai-core` | `default` | `P009` | G001 | registered workspace identity / no fake GitHub repo |
 | `seigo-gace/astera-app` | `default` | `P010` | G001 | registered |
 | `seigo-gace/Libral-Vault` | `default` | `P011` | G002 | registered |
 | `seigo-gace/modular-catalog` | `default` | `P012` | G002 | registered |
 | `seigo-gace/webhook-gateway` | `default` | `P013` | G002 | registered |
 
-この表はSource Registryの登録状態です。Producer / Topic / Runtime接続が実動している証明とは別です。
+この表はSource Registry / Reader identityの登録状態です。`ai-core`はGitHub Repositoryではないため、Reader Mapの`workspaces.ai-core.default=P009`で解決します。Producer / Topic / Runtime接続が実動している証明とは別です。
 
 ## Search Issue Contract
 
@@ -181,9 +181,28 @@ Issue titleは`[TGZERO]`で開始します。Issue bodyはJSONだけを置きま
 }
 ```
 
+workspace source例:
+
+```json
+{
+  "kind": "tgserver-zero-search",
+  "workspace": "ai-core",
+  "stream": "default",
+  "query": "",
+  "severity": null,
+  "from": null,
+  "to": null,
+  "mode": "search",
+  "cursor": null,
+  "purpose": "ai-core runtime evidence verification"
+}
+```
+
 ### Rules
 
+- Identityは`repo`または`workspace`の**どちらか一方だけ**を指定します。両方指定・両方省略はfail-closedです。
 - `repo`はRepository mapの完全一致だけを許可します。
+- `workspace`はworkspace mapの完全一致だけを許可します。Currentは`ai-core`だけを`P009`へ登録します。
 - 1 Repositoryに複数streamがある場合は`stream`必須です。
 - `severity`は`error / warn / info / debug / trace`だけです。
 - `mode`は`search / audit_failures`だけです。

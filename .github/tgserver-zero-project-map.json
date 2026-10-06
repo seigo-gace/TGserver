@@ -33,5 +33,10 @@
     "seigo-gace/webhook-gateway": {
       "default": "P013"
     }
+  },
+  "workspaces": {
+    "ai-core": {
+      "default": "P009"
+    }
   }
 }
