@@ -18,7 +18,8 @@ tgs/
 │   ├── tgserver-zero-project-map.json
 │   └── workflows/
 │       ├── ci.yml
-│       └── tgserver-zero-search.yml
+│       ├── tgserver-zero-search.yml
+│       └── tgserver-zero-devlog-relay.yml
 ├── docs/
 │   ├── STRUCTURE.md
 │   ├── DOC_INDEX.md
@@ -31,7 +32,9 @@ tgs/
 ├── scripts/
 │   ├── topics-provision.ts
 │   ├── tgserver-zero-bridge.js
-│   └── tgserver-zero-bridge.test.js
+│   ├── tgserver-zero-bridge.test.js
+│   ├── tgserver-zero-devlog-relay.js
+│   └── tgserver-zero-devlog-relay.test.js
 ├── src/
 │   ├── types.ts
 │   ├── config.ts
@@ -90,6 +93,21 @@ GitHub Issue
 
 GitHub BridgeはCore Runtimeへ新しいSearch APIやSecret配布経路を追加しない。
 
+TGserver ZERO CHAT Development Log Relay:
+
+```text
+owner-only [DEVLOG] Issue Comment
+  -> .github/workflows/tgserver-zero-devlog-relay.yml
+  -> scripts/tgserver-zero-devlog-relay.js
+  -> .github/tgserver-zero-project-map.json
+  -> existing Cloudflare Access
+  -> legacy POST /ingest
+  -> Telegram / Meilisearch
+  -> existing ZERO Central Reader
+```
+
+RelayはCore Runtimeへ新しいAPIを追加しない。Project IDは既存Mapから解決し、入力から直接受けない。会話全文・内部推論ではなくredacted済みの観測可能Checkpointだけを扱う。
+
 ## 責務境界（第二原則: 1 Module=1責務）
 | Module | 責務 | 触ってよい外部 |
 |---|---|---|
@@ -103,10 +121,14 @@ GitHub BridgeはCore Runtimeへ新しいSearch APIやSecret配布経路を追加
 | pipeline | ingest統合・順序 | 上記全部 |
 | `tgserver-zero-bridge.js` | GitHub Issue request検証 / Project map解決 / search result sanitization | local JSON files only |
 | `tgserver-zero-search.yml` | Owner-only GitHub trigger / Cloudflare Access経由read-only検索 / Artifact化 | GitHub Actions, existing TGserver ZERO API |
+| `tgserver-zero-devlog-relay.js` | [DEVLOG] allow-list検証 / Project map解決 / fixed `/ingest` request生成 | local JSON + existing ZERO API contract |
+| `tgserver-zero-devlog-relay.yml` | Owner-only Issue Comment trigger / existing Cloudflare Access経由write relay / bounded receipt | GitHub Actions, existing TGserver ZERO API |
 
 ## TGserver ZERO Bridge禁止境界
 
 - Issue bodyから任意Shell Commandを実行しない。
+- [DEVLOG]入力から任意Shell Command、任意Target URL、`project_id`を受けない。
+- [DEVLOG]へSecret、会話全文、内部推論、chain-of-thought、tool dumpを保存しない。
 - Project IDをIssueから直接指定させない。
 - Cloudflare Secretを各Projectへ配布しない。
 - vNext API / Runtime / Group / Botを参照しない。
