@@ -96,3 +96,12 @@
 - **結果:** Asteraは1コンテナのみ稼働、health正常、`ASTERA_TGS_PROJECT_ID=P002`を確認。起動ログ4件がP002へ入り、切替後のP001 Asteraログは0件、outboxは送達後0件を確認。
 - **懸念事項:** P001に過去の検証ログは残るが、Telegram原本のため削除・再送は行わない。
 - **次回作業:** P002の流量と10秒batch効率を実運用で監視する。
+
+
+### 2026-10-06（Issue #49 ai-core / P009 workspace Reader）
+
+- **作業内容:** 既存TGserver ZERO中央Readerを再利用し、GitHub Repositoryを持たない登録済みworkspace sourceを架空Repoへ変換せず検索できるidentity解決を追加。`repo`または`workspace`の排他入力、`workspace=ai-core/default -> P009`、fail-closed validation、既存bounded collector Evidence、Request Template/README/Integration/Structure文書を同期。
+- **変更境界:** `.github/tgserver-zero-project-map.json` / `.github/workflows/tgserver-zero-search.yml` / `.github/ISSUE_TEMPLATE/tgserver-zero-search.md` / `scripts/tgserver-zero-bridge.js` / bridge tests / `scripts/tgserver-zero-collect.js` / collector tests / ZERO docsのみ。新Reader/API/Service/Repository/Secret/Topic/Runtime変更なし。
+- **検証:** Source/Docs HEAD `ae88bf932911f06d0029bc2b68c556666fa30c90`でTGS CI #340 SUCCESS。Canonical `npm test`は48 tests / 48 pass / 0 fail。workspace=P009、unknown workspace、identity missing/conflict、direct project_id reject、current map workspace namespace、collector identity metadataのRegressionをJob Logで確認。Topic auditもPASS。
+- **状態:** Draft PR #53 OPEN / UNMERGED。Merge / Deploy / Runtime / Secret / Provider / Topic変更は未実施。Work Report追記後の最終Exact HEAD CIは別途Readbackして完成判定する。
+- **次回作業:** 最終Exact HEAD CIをReadbackし、Source Completion Gateを確定。Merge以降はMaster別承認まで停止。
