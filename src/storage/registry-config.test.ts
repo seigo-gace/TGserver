@@ -18,7 +18,7 @@ test("TGserver ZERO groups keep unique project routes within per-group capacity"
     assert.equal(registry.projects[projectId].topic_prefix, `${projectId}_`);
   }
 
-  const expectedG002 = ["P011", "P012", "P013"];
+  const expectedG002 = ["P011", "P012", "P013", "P014"];
   for (const projectId of expectedG002) {
     assert.ok(g002.projects.includes(projectId));
     assert.equal(registry.projects[projectId].storage_group_id, "G002");
@@ -35,6 +35,7 @@ test("TGserver ZERO groups keep unique project routes within per-group capacity"
   assert.equal(registry.projects.P011.name, "libral-vault");
   assert.equal(registry.projects.P012.name, "modular-catalog");
   assert.equal(registry.projects.P013.name, "webhook-gateway");
+  assert.equal(registry.projects.P014.name, "gace-dev-kb");
 
   const groups = Object.values(registry.groups) as Array<{
     projects: string[];
@@ -49,5 +50,5 @@ test("TGserver ZERO groups keep unique project routes within per-group capacity"
   const allAssigned = groups.flatMap((group) => group.projects);
   assert.equal(new Set(allAssigned).size, allAssigned.length);
   assert.equal(g001.projects.length, g001.capacity.max_projects);
-  assert.equal(g002.projects.length, 3);
+  assert.equal(g002.projects.length, 4);
 });
