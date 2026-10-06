@@ -37,6 +37,14 @@ ChatGPT
         -> sanitize + Coverage/Producer/Index/Correlation Evidence
         -> Artifact
         -> ChatGPT readback
+
+  +-- GPT CHAT Development Checkpoint
+        -> seigo-gace/TGserver の owner-only [DEVLOG] Issue Comment
+        -> strict allow-list parser + existing Project map
+        -> existing Cloudflare Access
+        -> legacy POST /ingest
+        -> Telegram / Meilisearch
+        -> existing [TGZERO] Central Readerでreadback
 ```
 
 MasterがTerminalからLogをCHATへ貼る操作は、この経路で取得できないRuntime Evidenceだけに限定します。
@@ -157,6 +165,50 @@ TELEGRAM_RAW_CORRELATION
 検索0件だけで「事象なし」と断定しません。
 
 Current ZEROではlegacy recoverable indexingの全件Coverageを証明するledgerが無いため、通常は`INDEX_COVERAGE_STATE=FULL_INDEX_COVERAGE_NOT_PROVEN`です。Producerが確認でき、IndexがHealthyで、Query paginationがCompleteでも、Coverage未証明なら`NEGATIVE_EVIDENCE_STATE=INCONCLUSIVE_INDEX_COVERAGE_UNPROVEN`を維持します。
+
+---
+
+# 3A. GPT CHAT Development Log送信
+
+GPT CHAT自身の開発経過は会話全文ではなく、観測可能なCheckpointへ蒸留してTGserver ZEROへ送る。入口は`seigo-gace/TGserver`のIssue Commentで、comment先頭を`[DEVLOG]`に固定する。
+
+例:
+
+```text
+[DEVLOG]
+{
+  "kind": "tgserver-zero-devlog",
+  "event_id": "<64 lowercase hex>",
+  "occurred_at": "2026-10-06T06:30:00Z",
+  "source_surface": "chat",
+  "session_id": "chat-session-1",
+  "sequence": 1,
+  "repo": "seigo-gace/TGserver",
+  "stream": "default",
+  "event_type": "MUTATION",
+  "severity": "info",
+  "summary": "observable development checkpoint",
+  "outcome": "PASS",
+  "evidence": ["https://github.com/seigo-gace/TGserver/issues/50"],
+  "privacy": {
+    "redacted": true,
+    "contains_internal_reasoning": false
+  }
+}
+```
+
+Rule:
+
+1. GitHub Repository owner本人が作成したIssue Commentだけを受ける。PR Commentは対象外。
+2. `repo + stream`を既存`.github/tgserver-zero-project-map.json`へ完全一致させ、`project_id`はRelay側で解決する。
+3. 入力から`project_id`、任意URL、任意Command、任意API optionを受けない。
+4. Secret-like値、internal reasoning / chain-of-thought形式、未知Fieldはfail-closedでrejectする。
+5. 会話全文、内部思考、tool dumpは送らず、Master instruction・発見・Mutation・Test・CI・Blocker・Approval boundary等の蒸留Checkpointだけを送る。
+6. Retryは同じ`event_id`、`occurred_at`、同じPayloadを維持する。
+7. 既存Cloudflare Access資格情報と既存`POST /ingest`だけを再利用し、新しいSecret / API / Service / Repository / Topic / Gatewayを追加しない。
+8. Source / Test / CIとLive Runtimeを分離する。Feature Branch上のPASSだけでLive Relay完成としない。
+
+Current Feature BranchではSource/Unit Test/Workflowを実装する。Default BranchへのMerge、Live `issue_comment`実行、Telegram raw保存、Meili検索、Central Reader readbackは別Approval / Verification Gateであり、実行前は`NOT_VERIFIED`を維持する。
 
 ---
 
