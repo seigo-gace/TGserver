@@ -142,7 +142,7 @@ Artifactは`RETURNED_COUNT / ESTIMATED_TOTAL / COMPLETE / SEARCH_COMPLETENESS / 
 
 Index全件Coverageを証明するdurable ledger / complete reindex verificationはCurrent ZEROにはまだ無いため、Current Queryを最後まで読めても`INDEX_COVERAGE_STATE=FULL_INDEX_COVERAGE_NOT_PROVEN`を維持します。0件を安易なNegative Evidenceに昇格しません。
 
-## Current Repository -> TGserver ZERO Project mapping
+## Current Reader identity -> TGserver ZERO Project mapping
 
 | Repository / Project | stream | project_id | Group | Source Registry state |
 |---|---|---:|---|---|
