@@ -11,7 +11,7 @@
 ## 設計ステータス
 
 - **バージョン**: v1.5
-- **ステータス**: ZERO GitHub中央Readerはmainで実E2E済み。監査Evidence拡張はFeature BranchでSource/CI検証中
+- **ステータス**: ZERO GitHub中央Readerはmainで実E2E済み。監査Evidence拡張とGPT CHAT Development Log RelayはFeature BranchでSource/CI検証中。Merge / Production activation / 実Telegram E2Eは別Gate
 - **親プロジェクト**: LibralCore
 
 ## 目的
@@ -120,6 +120,32 @@ ChatGPT
 ```
 
 検索のためにRepository Source JSONを変更・Commitする方式は使用しません。
+
+## GitHub CHAT Development Log Relay
+
+GPT CHATのDevelopment Logは会話全文や内部推論を保存せず、観測可能な開発Checkpointだけを既存TGserver ZEROへ送る。
+
+- Workflow: `.github/workflows/tgserver-zero-devlog-relay.yml`
+- Parser / sender: `scripts/tgserver-zero-devlog-relay.js`
+- Test: `scripts/tgserver-zero-devlog-relay.test.js`
+- Project routing: 既存`.github/tgserver-zero-project-map.json`
+- Transport: 既存Cloudflare Access + 既存`POST /ingest`
+
+```text
+GPT CHAT
+  -> seigo-gace/TGserver のowner-only [DEVLOG] Issue Comment
+  -> GitHub Actions
+  -> strict allow-list parser
+  -> existing Project map
+  -> existing Cloudflare Access
+  -> legacy POST /ingest
+  -> Telegram / Meilisearch
+  -> 既存TGserver ZERO中央Reader
+```
+
+Issue入力から任意Command / URL / `project_id` / Secretを受けない。内部推論、会話全文、tool dumpは送らず、redacted済みの蒸留Checkpointだけを受ける。新API・新Secret・新Service・新Repository・Webhook Gateway・vNextは追加しない。
+
+Feature Branch上のSource / Test / CIがPASSしても、`issue_comment` Workflowがdefault branchへ入るまでLive Relayは有効にならない。Merge / Production activation / 実Telegram・Meili・Reader E2Eは別Approval / Verification Gateとする。
 
 ## Audit Evidence
 
