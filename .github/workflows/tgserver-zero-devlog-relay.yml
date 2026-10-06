@@ -1,0 +1,123 @@
+name: TGserver ZERO CHAT DevLog Relay
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: tgserver-zero-devlog-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  relay:
+    if: >-
+      github.event.issue.pull_request == null &&
+      github.event.comment.user.login == github.repository_owner &&
+      startsWith(github.event.comment.body, '[DEVLOG]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      LEGACY_TGSERVER_URL: ${{ vars.LEGACY_TGSERVER_URL }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.LEGACY_TGSERVER_CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.LEGACY_TGSERVER_CF_ACCESS_CLIENT_SECRET }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build fail-closed CHAT Development Log request
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/tgserver-zero-devlog-relay.js request \
+            .github/tgserver-zero-project-map.json \
+            "$GITHUB_EVENT_PATH" \
+            tgserver-zero-devlog-request.json \
+            tgserver-zero-devlog-meta.json
+
+      - name: Verify existing TGserver ZERO configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${LEGACY_TGSERVER_URL:-}" || { echo 'LEGACY_TGSERVER_URL_CONFIGURED=FALSE'; exit 21; }
+          test -n "${CF_ACCESS_CLIENT_ID:-}" || { echo 'CF_ACCESS_CLIENT_ID_CONFIGURED=FALSE'; exit 22; }
+          test -n "${CF_ACCESS_CLIENT_SECRET:-}" || { echo 'CF_ACCESS_CLIENT_SECRET_CONFIGURED=FALSE'; exit 23; }
+          echo 'LEGACY_TGSERVER_URL_CONFIGURED=TRUE'
+          echo 'CF_ACCESS_SERVICE_TOKEN_CONFIGURED=TRUE'
+
+      - name: Relay through existing ZERO ingest
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/tgserver-zero-devlog-relay.js send \
+            "${LEGACY_TGSERVER_URL%/}" \
+            tgserver-zero-devlog-request.json \
+            tgserver-zero-devlog-meta.json \
+            tgserver-zero-devlog-result.json
+          rm -f tgserver-zero-devlog-request.json
+
+      - name: Upload bounded relay evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: tgserver-zero-devlog-${{ github.run_id }}
+          path: |
+            tgserver-zero-devlog-meta.json
+            tgserver-zero-devlog-result.json
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Comment relay receipt
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const result = JSON.parse(fs.readFileSync('tgserver-zero-devlog-result.json', 'utf8'));
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const lines = [
+              'TGserver ZERO CHAT Development Log relay accepted.',
+              '',
+              `- event_id: ${result.event_id}`,
+              `- repository: ${result.repo}`,
+              `- stream: ${result.stream}`,
+              `- project_id: ${result.project_id}`,
+              `- ingest_status: ${result.ingest_status}`,
+              `- hash: ${result.hash}`,
+              `- artifact: tgserver-zero-devlog-${context.runId}`,
+              `- workflow run: ${runUrl}`,
+              '- vNext used: FALSE',
+            ];
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: lines.join('\n'),
+            });
+
+      - name: Comment failure without echoing payload
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `TGserver ZERO CHAT Development Log relay failed closed. Payload content was not echoed.\n\nWorkflow run: ${runUrl}`,
+            });
+
+      - name: Relay identity
+        if: always()
+        shell: bash
+        run: |
+          echo 'TGS_GENERATION=TGserver_ZERO'
+          echo 'REQUEST_TRIGGER=OWNER_ONLY_GITHUB_ISSUE_COMMENT'
+          echo 'INGEST_API=POST_/ingest'
+          echo 'PROJECT_MAPPING=.github/tgserver-zero-project-map.json'
+          echo 'ARBITRARY_COMMAND=NONE'
+          echo 'ARBITRARY_TARGET_URL=NONE'
+          echo 'CLOUDFLARE_SECRET_DUPLICATION=FALSE'
+          echo 'VNEXT_USED=FALSE'
