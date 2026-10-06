@@ -27,14 +27,15 @@ def capture(db, manifest, since):
         result = subprocess.run(['docker', 'logs', '--timestamps', '--since', since, name],
                                 capture_output=True, text=True, check=True)
         rows = []
-        for line in (result.stdout + result.stderr).splitlines():
-            timestamp, _, body = line.partition(' ')
-            try:
-                datetime.datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
-            except ValueError:
-                continue
-            identity, payload = build_log(name, project, line)
-            rows.append((identity, json.dumps(payload, ensure_ascii=False)))
+        for stream, output in (('stdout', result.stdout), ('stderr', result.stderr)):
+            for line in output.splitlines():
+                timestamp, _, body = line.partition(' ')
+                try:
+                    datetime.datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+                except ValueError:
+                    continue
+                identity, payload = build_log(name, project, line, stream)
+                rows.append((identity, json.dumps(payload, ensure_ascii=False)))
         with db:
             db.executemany('INSERT OR IGNORE INTO records(id,payload) VALUES(?,?)', rows)
         print(json.dumps({'container': name, 'project': project, 'captured_lines': len(rows)}), flush=True)

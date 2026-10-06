@@ -110,3 +110,16 @@ Master deferred detailed verification and prioritized topic reflection. Reused Z
 - TGserver container ID and Topics SHA256 unchanged across the operation. Asteria workspace/Project creation log remains P007 message ID 19166; its translation application is not activated.
 - Documentation gate: README=YES updated; Project tree=NO (structure unchanged from implementation); Design delta=NO (approved existing design activation); System document=NO (contract unchanged); Work report appended. Detailed failure/regression/central-reader checks deferred by Master.
 - Runtime evidence and override: /home/admin1/logs/TGserver/deployments/20261005/. Pending outbox records retained.
+
+
+## 2026-10-07 — PR #26 currentization and operational accuracy
+
+Merged current origin/main normally into the existing feature branch, retaining
+P014 registry/Reader mapping. Reused the existing forwarder and finite catch-up;
+added native severity priority, sample-scoped prefix policy, stream provenance
+and stream-aware identity. Existing queue/receipts and conversation logic remain.
+Updated README/tree/appended design delta/system contract and CI regression hook.
+Local focused Python tests: 8 PASS. Runtime activation of this PR is not approved;
+main merge and deployment remain separate gates. Gateway P014 destination URL
+and Access credentials are missing in current live environment, so real PC→P014
+E2E cannot yet be declared PASS.

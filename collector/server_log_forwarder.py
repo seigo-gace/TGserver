@@ -19,31 +19,70 @@ import urllib.request
 from devlog_producer import redact
 
 
-def build_log(name, project, line):
+# Exact-source format observed on live ai-llama-router (2026-10-06 UTC).
+# Other sources have no prefix policy until real samples establish their format.
+BRACKET_PREFIX_SOURCES = frozenset({'ai-llama-router'})
+LEVELS = frozenset({'error', 'warn', 'info', 'debug', 'trace'})
+
+
+def classify_severity(name, parsed, body):
+    def normalize(value):
+        if not isinstance(value, str):
+            return None
+        value = value.lower()
+        value = {'fatal': 'error', 'warning': 'warn'}.get(value, value)
+        return value if value in LEVELS else None
+
+    if isinstance(parsed, dict):
+        for key in ('severity', 'level'):
+            level = normalize(parsed.get(key))
+            if level:
+                return level, 'native'
+    if name in BRACKET_PREFIX_SOURCES:
+        prefix = re.match(r'^\[(ERROR|WARN|INFO|DEBUG|TRACE)\](?:\s|$)', body)
+        if prefix:
+            return prefix[1].lower(), 'explicit_prefix'
+    return 'info', 'fallback'
+
+
+def contains_transcript(value):
+    if isinstance(value, dict):
+        return any(k.lower() in ('messages', 'prompt', 'model_response', 'request_body')
+                   or contains_transcript(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(contains_transcript(v) for v in value)
+    return False
+
+
+def build_log(name, project, line, source_stream='stdout'):
+    if source_stream not in ('stdout', 'stderr'):
+        raise ValueError('INVALID_SOURCE_STREAM')
     timestamp, _, body = line.partition(' ')
     datetime.datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
-    identity = hashlib.sha256((name + '|' + line).encode()).hexdigest()
+    identity = hashlib.sha256((name + '|' + source_stream + '|' + line).encode()).hexdigest()
     try:
         parsed = json.loads(body)
     except json.JSONDecodeError:
         parsed = body
+    severity, classification_basis = classify_severity(name, parsed, body)
     try:
         if re.search(r'<(?:think|analysis)>|chain.of.thought|(?:prompt|model_response)\s*[:=]', body, re.I):
             raise ValueError('privacy')
         if re.search(r'PRIVATE KEY|^\s*[A-Za-z0-9+/=]{40,}\s*$', body):
             raise ValueError('privacy')
-        if isinstance(parsed, dict) and any(k in parsed for k in ('messages', 'prompt', 'model_response', 'request_body')):
+        if contains_transcript(parsed):
             raise ValueError('privacy')
-        if project == 'P009' and isinstance(parsed, str) and not re.match(r'\s*(?:\[(?:INFO|WARN|ERROR|DEBUG)\]|(?:srv|slot|llama|common|ggml|main|print_info|load_tensors|system_info|build|time|HTTP)[A-Za-z0-9_ .:-]*)', body):
+        if project == 'P009' and isinstance(parsed, str) and not re.match(r'\s*(?:\[(?:INFO|WARN|ERROR|DEBUG|TRACE)\]|(?:srv|slot|llama|common|ggml|main|print_info|load_tensors|system_info|build|time|HTTP)[A-Za-z0-9_ .:-]*)', body):
             raise ValueError('privacy')
         clean = redact(parsed)
         if isinstance(clean, str):
             clean = re.sub(r'(?i)(authorization|cookie|set-cookie)\s*[:=].*', r'\1=<REDACTED>', clean)
     except ValueError:
         clean = {'content_omitted': 'INTERNAL_REASONING_OR_TRANSCRIPT'}
-    severity = 'error' if re.search(r'\b(error|fatal|failed|failure)\b', body, re.I) else 'warn' if re.search(r'\bwarn(?:ing)?\b', body, re.I) else 'info'
     message = json.dumps({'event': 'runtime_stdout_backfill', 'event_id': identity,
-                         'source_container': name, 'occurred_at': timestamp, 'log': clean},
+                         'source_container': name, 'source_stream': source_stream,
+                         'classification_basis': classification_basis,
+                         'occurred_at': timestamp, 'log': clean},
                         ensure_ascii=False, separators=(',', ':'))
     return identity, {'project_id': project, 'severity': severity, 'timestamp': timestamp,
                       'hint': 'server-stdout-migration', 'message': message}
@@ -68,14 +107,24 @@ def docker_lines(name, since, socket_path='/var/run/docker.sock'):
         if len(data) > 16 * 1024 * 1024:
             raise RuntimeError('DOCKER_LOG_READ_LIMIT_CURSOR_RETAINED')
         chunks = []
+        pending = {1: b'', 2: b''}
         while data:
             if len(data) < 8 or data[0] not in (1, 2) or data[1:4] != b'\0\0\0':
                 raise RuntimeError('DOCKER_LOG_FRAME_INVALID')
             size = int.from_bytes(data[4:8], 'big')
             if len(data) < size + 8:
                 raise RuntimeError('DOCKER_LOG_FRAME_TRUNCATED')
-            chunks.extend(data[8:8 + size].decode('utf-8', errors='replace').splitlines())
+            stream_id = data[0]
+            pending[stream_id] += data[8:8 + size]
+            parts = pending[stream_id].split(b'\n')
+            pending[stream_id] = parts.pop()
+            stream = 'stdout' if stream_id == 1 else 'stderr'
+            chunks.extend((stream, part.decode('utf-8', errors='replace')) for part in parts)
             data = data[8 + size:]
+        for stream_id, tail in pending.items():
+            if tail:
+                chunks.append(('stdout' if stream_id == 1 else 'stderr',
+                               tail.decode('utf-8', errors='replace')))
         return chunks
     finally:
         connection.close()
@@ -109,8 +158,8 @@ class ServerLogForwarder:
             lines = docker_lines(name, max(0, since - 2))
             latest = since
             with self.db:
-                for line in lines:
-                    identity, payload = build_log(name, project, line)
+                for stream, line in lines:
+                    identity, payload = build_log(name, project, line, stream)
                     self.db.execute('INSERT OR IGNORE INTO records(id,payload) VALUES(?,?)',
                                     (identity, json.dumps(payload, ensure_ascii=False)))
                     latest = max(latest, int(datetime.datetime.fromisoformat(payload['timestamp'].replace('Z', '+00:00')).timestamp()))

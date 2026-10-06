@@ -120,3 +120,5 @@ GitHub BridgeはCore Runtimeへ新しいSearch APIやSecret配布経路を追加
 - `scripts/server-log-backfill.py`: finite operational catch-up.
 - `docker-compose.server-logs.yml`: explicit activation of the existing collector.
 - `docs/SERVER_LOG_FORWARDING.md`: system/activation/retry/privacy contract.
+
+- `collector/test_server_log_forwarder.py`: native severity, stream identity, explicit mapping, privacy and durable receipt boundary regressions; executed by TGS CI.

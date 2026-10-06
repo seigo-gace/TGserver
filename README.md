@@ -65,3 +65,11 @@ The existing conversation collector can also forward registered production Docke
 ### Server log collector activation — 2026-10-05
 
 Master-approved Source `d5dae0cfd7aa47494b37918bd9a624e690d96a10` is reflected in the existing conversation collector. All 22 manifest containers have active durable cursors; the 6500-record catch-up outbox was imported intact, and new records have post-Telegram-flush confirmations. Backlog delivery continues under the existing group limiter. TGserver container and live Topics were preserved. Detailed failure/regression verification is deferred by Master. Runtime evidence: `/home/admin1/logs/TGserver/deployments/20261005/collector-approved-deploy-after.json`.
+
+### Server log accuracy source update
+
+PR #26 preserves native structured levels and Docker stdout/stderr provenance,
+with body-keyword inference removed. Eight boundary tests cover all 22 mappings,
+privacy, Docker GET-only access and SQLite/flush-receipt completion. See the
+[forwarding contract](docs/SERVER_LOG_FORWARDING.md). This update is not deployed;
+live collection retains its previously approved d5dae0c behavior.

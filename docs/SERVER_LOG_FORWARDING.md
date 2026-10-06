@@ -44,3 +44,35 @@ Project creation does not imply translation application activation.
 
 Detailed runtime verification is deferred by Master. Activation must still be
 distinguished from Source/build, and acceptance from actual Telegram persistence.
+
+## Native levels and stream provenance
+
+Structured `severity`, then `level`, preserve error/warn/info/debug/trace;
+only fatal→error and warning→warn are normalized. Body keywords never change
+severity. The explicit bracket prefix policy is restricted to ai-llama-router:
+60/60 bounded real retained samples on 2026-10-06 UTC had an anchored `[INFO]`
+prefix. Sources without a verified format use deterministic info fallback.
+Fallback is labelled as fallback, rather than claiming an absent native level.
+
+The existing message JSON contains bounded `source_stream` (stdout/stderr) and
+`classification_basis` (native/explicit_prefix/fallback). stderr does not imply
+error. Docker multiplex frames retain their stream and reassemble split UTF-8
+lines independently. Event identity includes stream, preserving identical text
+on both streams. No ZERO API/schema or service is added.
+
+Existing SQLite rows, acceptance state and flush receipts remain intact. Stream
+identity changes apply only to newly captured rows; when later approved for
+activation, the two-second cursor overlap can recapture boundary records under
+the new identity. Do not clear the existing queue or widen the capture window.
+Existing lane ambiguity cannot be repaired by inferring missing provenance.
+
+### Current source versus production
+
+The 2026-10-07 change is Source/CI only until PR #26 merge and deployment approval.
+The live d5dae0c collector still uses keyword classification and discards Docker
+stream identity. Native-level/provenance runtime PASS is therefore not claimed.
+The 22 explicit baseline mappings are retained; P014 is exclusively a Gateway KB
+producer lane, never a container mapping. Unknown and test/staging/forensic/
+personal/Cloudflare/conversation-only containers are not automatically enrolled.
+Double-ingest risks do not authorize disabling either producer without actual
+same-event evidence and a coverage decision.

@@ -1,0 +1,138 @@
+"""Boundary regressions for existing ZERO operational forwarding."""
+import contextlib
+import hashlib
+import json
+import pathlib
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import patch, Mock
+import server_log_forwarder as f
+
+STAMP = '2026-10-06T12:00:00.123456789Z'
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+class ForwarderTests(unittest.TestCase):
+    def build(self, body, stream='stdout', name='tgserver-tgs-1', project='P001'):
+        return f.build_log(name, project, STAMP+' '+body, stream)
+
+    def test_explicit_mapping_regression(self):
+        manifest=json.loads((ROOT/'collector/server-log-projects.json').read_text())
+        expected={
+          'tgserver-tgs-1':'P001','tgserver-redis-1':'P001','tgserver-meilisearch-1':'P001',
+          'debug-ai-debug-ai-1':'P004','debug-ai-sandbox-runner-1':'P004',
+          'astera-v8':'P002','astera-v8-evidence-search':'P002','astera-v8-evaluator':'P002',
+          'djpmcp-http':'P006','ai-llama-router':'P009','ai-qwen3':'P009',
+          'ai-granite':'P009','ai-coder':'P009','ai-ministral':'P009',
+          'astera-app-api':'P010','astera-app':'P010','astera-billing-billing-api-1':'P010',
+          'libral-vault-libral-vault-1':'P011','webhook-gateway-api-1':'P013',
+          'webhook-gateway-worker-1':'P013','webhook-gateway-postgres-1':'P013','webhook-gateway-redis-1':'P013'}
+        self.assertEqual(manifest,expected)
+        for n in ['unknown-container','astera-app-api-staging','astera-app-api-e2e-live',
+                  'astera-v8-smoke-7377','asteria-ab-baseline-forensic']:
+            self.assertIsNone(manifest.get(n))
+        self.assertNotIn('P014',manifest.values())
+        self.assertNotIn('P008',manifest.values())
+
+    def test_native_levels_and_precedence(self):
+        for key in ['severity','level']:
+            for native,expected in [('error','error'),('warn','warn'),('info','info'),
+                 ('debug','debug'),('trace','trace'),('warning','warn'),('fatal','error')]:
+                with self.subTest(key=key,native=native):
+                    _,p=self.build(json.dumps({key:native,'message':'error warning failure'}))
+                    self.assertEqual(p['severity'],expected)
+                    self.assertEqual(json.loads(p['message'])['classification_basis'],'native')
+        self.assertEqual(self.build('{"severity":"info","level":"error"}')[1]['severity'],'info')
+        self.assertEqual(self.build('{"severity":"unknown","level":"warn"}')[1]['severity'],'warn')
+
+    def test_fallback_does_not_infer_body_or_stream(self):
+        for body in ['error warning failure failed fatal debug trace',
+                     '{"level":50,"message":"error"}','{"severity":"verbose"}',
+                     '[ERROR] unsupported source', '[DEBUG] unsupported source']:
+            for stream in ['stdout','stderr']:
+                _,p=self.build(body,stream)
+                self.assertEqual(p['severity'],'info')
+                self.assertEqual(json.loads(p['message'])['classification_basis'],'fallback')
+
+    def test_sample_verified_source_prefix(self):
+        for level in ['ERROR','WARN','INFO','DEBUG','TRACE']:
+            _,p=self.build('['+level+'] operational event',name='ai-llama-router',project='P009')
+            self.assertEqual(p['severity'],level.lower())
+            self.assertEqual(json.loads(p['message'])['classification_basis'],'explicit_prefix')
+        self.assertEqual(self.build('not [ERROR] prefix',name='ai-llama-router',project='P009')[1]['severity'],'info')
+
+    def test_stream_identity_and_privacy(self):
+        ids=[]
+        for stream in ['stdout','stderr']:
+            identity,p=self.build('{"severity":"warn","token":"hidden","message":"Bearer hidden"}',stream)
+            ids.append(identity)
+            envelope=json.loads(p['message'])
+            self.assertEqual(envelope['source_stream'],stream)
+            self.assertNotIn('hidden',p['message'])
+        self.assertNotEqual(*ids)
+        self.assertEqual(ids[0],self.build('{"severity":"warn","token":"hidden","message":"Bearer hidden"}')[0])
+        with self.assertRaises(ValueError):self.build('operational','unknown')
+        for body in ['<think>private</think>','prompt=private','model_response: private',
+                     '{"analysis":"private"}', '{"prompt":"private"}',
+                     '{"nested":{"messages":["private"]}}',
+                     '{"model_response":"private"}', 'PRIVATE KEY private']:
+            _,p=self.build(body)
+            self.assertEqual(json.loads(p['message'])['log'],{'content_omitted':'INTERNAL_REASONING_OR_TRANSCRIPT'})
+            self.assertNotIn('private',p['message'])
+        for body in ['Cookie: hidden','password=hidden','ghp_hidden','Bearer hidden']:
+            self.assertNotIn('hidden',self.build(body)[1]['message'])
+        self.assertNotIn('private',self.build('private AI answer',project='P009')[1]['message'])
+
+    def test_docker_get_logs_only_and_frames(self):
+        def frame(stream,body):return bytes([stream,0,0,0])+len(body).to_bytes(4,'big')+body
+        data=frame(1,(STAMP+' same').encode()[:20])+frame(2,(STAMP+' same\n').encode())+frame(1,(STAMP+' same\n').encode()[20:])
+        connection=Mock();response=Mock(status=200);response.read.return_value=data;connection.getresponse.return_value=response
+        with patch.object(f.http.client,'HTTPConnection',return_value=connection),patch.object(f.socket,'socket'):
+            lines=f.docker_lines('tgserver-tgs-1',0)
+        self.assertCountEqual(lines,[('stdout',STAMP+' same'),('stderr',STAMP+' same')])
+        args=connection.request.call_args.args
+        self.assertEqual(args[0],'GET')
+        self.assertTrue(args[1].startswith('/containers/tgserver-tgs-1/logs?'))
+        self.assertIn('stdout=1',args[1]);self.assertIn('stderr=1',args[1])
+        connection.close.assert_called_once()
+        with self.assertRaises(ValueError):f.docker_lines('../exec',0)
+        for bad in [b'plain tty log',frame(3,b'a'),frame(1,b'a')[:-1]]:
+            response.read.return_value=bad
+            with patch.object(f.http.client,'HTTPConnection',return_value=connection),patch.object(f.socket,'socket'):
+                with self.assertRaises(RuntimeError):f.docker_lines('tgs',0)
+
+    def test_durable_queue_receipts_and_failure_cursor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);(root/'manifest').write_text('{"tgs":"P001"}')
+            (root/'registry').write_text('{"projects":{"P001":{}}}')
+            make=lambda:f.ServerLogForwarder(root,root/'manifest',root/'registry',root,'http://127.0.0.1:3000')
+            q=make()
+            lines=[('stdout',STAMP+' same'),('stderr',STAMP+' same')]
+            response=Mock();response.read.side_effect=None
+            receipt={'results':[{'status':'accepted','hash':'a'*16},{'status':'duplicate','hash':'b'*16}]}
+            with patch.object(f,'docker_lines',return_value=lines),patch.object(f.urllib.request,'urlopen',return_value=response),patch.object(f.json,'load',return_value=receipt):
+                q.tick()
+            self.assertEqual(q.db.execute('SELECT count(*),sum(confirmed) FROM records').fetchone(),(2,0))
+            cursor=q.db.execute('SELECT since FROM cursors').fetchone()
+            self.assertEqual(q.db.execute('PRAGMA synchronous').fetchone()[0],2)
+            q.db.close();q=make()
+            self.assertEqual(q.db.execute('SELECT count(*) FROM records').fetchone()[0],2)
+            (root/'receipts-2026-10-06.log').write_text('flushed '+('a'*16)+'\n')
+            with patch.object(f,'docker_lines',return_value=[]):q.tick()
+            self.assertEqual(q.db.execute('SELECT sum(confirmed) FROM records').fetchone()[0],1)
+            with patch.object(f,'docker_lines',side_effect=RuntimeError('truncated')):
+                with self.assertRaises(RuntimeError):q.tick()
+            self.assertEqual(q.db.execute('SELECT since FROM cursors').fetchone(),cursor)
+            q.db.close()
+
+    def test_rejected_receipt_retains_queue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=pathlib.Path(tmp);(p/'manifest').write_text('{"tgs":"P001"}')
+            (p/'registry').write_text('{"projects":{"P001":{}}}')
+            q=f.ServerLogForwarder(p,p/'manifest',p/'registry',p,'http://127.0.0.1:3000')
+            with patch.object(f,'docker_lines',return_value=[('stderr',STAMP+' operation')]),patch.object(f.urllib.request,'urlopen'),patch.object(f.json,'load',return_value={'results':[{'status':'rejected'}]}):
+                with self.assertRaises(RuntimeError):q.tick()
+            self.assertEqual(q.db.execute('SELECT hash,confirmed FROM records').fetchone(),(None,0))
+            q.db.close()
+
+if __name__=='__main__':unittest.main()

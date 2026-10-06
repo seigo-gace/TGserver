@@ -324,3 +324,11 @@ IngestResult:
 ### 2026-10-05 design delta: opt-in operational stdout capture
 
 Extend the existing collector with an explicit manifest of registered production containers and a durable, redacted ZERO migration outbox. Existing conversation Source and routes remain. Socket access and collector recreate require explicit deployment approval. Full contract: `docs/SERVER_LOG_FORWARDING.md`. This addition does not replace the canonical Gateway development event migration.
+
+### 2026-10-07 design delta: operational level/provenance accuracy
+
+The existing opt-in adapter now prioritizes native severity/level, then an
+exact-source sample-verified prefix, then labelled info fallback. Preserve stream
+in the existing message and event identity. No core/API/schema/conversation
+contract change. Existing outbox/cursors/flush receipts are retained. Source
+update remains separate from production activation; see SERVER_LOG_FORWARDING.md.
