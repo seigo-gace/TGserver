@@ -27,7 +27,8 @@
       "projects": [
         "P011",
         "P012",
-        "P013"
+        "P013",
+        "P014"
       ],
       "capacity": {
         "max_projects": 10,
@@ -126,6 +127,13 @@
       "topic_prefix": "P013_",
       "created_at": "2026-10-04T07:28:33Z",
       "assigned_at": "2026-10-04T07:28:33Z"
+    },
+    "P014": {
+      "name": "gace-dev-kb",
+      "storage_group_id": "G002",
+      "topic_prefix": "P014_",
+      "created_at": "2026-10-06T14:09:11Z",
+      "assigned_at": "2026-10-06T14:09:11Z"
     }
   }
 }

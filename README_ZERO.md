@@ -47,7 +47,7 @@ TGserver ZEROを理解・利用するときは次を参照します。
 | dedup窓 | 24時間 |
 | Topic形式 | `P001_error` / `P001_warn` / ... / `P001_trace` |
 
-G001は`P001-P010`で10/10、G002=`TGserver 1st`は`P011-P013`で3/10のSource Registry状態です。11件目以降をG001へ押し込まずGroupを分散します。
+G001は`P001-P010`で10/10、G002=`TGserver 1st`は`P011-P014`で4/10のSource Registry状態です.11件目以降をG001へ押し込まずGroupを分散します。
 
 ## TGserver ZEROで再利用する既存機能
 
@@ -159,6 +159,7 @@ Index全件Coverageを証明するdurable ledger / complete reindex verification
 | `seigo-gace/Libral-Vault` | `default` | `P011` | G002 | registered |
 | `seigo-gace/modular-catalog` | `default` | `P012` | G002 | registered |
 | `seigo-gace/webhook-gateway` | `default` | `P013` | G002 | registered |
+| `seigo-gace/gace-dev-kb` | `default` | `P014` | G002 | registered |
 
 この表はSource Registryの登録状態です。Producer / Topic / Runtime接続が実動している証明とは別です。
 
