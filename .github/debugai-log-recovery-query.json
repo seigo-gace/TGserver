@@ -1,0 +1,10 @@
+{
+  "project_id": "P004",
+  "queries": [
+    "debug-ai",
+    "gitops",
+    "server-command",
+    "DEPLOY"
+  ],
+  "limit": 50
+}
