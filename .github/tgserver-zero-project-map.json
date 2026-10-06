@@ -32,6 +32,9 @@
     },
     "seigo-gace/webhook-gateway": {
       "default": "P013"
+    },
+    "seigo-gace/gace-dev-kb": {
+      "default": "P014"
     }
   }
 }
