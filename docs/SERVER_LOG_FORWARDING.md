@@ -1,0 +1,78 @@
+# ZERO operational log forwarding
+
+This opt-in adapter extends the existing conversation collector. It does not
+create a gateway, service, model, credential, Project ID, or Telegram topic.
+`collector/server-log-projects.json` maps confirmed production container names
+to the existing ZERO registry. Test/staging/other-agent containers are excluded.
+
+The collector reads timestamped stdout/stderr through Docker's Unix socket,
+using only hardcoded GET `/containers/<manifest-name>/logs`. It needs the host
+socket group and an explicit production deployment approval. A read-only socket
+mount does not make Docker authorization read-only; the adapter's code issues no
+mutation calls, but the socket grants Docker daemon access to this process.
+
+Source is opt-in through `docker-compose.server-logs.yml`. Activation also needs
+the selected immutable GitHub collector Source bound at `/app`, preserving the
+existing Source mounts, state, inbox and conversation behavior. Runtime override
+and exact revision must be recorded before recreate. Never overwrite live Topics.
+
+Redaction happens before SQLite insertion. Explicit reasoning/transcript fields
+or text markers are omitted. Ordinary operational log text is preserved.
+The durable queue lives in the existing collector state as `server-stdout.sqlite`.
+Docker occurrence timestamps and per-line identities survive retry. A two-second
+cursor overlap catches boundary lines; `INSERT OR IGNORE` deduplicates capture.
+HTTP acceptance is a pending state. Only the existing post-Telegram-flush receipts
+close queue records. Accepted records wait two hours before retry to let a large
+catch-up drain under the real 20 messages/min group limiter. Records are retained.
+
+This is an explicit legacy ZERO migration path (`/ingest/bulk`), separate from
+the canonical Gateway migration. No automatic direct fallback is introduced for
+Gateway Producers. At-least-once ambiguity remains if Telegram accepts a message
+before a crash/receipt failure. No exactly-once or complete historical coverage
+claim is made. The initial catch-up covers retained logs in the preceding 24h;
+future active collection uses durable per-container cursors. Oversized or malformed
+Docker responses retain cursors instead of silently skipping source data.
+
+`scripts/server-log-backfill.py` is the finite operator catch-up command. Its
+durable database can be imported with SQLite backup into the existing collector
+state before activation; this avoids resending accepted catch-up records.
+
+Asteria has repository `seigo-gace/asteria`, ZERO Project `P007`, provisioned
+topics and a newly created server workspace. Its application is not running yet;
+workspace creation was logged to P007. Its existing runtime producer is on PR #2.
+Project creation does not imply translation application activation.
+
+Detailed runtime verification is deferred by Master. Activation must still be
+distinguished from Source/build, and acceptance from actual Telegram persistence.
+
+## Native levels and stream provenance
+
+Structured `severity`, then `level`, preserve error/warn/info/debug/trace;
+only fatal→error and warning→warn are normalized. Body keywords never change
+severity. The explicit bracket prefix policy is restricted to ai-llama-router:
+60/60 bounded real retained samples on 2026-10-06 UTC had an anchored `[INFO]`
+prefix. Sources without a verified format use deterministic info fallback.
+Fallback is labelled as fallback, rather than claiming an absent native level.
+
+The existing message JSON contains bounded `source_stream` (stdout/stderr) and
+`classification_basis` (native/explicit_prefix/fallback). stderr does not imply
+error. Docker multiplex frames retain their stream and reassemble split UTF-8
+lines independently. Event identity includes stream, preserving identical text
+on both streams. No ZERO API/schema or service is added.
+
+Existing SQLite rows, acceptance state and flush receipts remain intact. Stream
+identity changes apply only to newly captured rows; when later approved for
+activation, the two-second cursor overlap can recapture boundary records under
+the new identity. Do not clear the existing queue or widen the capture window.
+Existing lane ambiguity cannot be repaired by inferring missing provenance.
+
+### Current source versus production
+
+The 2026-10-07 change is Source/CI only until PR #26 merge and deployment approval.
+The live d5dae0c collector still uses keyword classification and discards Docker
+stream identity. Native-level/provenance runtime PASS is therefore not claimed.
+The 22 explicit baseline mappings are retained; P014 is exclusively a Gateway KB
+producer lane, never a container mapping. Unknown and test/staging/forensic/
+personal/Cloudflare/conversation-only containers are not automatically enrolled.
+Double-ingest risks do not authorize disabling either producer without actual
+same-event evidence and a coverage decision.

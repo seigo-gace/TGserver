@@ -96,3 +96,30 @@
 - **結果:** Asteraは1コンテナのみ稼働、health正常、`ASTERA_TGS_PROJECT_ID=P002`を確認。起動ログ4件がP002へ入り、切替後のP001 Asteraログは0件、outboxは送達後0件を確認。
 - **懸念事項:** P001に過去の検証ログは残るが、Telegram原本のため削除・再送は行わない。
 - **次回作業:** P002の流量と10秒batch効率を実運用で監視する。
+
+### 2026-10-05 all-log reflection priority
+
+Master deferred detailed verification and prioritized topic reflection. Reused ZERO registry, provisioned Topics, existing collector, raw flush receipts and redaction. Corrected stale live registry from 5 to 13 Projects using approved main revision d9235c5 and approved tgs restart; no topic creation. Created local Asteria workspace from existing GitHub repository, logged actual workspace creation to P007 (Telegram ID 19166). Captured/submitted 6500 operational stdout records from the preceding 24h; accepted records are pending raw flush, not delivery PASS. Prepared opt-in continuous stdout adapter in the existing collector; activation awaits exact-SHA approval. README/tree/system docs updated; design delta appended without deleting history. Detailed failure/regression/central-reader verification deferred.
+
+### 2026-10-05 approved existing-collector reflection
+
+- Master explicitly approved the pending Collector update/socket connection request. Selected GitHub Source d5dae0cfd7aa47494b37918bd9a624e690d96a10, PR #26 exact-head CI SUCCESS, remote branch SHA and every extracted collector blob verified before reflection.
+- Preserved existing conversation checkpoint using consistent SQLite backup; atomically imported all 6500 catch-up records into the existing collector state. No existing state file overwritten.
+- Recreated only conversation-collector with the prepared immutable Source mount and Docker socket group 988. Existing state, inbox, Codex sources and residency preserved. No main merge.
+- Minimal activation evidence at 2026-10-05T01:43:01Z: running container, 22 active cursors, 17147 captured records, 6800 HTTP-accepted, 6615 Telegram flush-confirmed (including new continuous records). HTTP acceptance remains pending raw persistence. Backlog continues; these are timestamped observations, not full delivery or coverage claims.
+- TGserver container ID and Topics SHA256 unchanged across the operation. Asteria workspace/Project creation log remains P007 message ID 19166; its translation application is not activated.
+- Documentation gate: README=YES updated; Project tree=NO (structure unchanged from implementation); Design delta=NO (approved existing design activation); System document=NO (contract unchanged); Work report appended. Detailed failure/regression/central-reader checks deferred by Master.
+- Runtime evidence and override: /home/admin1/logs/TGserver/deployments/20261005/. Pending outbox records retained.
+
+
+## 2026-10-07 — PR #26 currentization and operational accuracy
+
+Merged current origin/main normally into the existing feature branch, retaining
+P014 registry/Reader mapping. Reused the existing forwarder and finite catch-up;
+added native severity priority, sample-scoped prefix policy, stream provenance
+and stream-aware identity. Existing queue/receipts and conversation logic remain.
+Updated README/tree/appended design delta/system contract and CI regression hook.
+Local focused Python tests: 8 PASS. Runtime activation of this PR is not approved;
+main merge and deployment remain separate gates. Gateway P014 destination URL
+and Access credentials are missing in current live environment, so real PC→P014
+E2E cannot yet be declared PASS.
