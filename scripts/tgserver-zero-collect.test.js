@@ -111,6 +111,29 @@ test('zero hits distinguish unknown producer from verified absence', async () =>
   assert.equal(evidence.NEGATIVE_EVIDENCE_STATE, 'INCONCLUSIVE_PRODUCER_UNKNOWN');
 });
 
+
+test('workspace identity is preserved in evidence metadata', async () => {
+  const evidence = await collectEvidence({
+    ...base,
+    request: { query: '', project_id: 'P009' },
+    meta: {
+      repo: null,
+      workspace: 'ai-core',
+      identity_type: 'workspace',
+      stream: 'default',
+      project_id: 'P009',
+      mode: 'search',
+      start_offset: 0,
+      purpose: 'workspace reader test',
+    },
+    fetchImpl: pagedFetch(0, healthyMeta),
+  });
+  assert.equal(evidence.repository, null);
+  assert.equal(evidence.workspace, 'ai-core');
+  assert.equal(evidence.identity_type, 'workspace');
+  assert.equal(evidence.project_id, 'P009');
+});
+
 test('failure-like audit search catches internal failures independent of severity', () => {
   assert.equal(failureLike('status=FAIL severity=info'), true);
   assert.equal(failureLike('{"exit_code":9,"status":"done"}'), true);
