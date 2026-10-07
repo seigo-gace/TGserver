@@ -52,3 +52,29 @@ G-ACE Development Platform Wave 1で、Development Activityを既存Runtime Log�
 - `npm ci`: PASS
 - `npm test`: PASS
 - Production deploy / Runtime E2E: `NOT_RUN`。Master Approval Boundaryの外側であり、このChange Unitでは実施しない。
+
+## 2026-10-07｜DevLog producerをGeneric Internal Event APIへ統一
+
+### 変更内容
+- 既存`collector/devlog_producer.py`のdurable SQLite outbox / redactionを再利用する。
+- 旧Generic HMAC ingress署名送信を廃止し、Webhook Gatewayの既存Product-neutral `POST /internal/events`へ送る。
+- Mappingは`eventId=event_id`、`eventType=gace.development.event.v1`、Consumer設定の`sourceId`、固定`destinationId=tgserver-development-events`、`time=occurred_at`、`data=Canonical Event`。
+- Producer側でもCanonical Schema / enum / bound / event_idを検証し、redaction後のEventだけをoutboxへ保存する。
+- Internal API Tokenはraw token envとして受け、ProducerがBearer headerを組み立てる。固定User-Agentを付与し、Python標準User-AgentがCloudflareで拒否された既知回帰を防ぐ。
+- Gateway 202 durable receiptを確認した後だけoutboxをacceptedへ進める。
+
+### 理由
+Wave 1の正しいIntegration AuthorityはWebhook Gateway Issue #13であり、Development専用Gateway CoreやGeneric HMAC専用経路ではなく、既存Generic Internal Event APIを再利用するため。Canonical Logの重複・再送・Secret境界をGatewayのProduct-neutral durable pipelineへ統一する。
+
+### 維持する境界
+- TGserver direct fallbackなし。
+- 任意destination / 任意Gateway path / Secret値をEventへ入れない。
+- Telegram raw authority / Meili rebuildable index / Redis hot stateは変更しない。
+- legacy Server Log forwarderの`/ingest/bulk`移行経路はこのChange Unitで切替えない。
+- Production deploy / Secret injection / live E2Eは別Gate。
+
+### Verification
+- Producer unit regressionをTGS CIへ追加。
+- Gateway側Product-neutral idempotency integrityはPR #20でmainへ反映済み。
+- Gateway側`tgserver-development-events` destinationはPR #21でmainへ反映済み。
+- Runtime E2EはSource Merge後に別途実施する。

@@ -1,25 +1,48 @@
-"""Reusable stdlib producer: immutable redacted SQLite outbox -> Gateway.
+"""Reusable stdlib producer: immutable redacted SQLite outbox -> Generic Internal Event API.
 
 Canonical contract owner: src/ingest/development-event.ts.
 No secrets are written to the outbox. No TGserver direct fallback.
 """
 from __future__ import annotations
+
 import argparse
+import datetime
 import hashlib
-import hmac
 import json
 import os
 import re
 import sqlite3
 import sys
-import time
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
 
 SCHEMA = "gace.development.event.v1"
+GATEWAY_DESTINATION_ID = "tgserver-development-events"
+GATEWAY_EVENT_TYPE = SCHEMA
+GATEWAY_USER_AGENT = "G-ACE-DevLog-Relay/1.0"
+
+EVENT_ID = re.compile(r"^[a-f0-9]{64}$")
+IDENTIFIER = re.compile(r"^[A-Za-z0-9._:/-]{1,160}$")
+REPOSITORY = re.compile(r"^[^/\s]+/[^/\s]+$")
+UTC_RFC3339 = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|\+00:00)$")
+SOURCE_SURFACES = frozenset(("chat", "work", "codex", "cursor", "server_ai", "master_pc", "github_actions", "runtime"))
+EVENT_TYPES = frozenset((
+    "SESSION_START", "MASTER_INSTRUCTION", "FOUND", "FAILED", "BLOCKER", "REPLAN", "MUTATION",
+    "TEST_RESULT", "COMMIT", "PUSH", "PR_UPDATE", "CI_RESULT", "APPROVAL_BOUNDARY", "DEPLOY",
+    "RUNTIME_VERIFY", "SESSION_END", "HANDOFF",
+))
+OUTCOMES = frozenset(("PASS", "FAIL", "BLOCKED", "NOT_RUN", "NOT_VERIFIED", "OBSERVED", "UNKNOWN", "N_A"))
+SEVERITIES = frozenset(("error", "warn", "info", "debug", "trace"))
+ALLOWED_TOP_LEVEL = frozenset((
+    "schema", "event_id", "occurred_at", "source_surface", "session_id", "sequence", "project", "log_domain",
+    "event_type", "severity", "summary", "outcome", "privacy", "parent_event_id", "source_instance", "task_issue",
+    "branch", "commit_sha", "pr_number", "workflow_run_id", "artifact_id", "environment", "evidence", "policy",
+))
+
 SENSITIVE_KEY = re.compile(r"authorization|cookie|password|passwd|secret|token|api[_-]?key|private[_-]?key|credential", re.I)
 FORBIDDEN_KEY = re.compile(r"^(analysis|reasoning|chain[_-]?of[_-]?thought|internal_reasoning)$", re.I)
+
 
 def redact(value):
     if isinstance(value, str):
@@ -39,8 +62,89 @@ def redact(value):
         return result
     return value
 
+
 def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def compute_event_id(event):
+    project = event.get("project") if isinstance(event, dict) else None
+    if not isinstance(project, dict):
+        raise ValueError("INVALID_PROJECT")
+    canonical_id = "\n".join((
+        str(event.get("schema", "")),
+        str(event.get("source_surface", "")),
+        str(project.get("repository", "")),
+        str(project.get("stream", "")),
+        str(event.get("session_id", "")),
+        str(event.get("sequence", "")),
+    ))
+    return hashlib.sha256(canonical_id.encode("utf-8")).hexdigest()
+
+
+def validate_event(event):
+    if not isinstance(event, dict):
+        raise ValueError("INVALID_EVENT_OBJECT")
+    if set(event) - ALLOWED_TOP_LEVEL:
+        raise ValueError("UNKNOWN_EVENT_FIELD")
+    if event.get("schema") != SCHEMA:
+        raise ValueError("INVALID_SCHEMA")
+    event_id = event.get("event_id")
+    if not isinstance(event_id, str) or not EVENT_ID.fullmatch(event_id):
+        raise ValueError("INVALID_EVENT_ID")
+    occurred_at = event.get("occurred_at")
+    if not isinstance(occurred_at, str) or not UTC_RFC3339.fullmatch(occurred_at):
+        raise ValueError("INVALID_OCCURRED_AT")
+    try:
+        datetime.datetime.fromisoformat(occurred_at.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("INVALID_OCCURRED_AT") from exc
+    if event.get("source_surface") not in SOURCE_SURFACES:
+        raise ValueError("INVALID_SOURCE_SURFACE")
+    session_id = event.get("session_id")
+    if not isinstance(session_id, str) or not session_id or "\n" in session_id or "\r" in session_id:
+        raise ValueError("INVALID_SESSION_ID")
+    sequence = event.get("sequence")
+    if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 1:
+        raise ValueError("INVALID_SEQUENCE")
+    project = event.get("project")
+    if not isinstance(project, dict) or set(project) != {"repository", "stream"}:
+        raise ValueError("INVALID_PROJECT")
+    repository = project.get("repository")
+    stream = project.get("stream")
+    if not isinstance(repository, str) or not REPOSITORY.fullmatch(repository):
+        raise ValueError("INVALID_PROJECT_REPOSITORY")
+    if not isinstance(stream, str) or not stream or "\n" in stream or "\r" in stream:
+        raise ValueError("INVALID_PROJECT_STREAM")
+    if event.get("log_domain") != "development":
+        raise ValueError("INVALID_LOG_DOMAIN")
+    if event.get("event_type") not in EVENT_TYPES:
+        raise ValueError("INVALID_EVENT_TYPE")
+    if event.get("severity") not in SEVERITIES:
+        raise ValueError("INVALID_SEVERITY")
+    summary = event.get("summary")
+    if not isinstance(summary, str) or not summary:
+        raise ValueError("SUMMARY_REQUIRED")
+    if len(summary) > 4000:
+        raise ValueError("SUMMARY_TOO_LARGE")
+    if event.get("outcome") not in OUTCOMES:
+        raise ValueError("INVALID_OUTCOME")
+    privacy = event.get("privacy")
+    if not isinstance(privacy, dict) or set(privacy) != {"redacted"} or not isinstance(privacy.get("redacted"), bool):
+        raise ValueError("INVALID_PRIVACY")
+    parent = event.get("parent_event_id")
+    if parent is not None and (not isinstance(parent, str) or not EVENT_ID.fullmatch(parent)):
+        raise ValueError("INVALID_PARENT_EVENT_ID")
+    evidence = event.get("evidence")
+    if evidence is not None and (not isinstance(evidence, list) or len(evidence) > 20):
+        raise ValueError("INVALID_EVIDENCE")
+    policy = event.get("policy")
+    if policy is not None and (not isinstance(policy, dict) or set(policy) - {"kernel_version"}):
+        raise ValueError("INVALID_POLICY")
+    if compute_event_id(event) != event_id:
+        raise ValueError("EVENT_ID_MISMATCH")
+    return event
+
 
 def open_outbox(path: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -52,13 +156,11 @@ def open_outbox(path: Path):
     database.commit()
     return database
 
+
 def enqueue(database, event):
     clean = redact(event)
-    if clean.get("schema") != SCHEMA or not clean.get("event_id") or not clean.get("occurred_at"):
-        raise ValueError("INVALID_EVENT_ID_OR_TIME")
-    if "ingested_at" in clean or "project_id" in clean.get("project", {}):
-        raise ValueError("PRODUCER_AUTHORITY_SPOOF")
-    identity = canonical([clean["project"], clean["source_instance"], clean["event_id"]])
+    validate_event(clean)
+    identity = canonical([clean["project"], clean.get("source_instance"), clean["event_id"]])
     payload = canonical(clean)
     if len(payload.encode("utf-8")) > 900000:
         raise ValueError("DEVELOPMENT_EVENT_TOO_LARGE")
@@ -69,43 +171,85 @@ def enqueue(database, event):
             raise ValueError("EVENT_ID_CONFLICT")
     return identity
 
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
-def flush(database, url, signing_secret, limit=100):
+
+def validate_gateway_url(url):
     parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password or parsed.fragment:
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.path.rstrip("/") != "/internal/events"
+    ):
         raise ValueError("INVALID_GATEWAY_URL")
-    if not signing_secret:
-        raise ValueError("GATEWAY_SIGNATURE_NOT_CONFIGURED")
-    if signing_secret.startswith("base64:"):
-        import base64
-        key = base64.b64decode(signing_secret[7:], validate=True)
-    else:
-        key = signing_secret.encode("utf-8")
-    if len(key) < 32:
-        raise ValueError("GATEWAY_SIGNATURE_CONTRACT_INVALID")
+    return url.rstrip("/")
+
+
+def validate_source_id(source_id):
+    if not isinstance(source_id, str) or not IDENTIFIER.fullmatch(source_id):
+        raise ValueError("INVALID_GATEWAY_SOURCE_ID")
+    return source_id
+
+
+def build_gateway_request(event, source_id):
+    validate_event(event)
+    validate_source_id(source_id)
+    return {
+        "eventId": event["event_id"],
+        "eventType": GATEWAY_EVENT_TYPE,
+        "sourceId": source_id,
+        "destinationId": GATEWAY_DESTINATION_ID,
+        "time": event["occurred_at"],
+        "data": event,
+    }
+
+
+def flush(database, url, token, source_id, limit=100, opener=None):
+    url = validate_gateway_url(url)
+    source_id = validate_source_id(source_id)
+    if not isinstance(token, str) or not token.strip() or token.lower().startswith("bearer "):
+        raise ValueError("GATEWAY_TOKEN_CONTRACT_INVALID")
     count = 0
-    opener = urllib.request.build_opener(NoRedirect)
-    for identity, event_id, payload in database.execute("SELECT identity,event_id,payload FROM devlog_outbox WHERE gateway_accepted=0 ORDER BY rowid LIMIT ?", (limit,)).fetchall():
-        # Fresh transport signature; original event ID, occurrence time and bytes stay fixed.
-        timestamp = str(int(time.time()))
-        body = payload.encode("utf-8")
-        signature = hmac.new(key, timestamp.encode()+b"."+body, hashlib.sha256).hexdigest()
+    client = opener or urllib.request.build_opener(NoRedirect)
+    rows = database.execute(
+        "SELECT identity,event_id,payload FROM devlog_outbox WHERE gateway_accepted=0 ORDER BY rowid LIMIT ?",
+        (limit,),
+    ).fetchall()
+    for identity, event_id, payload in rows:
+        event = json.loads(payload)
+        envelope = build_gateway_request(event, source_id)
+        body = canonical(envelope).encode("utf-8")
         request = urllib.request.Request(url, data=body, method="POST", headers={
-            "Content-Type": "application/json", "x-event-id": event_id,
-            "x-timestamp": timestamp, "x-signature": "sha256="+signature,
-            "x-event-type": "gace.development."+json.loads(payload)["event_type"]})
-        with opener.open(request, timeout=30) as response:
-            result = json.loads(response.read(65536))
-            if response.status != 202 or result.get("ok") is not True or not (
-                result.get("spooled") is True or (isinstance(result.get("eventId"), str) and result.get("eventId"))):
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + token,
+            "User-Agent": GATEWAY_USER_AGENT,
+        })
+        with client.open(request, timeout=30) as response:
+            response_body = response.read(65536)
+            result = json.loads(response_body)
+            duplicate = result.get("duplicate")
+            deliveries = result.get("deliveries")
+            if (
+                response.status != 202
+                or result.get("ok") is not True
+                or not isinstance(duplicate, bool)
+                or not isinstance(deliveries, int)
+                or deliveries < 0
+                or (not duplicate and deliveries < 1)
+            ):
                 raise RuntimeError("INVALID_GATEWAY_DURABLE_RECEIPT")
         with database:
             database.execute("UPDATE devlog_outbox SET gateway_accepted=1 WHERE identity=?", (identity,))
         count += 1
     return count
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -118,10 +262,16 @@ def main():
         if args.input:
             enqueue(database, json.loads(args.input.read_text(encoding="utf-8")))
         if not args.enqueue_only:
-            count = flush(database, os.environ["DEVLOG_GATEWAY_URL"], os.environ["DEVLOG_HMAC_SECRET"])
+            count = flush(
+                database,
+                os.environ["DEVLOG_GATEWAY_URL"],
+                os.environ["DEVLOG_GATEWAY_TOKEN"],
+                os.environ["DEVLOG_GATEWAY_SOURCE_ID"],
+            )
             print(f"GATEWAY_DURABLE_ACCEPTED={count}")
     finally:
         database.close()
+
 
 if __name__ == "__main__":
     try:
