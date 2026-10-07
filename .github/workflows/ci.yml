@@ -22,3 +22,5 @@ jobs:
           python-version: "3.12"
       - run: python -m unittest discover -s collector -p test_server_log_forwarder.py -v
       - run: python -m unittest discover -s collector -p test_devlog_producer.py -v
+      - run: bash -n scripts/canonical-devlog-runtime-readback.sh scripts/canonical-devlog-runtime-activate.sh
+      - run: python -m py_compile scripts/tgs-runtime-state-reconcile-readback.py
