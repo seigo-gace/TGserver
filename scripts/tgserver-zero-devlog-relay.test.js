@@ -67,10 +67,13 @@ test('requires explicit stream for multi-stream repositories', () => {
   assert.equal(parseComment(githubEvent({...value,stream:'runtime'}),projectMap).project.stream,'runtime');
 });
 
-test('rejects non-owner and pull request comments', () => {
+test('accepts ChatGPT connector and rejects untrusted or pull request comments', () => {
+  const connector = githubEvent();
+  connector.comment.user.login='chatgpt-codex-connector[bot]';
+  assert.equal(parseComment(connector,projectMap).source_surface,'chat');
   const nonOwner = githubEvent();
   nonOwner.comment.user.login='other';
-  assert.throws(()=>parseComment(nonOwner,projectMap),/OWNER_ONLY/);
+  assert.throws(()=>parseComment(nonOwner,projectMap),/TRUSTED_ACTOR_REQUIRED/);
   const pr = githubEvent();
   pr.issue.pull_request={url:'x'};
   assert.throws(()=>parseComment(pr,projectMap),/PULL_REQUEST_COMMENT_REJECTED/);
