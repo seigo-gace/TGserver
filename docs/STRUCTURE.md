@@ -119,7 +119,10 @@ GitHub BridgeはCore Runtimeへ新しいSearch APIやSecret配布経路を追加
 - `event_id`はCanonical 6行SHA-256 Profileを検証し、Redis hot stateで第一Idempotency Keyとして扱う。
 - `event_id=done`はTelegram raw delivery成功後だけ確定する。配送失敗時はclaimを解放してRetry可能にする。
 - legacy `POST /ingest` / `POST /ingest/bulk`のnon-blocking delivery semanticsは変更しない。
-- Webhook Gateway / DevLog Relay / Production routingは本Moduleの責務外。
+- Webhook Gateway Product Coreは本Moduleの責務外。Producerは既存Generic Internal Event APIだけを利用する。
+- `collector/devlog_producer.py`はCanonical validation/redaction、durable SQLite outbox、固定`tgserver-development-events` mapping、202 receipt確認だけを所有する。
+- Producerは任意destination / 任意URL path / TGserver direct fallbackを受けない。
+- Production routing / Secret injection / DeployはSourceとは別Runtime Gate。
 
 ## TGserver ZERO Bridge禁止境界
 
