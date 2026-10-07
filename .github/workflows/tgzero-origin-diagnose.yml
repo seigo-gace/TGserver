@@ -27,27 +27,14 @@ jobs:
           test -n "${CF_ACCESS_CLIENT_ID:-}"
           test -n "${CF_ACCESS_CLIENT_SECRET:-}"
           base="${LEGACY_TGSERVER_URL%/}"
-          code="$(curl -sS --max-time 20 -D /tmp/headers.txt -o /tmp/body.txt -w '%{http_code}'             -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID"             -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET"             "$base/health" || true)"
+          code="$(curl -sS --max-time 20 -D /tmp/headers.txt -o /tmp/body.txt -w '%{http_code}' -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" "$base/health" || true)"
           echo "HEALTH_HTTP=$code"
-          echo "HEADER_SERVER=$(awk 'BEGIN{IGNORECASE=1} /^server:/{sub(/^[^:]+:[[:space:]]*/, ""); gsub(/\r/,""); print; exit}' /tmp/headers.txt | head -c 120)"
+          server="$(grep -i '^server:' /tmp/headers.txt | head -n1 | cut -d: -f2- | tr -d '\\r' | xargs | head -c 120 || true)"
+          cache="$(grep -i '^cf-cache-status:' /tmp/headers.txt | head -n1 | cut -d: -f2- | tr -d '\\r' | xargs | head -c 80 || true)"
+          ctype="$(grep -i '^content-type:' /tmp/headers.txt | head -n1 | cut -d: -f2- | tr -d '\\r' | xargs | head -c 120 || true)"
+          echo "HEADER_SERVER=$server"
           echo "HEADER_CF_RAY_PRESENT=$(grep -qi '^cf-ray:' /tmp/headers.txt && echo YES || echo NO)"
-          echo "HEADER_CF_CACHE_STATUS=$(awk 'BEGIN{IGNORECASE=1} /^cf-cache-status:/{sub(/^[^:]+:[[:space:]]*/, ""); gsub(/\r/,""); print; exit}' /tmp/headers.txt | head -c 80)"
-          echo "CONTENT_TYPE=$(awk 'BEGIN{IGNORECASE=1} /^content-type:/{sub(/^[^:]+:[[:space:]]*/, ""); gsub(/\r/,""); print; exit}' /tmp/headers.txt | head -c 120)"
-          python3 - <<'PY'
-from pathlib import Path
-s=Path('/tmp/body.txt').read_text('utf-8', errors='replace')[:2000]
-low=s.lower()
-if 'bad gateway' in low:
-    kind='BAD_GATEWAY'
-elif 'cloudflare' in low:
-    kind='CLOUDFLARE_BODY'
-elif '"ok"' in low or "'ok'" in low:
-    kind='JSON_LIKE'
-elif not s.strip():
-    kind='EMPTY'
-else:
-    kind='OTHER'
-print('BODY_KIND='+kind)
-print('BODY_BYTES='+str(len(Path('/tmp/body.txt').read_bytes())))
-PY
+          echo "HEADER_CF_CACHE_STATUS=$cache"
+          echo "CONTENT_TYPE=$ctype"
+          python3 -c "from pathlib import Path; p=Path('/tmp/body.txt'); s=p.read_text('utf-8',errors='replace')[:2000].lower(); kind='BAD_GATEWAY' if 'bad gateway' in s else ('CLOUDFLARE_BODY' if 'cloudflare' in s else ('JSON_LIKE' if '\"ok\"' in s else ('EMPTY' if not s.strip() else 'OTHER'))); print('BODY_KIND='+kind); print('BODY_BYTES='+str(len(p.read_bytes())))"
           test "$code" = "200"
