@@ -8,7 +8,6 @@ TGS_LIVE_EXPECTED='6f1cfcaf6d138cf74c8260e56c139446ccc445e1'
 GW_LIVE_EXPECTED='224da6f8899d3bffcde527193e9d7fe999c9f17e'
 TGS_TARGET='332dd43c9c7a047292fcb90d6ad926befb664bea'
 GW_TARGET='1041c24ab08795a7d94d5fd69714a0be137cf2f9'
-NETWORK='gace-internal'
 BACKUP=''
 
 out() { printf '%s\n' "$1"; }
@@ -75,7 +74,6 @@ out 'ACTION=CANONICAL_DEVLOG_RUNTIME_ACTIVATE_AND_E2E'
 command -v docker >/dev/null 2>&1 || fail 'DOCKER_MISSING'
 docker compose version >/dev/null 2>&1 || fail 'DOCKER_COMPOSE_MISSING'
 command -v openssl >/dev/null 2>&1 || fail 'OPENSSL_MISSING'
-docker network inspect "$NETWORK" >/dev/null 2>&1 || fail 'GACE_INTERNAL_NETWORK_MISSING'
 
 TGS_HEAD="$(git -C "$TGS_ROOT" rev-parse HEAD)"
 GW_HEAD="$(git -C "$GW_ROOT" rev-parse HEAD)"
