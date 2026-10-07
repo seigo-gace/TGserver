@@ -100,7 +100,13 @@ GW_BULK_URL="$(read_env "$GW_ROOT/.env" DEST_TGSERVER_ZERO_BULK_URL || true)"
 GW_INTERNAL_TOKEN="$(read_env "$GW_ROOT/.env" INTERNAL_EVENT_API_TOKEN || true)"
 GW_CF_ID="$(read_env "$GW_ROOT/.env" DEST_TGSERVER_ZERO_CF_ACCESS_CLIENT_ID || true)"
 GW_CF_SECRET="$(read_env "$GW_ROOT/.env" DEST_TGSERVER_ZERO_CF_ACCESS_CLIENT_SECRET || true)"
-[ -n "$GW_BULK_URL" ] || fail 'GATEWAY_ZERO_BULK_URL_MISSING'
+if [ -z "$GW_BULK_URL" ]; then
+  command -v gh >/dev/null 2>&1 || fail 'GATEWAY_ZERO_URL_GH_MISSING'
+  ZERO_BASE="$(gh variable get LEGACY_TGSERVER_URL --repo seigo-gace/TGserver 2>/dev/null || true)"
+  [ -n "$ZERO_BASE" ] || fail 'GATEWAY_ZERO_URL_VARIABLE_UNAVAILABLE'
+  GW_BULK_URL="${ZERO_BASE%/}/ingest/bulk"
+  unset ZERO_BASE
+fi
 [ -n "$GW_INTERNAL_TOKEN" ] || fail 'GATEWAY_INTERNAL_TOKEN_MISSING'
 [ -n "$GW_CF_ID" ] || fail 'GATEWAY_CF_ACCESS_ID_MISSING'
 [ -n "$GW_CF_SECRET" ] || fail 'GATEWAY_CF_ACCESS_SECRET_MISSING'
@@ -155,6 +161,7 @@ def set_key(path,key,value):
     path.write_text('\n'.join(out)+'\n',encoding='utf-8')
 
 set_key(tgs,'TGS_DEVELOPMENT_EVENT_AUTHORIZATION',bearer)
+set_key(gw,'DEST_TGSERVER_ZERO_BULK_URL',bulk)
 set_key(gw,'DEST_TGSERVER_DEVELOPMENT_EVENTS_URL',dev_url)
 set_key(gw,'DEST_TGSERVER_DEVELOPMENT_EVENT_AUTHORIZATION',bearer)
 PY
