@@ -23,6 +23,7 @@ tgs/
 │   ├── STRUCTURE.md
 │   ├── DOC_INDEX.md
 │   ├── DESIGN_DECISIONS.md
+│   ├── DESIGN_DELTA.md
 │   ├── WORK_REPORT.md
 │   ├── SPEC_v1.5.md
 │   ├── TGSERVER_ZERO_PROJECT_INTEGRATION.md
@@ -47,6 +48,8 @@ tgs/
 │   │   ├── router.ts
 │   │   ├── batcher.ts
 │   │   ├── indexer.ts
+│   │   ├── development-event.ts
+│   │   ├── development-event.test.ts
 │   │   └── pipeline.ts
 │   ├── storage/
 │   │   └── registry.ts
@@ -71,10 +74,13 @@ tgs/
 Core Runtime:
 
 ```text
-api -> pipeline -> {sanitizer, receipts, classifier, router, batcher, indexer}
+api -> development-event -> pipeline -> {sanitizer, receipts, classifier, router, batcher, indexer}
+development-event -> {.github/tgserver-zero-project-map.json, redis hot state}
 batcher -> ratelimiter -> telegram/client
 all core modules -> types.ts
 ```
+
+Legacy Runtime Logは従来どおり`api -> pipeline`へ直接入り、`development-event`を通らない。Canonical Development EventだけがValidation / Mapping / event_id制御後に既存Pipelineへ変換される。
 
 TGserver ZERO GitHub Bridge:
 
@@ -94,15 +100,26 @@ GitHub BridgeはCore Runtimeへ新しいSearch APIやSecret配布経路を追加
 | Module | 責務 | 触ってよい外部 |
 |---|---|---|
 | sanitizer | ingest形式検証 | なし |
-| receipts | dedup | fs, perf |
+| receipts | legacy hash dedup / raw保存確認後mark | fs, perf |
 | classifier | severity分類 | なし |
 | router | 宛先解決 | registry, state |
 | batcher | 束ね+flush | ratelimiter |
 | ratelimiter | 流量制御+429 | telegram/client |
 | indexer | Meili索引 | meilisearch |
-| pipeline | ingest統合・順序 | 上記全部 |
+| `development-event` | Canonical Development Event v1検証 / Repository+stream中央Mapping / event_id idempotency / legacy input変換 | project map, Redis hot state, pipeline |
+| pipeline | ingest統合・順序。legacyはnon-blocking、Canonical laneから要求された時だけraw delivery完了を待つ | 上記Core Module |
 | `tgserver-zero-bridge.js` | GitHub Issue request検証 / Project map解決 / search result sanitization | local JSON files only |
 | `tgserver-zero-search.yml` | Owner-only GitHub trigger / Cloudflare Access経由read-only検索 / Artifact化 | GitHub Actions, existing TGserver ZERO API |
+
+## Canonical Development Event internal ingress境界
+
+- Endpointは`POST /internal/development/events`。TGserver本体のlocalhost bindを変更せず、新しい公開Log APIとして扱わない。
+- Producerから`project_id`を受けず、`.github/tgserver-zero-project-map.json`を中央Mapping正本として使用する。
+- Mapping解決後、`storage-registry.json`との不一致をfail-closedで拒否する。
+- `event_id`はCanonical 6行SHA-256 Profileを検証し、Redis hot stateで第一Idempotency Keyとして扱う。
+- `event_id=done`はTelegram raw delivery成功後だけ確定する。配送失敗時はclaimを解放してRetry可能にする。
+- legacy `POST /ingest` / `POST /ingest/bulk`のnon-blocking delivery semanticsは変更しない。
+- Webhook Gateway / DevLog Relay / Production routingは本Moduleの責務外。
 
 ## TGserver ZERO Bridge禁止境界
 
