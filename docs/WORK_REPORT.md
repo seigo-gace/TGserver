@@ -131,3 +131,11 @@ E2E cannot yet be declared PASS.
 - **維持:** legacy `/ingest` / `/ingest/bulk` non-blocking semantics、Telegram raw authority、Meili rebuildable index、P014 Registry/Reader、既存User Storage Lane。
 - **Runtime:** Production deploy / Secret投入 / Provider mutation / live E2Eは未実行。Source/CIとRuntimeを分離する。
 - **次:** clean branch CI → Fresh review → Current main反映可否判断 → Webhook Gateway / DevLog Relay / Runtime E2Eの次Change Unit。
+
+## 2026-10-07 — DevLog producer Internal Event API currentization
+
+- **作業内容:** 既存`collector/devlog_producer.py`のSQLite durable outbox/redactionを保持し、旧Generic HMAC送信をGateway Generic Internal Event APIへcurrentize。
+- **固定Mapping:** `eventId=event_id` / `eventType=gace.development.event.v1` / Consumer設定`sourceId` / `destinationId=tgserver-development-events` / `time=occurred_at` / `data=Canonical Event`。
+- **安全境界:** producer-side Canonical validation、fixed Gateway path、fixed destination、Bearer token、fixed User-Agent、202 durable receipt確認、TGserver direct fallbackなし。
+- **Test:** `collector/test_devlog_producer.py`を追加しTGS CIへ組込み。
+- **Runtime:** Gateway/TGserver Sourceはmain反映済みだが、Producer runtime config / Secret injection / live Canonical E2Eは未実行。
