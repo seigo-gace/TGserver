@@ -273,3 +273,71 @@ PROJECT_DOCS=UPDATED
 ```
 
 未確認項目は`NOT_VERIFIED`を維持します。
+
+
+---
+
+# 9. GPT CHAT Canonical Development Log Relay
+
+GPTアプリのCHAT側で発生する開発上の可視Checkpointは、TGserver Issue Commentを入口として既存Canonical Development Event laneへ送る。
+
+```text
+GPT CHAT
+  -> owner-only [DEVLOG] Issue Comment
+  -> .github/workflows/tgserver-zero-devlog-relay.yml
+  -> scripts/tgserver-zero-devlog-relay.js
+  -> gace.development.event.v1
+  -> collector/devlog_producer.py
+  -> Webhook Gateway POST /internal/events
+  -> destination tgserver-development-events
+  -> TGserver /internal/development/events
+  -> Telegram raw + Meilisearch
+  -> TGserver ZERO Reader
+```
+
+## CHAT側で保存するもの
+
+- Masterの開発指示: `MASTER_INSTRUCTION`
+- CHATが確認した事実: `FOUND`
+- Blocker / Failure: `BLOCKER` / `FAILED`
+- 方針変更: `REPLAN`
+- Source / Runtime変更: `MUTATION`
+- Test / CI結果: `TEST_RESULT` / `CI_RESULT`
+- Commit / Push / PR更新
+- Approval boundary
+- Deploy / Runtime verification
+- Handoff / Session checkpoint
+
+`summary`にはユーザーとアシスタントが実際に見られる開発上必要な内容だけを入れる。Private chain-of-thought、内部reasoning、生のtool dump、Secret、Cookie、Credentialは送らない。
+
+## Issue Comment contract
+
+先頭を必ず `[DEVLOG]` にし、その後をJSON objectにする。
+
+```json
+{
+  "kind": "gace-chat-devlog",
+  "occurred_at": "2026-10-08T01:00:00Z",
+  "session_id": "chat-gace-20261008",
+  "sequence": 1,
+  "repo": "G-ACE-inc/server-core",
+  "stream": "default",
+  "event_type": "MUTATION",
+  "severity": "info",
+  "summary": "observable development checkpoint",
+  "outcome": "PASS",
+  "evidence": ["https://github.com/G-ACE-inc/server-core/issues/10"],
+  "privacy": {
+    "redacted": true,
+    "contains_internal_reasoning": false
+  }
+}
+```
+
+RelayがCanonical `event_id`を6項目Profileから生成するため、CHAT入力から`event_id`や`project_id`を受けない。同じsession / sequence / repository / streamをRetryした場合は同じevent_idになる。
+
+Project routingは既存`.github/tgserver-zero-project-map.json`を使い、任意Project ID・任意URL・任意Commandを受けない。
+
+## State boundary
+
+Source/CI PASS、Gateway durable receipt、TGserver raw delivery、Meili search/readbackは別状態として扱う。Workflow successだけでTGserver searchable PASSへ昇格しない。最終E2Eは同じevent_idをTGserver ZERO Readerで検索し、Telegram correlation / index evidenceまで確認する。
