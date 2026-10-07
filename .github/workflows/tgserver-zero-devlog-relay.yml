@@ -1,0 +1,115 @@
+name: TGserver ZERO CHAT Canonical DevLog Relay
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: tgserver-zero-chat-devlog-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  relay:
+    if: >-
+      github.event.issue.pull_request == null &&
+      github.event.comment.user.login == github.repository_owner &&
+      startsWith(github.event.comment.body, '[DEVLOG]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      DEVLOG_GATEWAY_URL: ${{ vars.DEVLOG_GATEWAY_URL }}
+      DEVLOG_GATEWAY_TOKEN: ${{ secrets.DEVLOG_GATEWAY_TOKEN }}
+      DEVLOG_GATEWAY_SOURCE_ID: gace-devlog-relay
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build fail-closed canonical CHAT event
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/tgserver-zero-devlog-relay.js request             .github/tgserver-zero-project-map.json             "$GITHUB_EVENT_PATH"             chat-development-event.json             chat-development-event-meta.json
+
+      - name: Verify canonical Gateway configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${DEVLOG_GATEWAY_URL:-}" || { echo 'DEVLOG_GATEWAY_URL_CONFIGURED=FALSE'; exit 21; }
+          test -n "${DEVLOG_GATEWAY_TOKEN:-}" || { echo 'DEVLOG_GATEWAY_TOKEN_CONFIGURED=FALSE'; exit 22; }
+          test "${DEVLOG_GATEWAY_SOURCE_ID:-}" = "gace-devlog-relay" || { echo 'DEVLOG_GATEWAY_SOURCE_ID_INVALID'; exit 23; }
+          echo 'DEVLOG_GATEWAY_URL_CONFIGURED=TRUE'
+          echo 'DEVLOG_GATEWAY_TOKEN_CONFIGURED=TRUE'
+          echo 'DEVLOG_GATEWAY_SOURCE_ID=gace-devlog-relay'
+
+      - name: Send through existing Canonical DevLog producer
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 collector/devlog_producer.py             --outbox "$RUNNER_TEMP/chat-devlog-outbox.sqlite"             --input chat-development-event.json
+          rm -f chat-development-event.json
+
+      - name: Upload bounded relay evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: tgserver-chat-devlog-${{ github.run_id }}
+          path: chat-development-event-meta.json
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Comment durable Gateway receipt
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const meta = JSON.parse(fs.readFileSync('chat-development-event-meta.json','utf8'));
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const lines = [
+              'TGserver CHAT Canonical Development Event accepted by the durable Gateway.',
+              '',
+              `- event_id: ${meta.event_id}`,
+              `- repository: ${meta.repository}`,
+              `- stream: ${meta.stream}`,
+              `- session_id: ${meta.session_id}`,
+              `- sequence: ${meta.sequence}`,
+              `- event_type: ${meta.event_type}`,
+              `- outcome: ${meta.outcome}`,
+              `- artifact: tgserver-chat-devlog-${context.runId}`,
+              `- workflow run: ${runUrl}`,
+              '- downstream TGserver raw/search verification: separate readback',
+            ];
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: lines.join('\n'),
+            });
+
+      - name: Comment failure without echoing payload
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `TGserver CHAT Canonical Development Event relay failed closed. Payload and secrets were not echoed.\n\nWorkflow run: ${runUrl}`,
+            });
+
+      - name: Relay identity
+        if: always()
+        shell: bash
+        run: |
+          echo 'SOURCE_SURFACE=chat'
+          echo 'SCHEMA=gace.development.event.v1'
+          echo 'PRODUCER=collector/devlog_producer.py'
+          echo 'GATEWAY_API=POST_/internal/events'
+          echo 'DESTINATION=tgserver-development-events'
+          echo 'TGSERVER_DIRECT_FALLBACK=NONE'
+          echo 'INTERNAL_REASONING_CAPTURE=FORBIDDEN'
+          echo 'ARBITRARY_COMMAND=NONE'
