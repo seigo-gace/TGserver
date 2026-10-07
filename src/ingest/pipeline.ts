@@ -9,6 +9,10 @@ import type { LogBatcher } from "./batcher";
 import type { LogIndexer } from "./indexer";
 import { isTgserverSelfLog, TgserverSelfLogger } from "../runtime/self-log";
 
+export interface IngestOptions {
+  requireRawDelivery?: boolean;
+}
+
 export class IngestPipeline {
   private readonly selfLog: TgserverSelfLogger;
 
@@ -30,7 +34,7 @@ export class IngestPipeline {
     };
   }
 
-  async ingest(raw: unknown): Promise<IngestResult> {
+  async ingest(raw: unknown, options: IngestOptions = {}): Promise<IngestResult> {
     const s = sanitize(raw);
     if (!s.ok) return { status: "rejected", reason: s.error };
     const entry = classify(s.entry);
@@ -59,10 +63,10 @@ export class IngestPipeline {
       if (!selfEntry) this.selfLog.warn("indexer_failed", { sourceProjectId: entry.project_id });
     });
 
-    // Telegram delivery remains non-blocking for legacy compatibility.
     let dest;
-    try { dest = this.router.resolve(entry.project_id, entry.severity); }
-    catch (e) {
+    try {
+      dest = this.router.resolve(entry.project_id, entry.severity);
+    } catch (e) {
       if (e instanceof RouterError) {
         console.warn(`[pipeline] routing skipped (${e.code}): ${e.message}`);
         if (!selfEntry) {
@@ -71,14 +75,30 @@ export class IngestPipeline {
             code: e.code,
           });
         }
+        if (options.requireRawDelivery) {
+          return { status: "rejected", reason: `${e.code}: ${e.message}` };
+        }
         return { status: "accepted", hash };
       }
       throw e;
     }
-    void this.batcher.add(entry, dest).catch((err) => {
-      console.warn(`[pipeline] telegram delivery failed (non-blocking): ${err}`);
-      if (!selfEntry) this.selfLog.error("telegram_delivery_failed", { sourceProjectId: entry.project_id });
-    });
+
+    const delivery = this.batcher.add(entry, dest);
+    if (options.requireRawDelivery) {
+      try {
+        await delivery;
+      } catch (err) {
+        console.warn(`[pipeline] telegram delivery failed (required): ${err}`);
+        if (!selfEntry) this.selfLog.error("telegram_delivery_failed", { sourceProjectId: entry.project_id });
+        throw err;
+      }
+    } else {
+      // Telegram delivery remains non-blocking for legacy compatibility.
+      void delivery.catch((err) => {
+        console.warn(`[pipeline] telegram delivery failed (non-blocking): ${err}`);
+        if (!selfEntry) this.selfLog.error("telegram_delivery_failed", { sourceProjectId: entry.project_id });
+      });
+    }
 
     if (!selfEntry) this.selfLog.info("ingest_accepted", { sourceProjectId: entry.project_id });
     return { status: "accepted", hash };
