@@ -79,6 +79,56 @@ test('collects more than one page and reports full query completeness', async ()
   assert.equal(evidence.INDEX_COVERAGE_STATE, 'FULL_INDEX_COVERAGE_NOT_PROVEN');
 });
 
+test('time range is post-filtered without sending unsupported string comparison to Meilisearch v1.7', async () => {
+  const searchRequests = [];
+  const fetchImpl = async (url, options = {}) => {
+    if (url.endsWith('/health')) return response({ status: 'ok' });
+    const request = JSON.parse(options.body || '{}');
+    searchRequests.push(request);
+    return response({
+      hits: [
+        { id: 'a', project_id: 'P004', timestamp: '2026-10-04T00:00:00.000Z', message: 'a' },
+        { id: 'b', project_id: 'P004', timestamp: '2026-10-04T01:00:00.000Z', message: 'b' },
+        { id: 'c', project_id: 'P004', event_timestamp: '2026-10-04T02:00:00.000Z', timestamp: '2026-10-04T02:00:00.000Z', message: 'c' },
+      ],
+      estimatedTotalHits: 3,
+      tgserver_zero: healthyMeta,
+    });
+  };
+  const evidence = await collectEvidence({
+    ...base,
+    request: {
+      ...base.request,
+      from: '2026-10-04T01:00:00.000Z',
+      to: '2026-10-04T02:00:00.000Z',
+    },
+    fetchImpl,
+  });
+  assert.equal(searchRequests.length, 1);
+  assert.equal('from' in searchRequests[0], false);
+  assert.equal('to' in searchRequests[0], false);
+  assert.equal(evidence.RETURNED_COUNT, 2);
+  assert.equal(evidence.ESTIMATED_TOTAL, 2);
+  assert.equal(evidence.ESTIMATED_TOTAL_KIND, 'EXACT_POST_FILTER_COUNT');
+  assert.equal(evidence.COMPLETE, true);
+  assert.deepEqual(evidence.hits.map((hit) => hit.id), ['b', 'c']);
+});
+
+test('invalid time range fails closed before search', async () => {
+  await assert.rejects(
+    collectEvidence({
+      ...base,
+      request: {
+        ...base.request,
+        from: '2026-10-05T00:00:00Z',
+        to: '2026-10-04T00:00:00Z',
+      },
+      fetchImpl: pagedFetch(1, healthyMeta),
+    }),
+    /SEARCH_TIME_RANGE_INVALID/,
+  );
+});
+
 test('safe bounds can never be reported as full completion', async () => {
   const total = MAX_RECORDS + 500;
   const evidence = await collectEvidence({ ...base, fetchImpl: pagedFetch(total, healthyMeta) });
