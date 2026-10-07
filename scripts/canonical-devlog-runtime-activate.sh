@@ -13,13 +13,17 @@ BACKUP=''
 
 out() { printf '%s\n' "$1"; }
 fail() {
+  local message="$1"
+  trap - ERR
   out 'VERIFY=FAIL'
-  out "ERROR=$1"
-  [ -n "$BACKUP" ] && out "BACKUP_DIR=$BACKUP"
+  out "ERROR=$message"
+  if [ -n "$BACKUP" ]; then out "BACKUP_DIR=$BACKUP"; fi
   out 'SECRET_VALUE_EXPOSED=NO'
   out '========== GACE_RESULT_END =========='
   exit 1
 }
+
+trap 'fail "UNEXPECTED_ERROR_LINE_$LINENO"' ERR
 
 read_env() {
   python3 - "$1" "$2" <<'PY'
@@ -51,6 +55,12 @@ wait_http_200() {
 
 route_code() {
   curl -sS -o /dev/null --max-time 5 -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data '{}' "$1" 2>/dev/null || true
+}
+
+container_env_has() {
+  local id="$1" key="$2"
+  [ -n "$id" ] || return 1
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$id" 2>/dev/null | grep -Eq "^$key=.+$"
 }
 
 out '========== GACE_RESULT_BEGIN =========='
@@ -151,7 +161,7 @@ set_key(gw,'DEST_TGSERVER_DEVELOPMENT_EVENTS_URL',dev_url)
 set_key(gw,'DEST_TGSERVER_DEVELOPMENT_EVENT_AUTHORIZATION',bearer)
 PY
 chmod 600 "$TGS_ROOT/.env" "$GW_ROOT/.env"
-unset TOKEN BEARER GW_CF_ID GW_CF_SECRET
+unset TOKEN BEARER GW_CF_ID GW_CF_SECRET GW_INTERNAL_TOKEN GW_BULK_URL
 
 (cd "$TGS_ROOT" && docker compose config --quiet) || fail 'TGS_COMPOSE_CONFIG_FAILED'
 (cd "$GW_ROOT" && docker compose config --quiet) || fail 'GATEWAY_COMPOSE_CONFIG_FAILED'
@@ -172,8 +182,17 @@ wait_http_200 'http://127.0.0.1:7373/healthz' || fail 'GATEWAY_POST_HEALTH_FAILE
 GW_ROUTE="$(route_code 'http://127.0.0.1:7373/internal/events')"
 [ "$GW_ROUTE" = '401' ] || fail "GATEWAY_INTERNAL_ROUTE_UNEXPECTED=$GW_ROUTE"
 
-GW_WORKER_ID="$(docker ps --filter 'label=com.docker.compose.service=worker' --format '{{.ID}}' | head -n1)"
+TGS_CONTAINER_ID="$(docker ps --filter 'label=com.docker.compose.project=TGserver' --filter 'label=com.docker.compose.service=tgs' --format '{{.ID}}' | head -n1)"
+if [ -z "$TGS_CONTAINER_ID" ]; then
+  TGS_CONTAINER_ID="$(docker ps --filter 'label=com.docker.compose.service=tgs' --format '{{.ID}}' | head -n1)"
+fi
+[ -n "$TGS_CONTAINER_ID" ] || fail 'TGS_CONTAINER_NOT_FOUND'
+container_env_has "$TGS_CONTAINER_ID" TGS_DEVELOPMENT_EVENT_AUTHORIZATION || fail 'TGS_DEV_EVENT_AUTH_NOT_IN_CONTAINER'
+
+GW_WORKER_ID="$(docker ps --filter 'label=com.docker.compose.project=webhook-gateway' --filter 'label=com.docker.compose.service=worker' --format '{{.ID}}' | head -n1)"
 [ -n "$GW_WORKER_ID" ] || fail 'GATEWAY_WORKER_NOT_FOUND'
+container_env_has "$GW_WORKER_ID" DEST_TGSERVER_DEVELOPMENT_EVENTS_URL || fail 'GATEWAY_DEV_EVENT_URL_NOT_IN_CONTAINER'
+container_env_has "$GW_WORKER_ID" DEST_TGSERVER_DEVELOPMENT_EVENT_AUTHORIZATION || fail 'GATEWAY_DEV_EVENT_AUTH_NOT_IN_CONTAINER'
 DEST_STATE="$(docker exec "$GW_WORKER_ID" node -e "const fs=require('fs');const j=JSON.parse(fs.readFileSync('/app/config/webhooks.json','utf8'));process.stdout.write(j.destinations.some(x=>x.id==='tgserver-development-events')?'PRESENT':'MISSING')" 2>/dev/null || true)"
 [ "$DEST_STATE" = 'PRESENT' ] || fail 'GATEWAY_DESTINATION_MISSING'
 out 'GATEWAY_RUNTIME=PASS'
