@@ -5,11 +5,13 @@ set -o pipefail
 PROJECT='G-ACE Development Platform'
 EXPECTED_TGS='332dd43c9c7a047292fcb90d6ad926befb664bea'
 EXPECTED_GATEWAY='1041c24ab08795a7d94d5fd69714a0be137cf2f9'
-TGS_CONTAINER='tgserver-tgs-1'
-GW_API='webhook-gateway-api-1'
-GW_WORKER='webhook-gateway-worker-1'
+container_for_service() {
+  docker ps --filter "label=com.docker.compose.service=$1" --format '{{.ID}}' 2>/dev/null | head -n1
+}
 
-exists_container() { docker inspect "$1" >/dev/null 2>&1; }
+exists_container() {
+  [ -n "$1" ] && docker inspect "$1" >/dev/null 2>&1
+}
 
 working_dir() {
   if ! exists_container "$1"; then printf 'UNKNOWN'; return 0; fi
@@ -56,6 +58,10 @@ http_code() {
 printf '%s\n' '========== GACE_RESULT_BEGIN =========='
 printf 'PROJECT=%s\n' "$PROJECT"
 printf 'ACTION=CANONICAL_DEVLOG_RUNTIME_READBACK\n'
+
+TGS_CONTAINER="$(container_for_service tgs)"
+GW_API="$(container_for_service api)"
+GW_WORKER="$(container_for_service worker)"
 
 tgs_root="$(working_dir "$TGS_CONTAINER")"
 gw_root="$(working_dir "$GW_WORKER")"
