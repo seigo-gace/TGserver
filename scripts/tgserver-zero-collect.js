@@ -26,6 +26,37 @@ function hitKey(hit, fallback) {
   return typeof hit?.id === 'string' && hit.id ? hit.id : fallback;
 }
 
+function parseIsoBound(value, label) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string') throw new Error(`${label}_INVALID`);
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) throw new Error(`${label}_INVALID`);
+  return parsed;
+}
+
+function buildTimePostFilter(from, to) {
+  const fromMs = parseIsoBound(from, 'SEARCH_FROM');
+  const toMs = parseIsoBound(to, 'SEARCH_TO');
+  if (fromMs === null && toMs === null) return null;
+  if (fromMs !== null && toMs !== null && fromMs > toMs) throw new Error('SEARCH_TIME_RANGE_INVALID');
+  return (hit) => {
+    const raw = typeof hit?.event_timestamp === 'string'
+      ? hit.event_timestamp
+      : typeof hit?.timestamp === 'string' ? hit.timestamp : '';
+    const value = Date.parse(raw);
+    if (Number.isNaN(value)) return false;
+    if (fromMs !== null && value < fromMs) return false;
+    if (toMs !== null && value > toMs) return false;
+    return true;
+  };
+}
+
+function combinePostFilters(...filters) {
+  const active = filters.filter((filter) => typeof filter === 'function');
+  if (active.length === 0) return null;
+  return (hit) => active.every((filter) => filter(hit));
+}
+
 function normalizeHit(hit) {
   const messageIds = Array.isArray(hit?.telegram_message_ids)
     ? hit.telegram_message_ids.filter((v) => Number.isSafeInteger(v) && v > 0)
@@ -209,17 +240,24 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
 
   const mode = meta.mode || 'search';
   const startOffset = Number.isSafeInteger(meta.start_offset) ? meta.start_offset : 0;
+  const timePostFilter = buildTimePostFilter(request.from, request.to);
+  // Meilisearch v1.7 does not support lexicographic string range comparison.
+  // Keep the server-side equality/full-text filters, but apply ISO time bounds
+  // after each raw page so the existing bounded pagination/completeness model stays fail-closed.
+  const apiRequest = { ...request };
+  delete apiRequest.from;
+  delete apiRequest.to;
   const scans = mode === 'audit_failures'
     ? [
-        { label: 'indexed_failure_flag', query: request.query || '', failureOnly: true, postFilter: null },
+        { label: 'indexed_failure_flag', query: request.query || '', failureOnly: true, postFilter: timePostFilter },
         ...FAILURE_TERMS.map((term) => ({
           label: `legacy_keyword_${term.toLowerCase()}`,
           query: [request.query || '', term].filter(Boolean).join(' '),
           failureOnly: false,
-          postFilter: failureLike,
+          postFilter: combinePostFilters(failureLike, timePostFilter),
         })),
       ]
-    : [{ label: 'search', query: request.query || '', failureOnly: false, postFilter: null }];
+    : [{ label: 'search', query: request.query || '', failureOnly: false, postFilter: timePostFilter }];
 
   if (mode === 'audit_failures' && startOffset !== 0) throw new Error('AUDIT_FAILURE_CURSOR_UNSUPPORTED');
 
@@ -248,7 +286,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
     const result = await collectOneScan({
       baseUrl: normalizedBase,
       headers,
-      baseRequest: mode === 'audit_failures' ? { ...request, severity: undefined } : request,
+      baseRequest: mode === 'audit_failures' ? { ...apiRequest, severity: undefined } : apiRequest,
       query: scan.query,
       failureOnly: scan.failureOnly,
       startOffset: mode === 'search' ? startOffset : 0,
@@ -288,11 +326,19 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
 
   const allScansComplete = scanEvidence.length === scans.length && scanEvidence.every((s) => s.complete);
   const complete = allScansComplete && !stoppedByBound && !indexChanged && !duplicateShift;
-  const estimatedKind = mode === 'search' ? 'EXACT_QUERY_ESTIMATE' : 'UPPER_BOUND_WITH_OVERLAP';
-  const estimated = estimatedKnown ? estimatedTotal : null;
-  const remainingEstimate = mode === 'search' && estimated !== null
-    ? Math.max(0, estimated - startOffset - allHits.length)
-    : complete ? 0 : null;
+  const timePostFiltered = timePostFilter !== null;
+  const exactPostFilterCount = timePostFiltered && complete && mode === 'search' && startOffset === 0;
+  const estimatedKind = timePostFiltered
+    ? (exactPostFilterCount ? 'EXACT_POST_FILTER_COUNT' : 'UNKNOWN_POST_FILTER_PARTIAL')
+    : mode === 'search' ? 'EXACT_QUERY_ESTIMATE' : 'UPPER_BOUND_WITH_OVERLAP';
+  const estimated = timePostFiltered
+    ? (exactPostFilterCount ? allHits.length : null)
+    : estimatedKnown ? estimatedTotal : null;
+  const remainingEstimate = timePostFiltered
+    ? (complete ? 0 : null)
+    : mode === 'search' && estimated !== null
+      ? Math.max(0, estimated - startOffset - allHits.length)
+      : complete ? 0 : null;
   const remainingState = complete
     ? 'NONE'
     : mode === 'search' && remainingEstimate !== null
@@ -443,6 +489,9 @@ module.exports = {
   MAX_ARTIFACT_BYTES,
   MAX_HIT_PAYLOAD_BYTES,
   failureLike,
+  parseIsoBound,
+  buildTimePostFilter,
+  combinePostFilters,
   normalizeHit,
   collectOneScan,
   collectEvidence,
