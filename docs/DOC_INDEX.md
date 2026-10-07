@@ -43,5 +43,7 @@
 - `src/ingest/pipeline.ts` — ingest統合処理。legacy non-blockingを維持しCanonical laneだけraw delivery待機を選択可能
 - `src/ingest/indexer.ts` — Meili indexing / bounded search / Index Evidence
 - `src/telegram/ratelimiter.ts` — Telegram 20通/分制御
+- `collector/devlog_producer.py` — Canonical Development Event validation/redaction + durable SQLite outbox + Generic Internal Event API producer
+- `collector/test_devlog_producer.py` — Canonical producer / fixed Gateway mapping / durable receipt regressions
 - `collector/conversation_collector.py` — IDE会話生ログの自動収集・再送・checkpoint
 - `.github/workflows/tgserver-zero-search.yml` — ChatGPT向けTGserver ZERO read-only Evidence入口
