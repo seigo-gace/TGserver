@@ -76,7 +76,10 @@ Wave 1では、既存Runtime Log経路とは別に`POST /internal/development/ev
 - `event_id`はRedis hot stateで第一Idempotency Keyとして扱い、同一IDのPayload差分はConflict拒否する。
 - Canonical laneだけはTelegram raw保存完了を待ってから`event_id=done`へ確定する。配送失敗時はclaimを解放してRetry可能にする。
 - legacy `POST /ingest` / `POST /ingest/bulk`は従来どおりnon-blocking deliveryを維持する。
-- Webhook Gateway / DevLog Relay / Runtime Deployは別Change Unitで扱う。
+- Gateway Source integrationは既存Product-neutral `POST /internal/events`を使用し、登録Destination `tgserver-development-events`が`data`をCanonical ingressへJSON配送する。
+- `collector/devlog_producer.py`は既存SQLite durable outbox/redactionを再利用し、`eventId=event_id`、`eventType=gace.development.event.v1`、Consumer設定`sourceId`、固定DestinationでGeneric Internal Event APIへ送る。
+- ProducerはTGserver direct fallbackを持たず、Gatewayの202 durable receipt後だけoutboxをacceptedへ進める。
+- Runtime Deploy / Secret injection / live E2Eは別状態として扱う。
 
 Source/CIとProduction Runtimeは別状態として扱い、Runtime E2E完了前にLive PASSとはしない。
 
