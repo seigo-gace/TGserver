@@ -123,3 +123,11 @@ Local focused Python tests: 8 PASS. Runtime activation of this PR is not approve
 main merge and deployment remain separate gates. Gateway P014 destination URL
 and Access credentials are missing in current live environment, so real PC→P014
 E2E cannot yet be declared PASS.
+
+## 2026-10-07 — Canonical Development Event clean currentization
+
+- **作業内容:** 競合した旧PR #45をそのままMergeせず、Current main `bd70e2cf8c89cc14e3b0fd67728badde552177de` 上へIssue #44固有のCanonical Development Event v1 Adapter/Auth/Test/Docsだけをclean rebase。P014、User Storage、Server Log forwarder等の後続main変更を保持した。
+- **Source:** `POST /internal/development/events`、専用Bearer Contract、Canonical Schema / event_id / Repository+stream中央Mapping / Redis idempotency / raw Telegram delivery完了境界を移植。
+- **維持:** legacy `/ingest` / `/ingest/bulk` non-blocking semantics、Telegram raw authority、Meili rebuildable index、P014 Registry/Reader、既存User Storage Lane。
+- **Runtime:** Production deploy / Secret投入 / Provider mutation / live E2Eは未実行。Source/CIとRuntimeを分離する。
+- **次:** clean branch CI → Fresh review → Current main反映可否判断 → Webhook Gateway / DevLog Relay / Runtime E2Eの次Change Unit。
