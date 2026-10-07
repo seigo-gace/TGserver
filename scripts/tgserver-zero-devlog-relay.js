@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const PREFIX = '[DEVLOG]';
 const RELAY_REPOSITORY = 'seigo-gace/TGserver';
 const SCHEMA = 'gace.development.event.v1';
+const TRUSTED_COMMENT_ACTORS = new Set(['seigo-gace','chatgpt-codex-connector[bot]']);
 const ALLOWED_KEYS = new Set([
   'kind','occurred_at','session_id','sequence','repo','stream','event_type','severity',
   'summary','outcome','evidence','privacy','source_instance','task_issue','branch',
@@ -52,7 +53,8 @@ function parseComment(event, projectMap) {
   if (event?.action !== 'created') fail('INVALID_ACTION');
   if (event?.repository?.full_name !== RELAY_REPOSITORY) fail('INVALID_RELAY_REPOSITORY');
   const owner = event?.repository?.owner?.login;
-  if (owner !== 'seigo-gace' || event?.comment?.user?.login !== owner) fail('OWNER_ONLY');
+  const actor = event?.comment?.user?.login;
+  if (owner !== 'seigo-gace' || !TRUSTED_COMMENT_ACTORS.has(actor)) fail('TRUSTED_ACTOR_REQUIRED');
   if (event?.issue?.pull_request) fail('PULL_REQUEST_COMMENT_REJECTED');
   const body = event?.comment?.body;
   if (typeof body !== 'string' || !body.startsWith(PREFIX)) fail('INVALID_DEVLOG_PREFIX');
