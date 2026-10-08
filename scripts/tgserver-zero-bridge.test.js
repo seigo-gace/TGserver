@@ -135,3 +135,11 @@ test('scrubs secret-shaped keys and bearer/token text recursively', () => {
   assert.equal(safe.nested.message, 'token=[REDACTED] hello');
   assert.equal(safe.nested.keep, 'normal');
 });
+
+test('inverted date ranges fail clearly instead of returning false zero across projects', () => {
+  const request={kind:'tgserver-zero-search',repo:'seigo-gace/TGserver',
+    from:'2026-10-08T18:00:00Z',to:'2026-10-08T17:00:00Z'};
+  assert.throws(()=>parseIssueRequest(JSON.stringify(request),projectMap),/INVALID_TIME_RANGE/);
+  request.from='2026-10-08T17:00:00Z';
+  assert.doesNotThrow(()=>parseIssueRequest(JSON.stringify(request),projectMap));
+});
