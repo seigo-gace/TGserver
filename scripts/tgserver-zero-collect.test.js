@@ -193,3 +193,45 @@ test('time-window search beyond the bounded scan is partial, not a false absence
   assert.equal(result.REMAINING_ESTIMATE,null);
   assert.ok(result.NEXT_CURSOR);
 });
+
+test('late HTTP 502 preserves first page logs and cursor instead of losing all evidence', async () => {
+  const existing = pagedFetch(250, healthyMeta);
+  let retryCount = 0;
+  const fetchImpl = async (url, options = {}) => {
+    if (url.endsWith('/search') && JSON.parse(options.body).offset >= 100) {
+      retryCount += 1;
+      return response({error:'BAD_GATEWAY'},502);
+    }
+    return existing(url, options);
+  };
+  const result = await collectEvidence({...base, fetchImpl});
+  assert.equal(retryCount,3);
+  assert.equal(result.RETURNED_COUNT,100);
+  assert.equal(result.COMPLETE,false);
+  assert.equal(result.SEARCH_COMPLETENESS,'PARTIAL_UPSTREAM_ERROR');
+  assert.equal(result.NEXT_CURSOR,'v1:100');
+  assert.equal(result.NEGATIVE_EVIDENCE_STATE,'HIT_PRESENT');
+  assert.deepEqual(result.hits.map(x=>x.id).slice(0,2),['id-0','id-1']);
+});
+test('upstream 502 before the first indexed page is not mislabeled as successful or empty',async()=>{
+  const fetchImpl = async (url) => url.endsWith('/health')
+    ? response({status:'ok'})
+    : response('<html>cloud gateway unavailable</html>',502);
+  await assert.rejects(() => collectEvidence({...base,fetchImpl}),/HTTP_502/);
+});
+test('dated partial search keeps recoverable hit and cursor across upstream 502',async()=>{
+  const original=pagedFetch(250,healthyMeta);
+  const fetchImpl=async(url,options={})=>{
+    if(url.endsWith('/search')&&JSON.parse(options.body).offset>=100)return response({},503);
+    return original(url,options);
+  };
+  const result=await collectEvidence({
+    ...base, request:{...base.request,from:'2026-10-04T00:30:00Z'}, fetchImpl,
+  });
+  assert.equal(result.COMPLETE,false);
+  assert.equal(result.SEARCH_COMPLETENESS,'PARTIAL_UPSTREAM_ERROR');
+  assert.equal(result.NEXT_CURSOR,'v1:100');
+  assert.equal(result.ESTIMATED_TOTAL,null);
+  assert.equal(result.REMAINING_ESTIMATE,null);
+  assert.ok(result.RETURNED_COUNT>0);
+});
