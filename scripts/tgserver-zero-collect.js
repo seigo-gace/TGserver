@@ -64,10 +64,10 @@ async function requestJson(url, options, fetchImpl = fetch, sleep = (ms) => new 
       continue;
     }
     const raw = await response.text();
+    if (!response.ok) throw new Error("HTTP_" + response.status);
     let body;
     try { body = raw ? JSON.parse(raw) : {}; }
     catch { throw new Error("INVALID_JSON_RESPONSE:" + response.status); }
-    if (!response.ok) throw new Error("HTTP_" + response.status);
     return { status: response.status, body };
   }
   throw new Error("SEARCH_RETRY_EXHAUSTED");
@@ -118,11 +118,22 @@ async function collectOneScan({
     if (failureOnly) request.failure_only = true;
     else delete request.failure_only;
 
-    const { body } = await requestJson(`${baseUrl}/search`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(request),
-    }, fetchImpl);
+    let body;
+    try {
+      ({ body } = await requestJson(`${baseUrl}/search`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(request),
+      }, fetchImpl));
+    } catch (error) {
+      // A failed later page must not discard already recovered log evidence.
+      // No page yielded -> keep the real error, never fake a successful query.
+      if (pages === 0) throw error;
+      const code = typeof error?.message === 'string' && /^HTTP_(?:502|503|504)$/.test(error.message)
+        ? error.message : 'REQUEST_FAILURE';
+      stopReason = 'UPSTREAM_' + code;
+      break;
+    }
 
     const pageHits = Array.isArray(body?.hits) ? body.hits : [];
     const estimated = Number.isSafeInteger(body?.estimatedTotalHits) && body.estimatedTotalHits >= 0
@@ -355,7 +366,9 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
 
   const completeness = complete
     ? 'FULL_COMPLETE'
-    : stoppedByBound === 'MAX_RECORDS' || stoppedByBound === 'MAX_PAGES' || stoppedByBound === 'MAX_ARTIFACT_BYTES'
+    : typeof stoppedByBound === 'string' && stoppedByBound.startsWith('UPSTREAM_')
+      ? 'PARTIAL_UPSTREAM_ERROR'
+      : stoppedByBound === 'MAX_RECORDS' || stoppedByBound === 'MAX_PAGES' || stoppedByBound === 'MAX_ARTIFACT_BYTES'
       ? 'PARTIAL_BOUND'
       : indexChanged
         ? 'PARTIAL_INDEX_CHANGED'
