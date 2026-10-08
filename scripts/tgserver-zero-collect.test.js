@@ -7,6 +7,7 @@ const {
   MAX_PAGES,
   MAX_RECORDS,
   collectEvidence,
+  requestJson,
   failureLike,
 } = require('./tgserver-zero-collect');
 
@@ -138,4 +139,20 @@ test('artifact sanitizer still removes secret-shaped result content', async () =
   const evidence = await collectEvidence({ ...base, fetchImpl });
   assert.match(evidence.hits[0].message, /\[REDACTED\]/);
   assert.doesNotMatch(evidence.hits[0].message, /abcdefghijk/);
+});
+
+test('real 502 and 503 response sequence is retried for the same read-only search request',async()=>{
+  let attempts=0;
+  const fake=async()=>{attempts+=1;return attempts===1?response({},502):attempts===2?response({},503):response({hits:[{id:"survived"}],estimatedTotalHits:1,tgserver_zero:healthyMeta});};
+  const got=await requestJson("https://zero.test/search",{method:"POST",body:'{"project_id":"P004"}'},fake,async()=>{});
+  assert.equal(attempts,3);
+  assert.equal(got.body.hits[0].id,"survived");
+});
+test('persistent 502 keeps explicit failure, and 401 does not retry',async()=>{
+  let attempts=0;
+  await assert.rejects(()=>requestJson("https://zero.test/search",{method:"POST"},async()=>{attempts+=1;return response({},502);},async()=>{}),/HTTP_502/);
+  assert.equal(attempts,3);
+  attempts=0;
+  await assert.rejects(()=>requestJson("https://zero.test/search",{method:"POST"},async()=>{attempts+=1;return response({},401);},async()=>{}),/HTTP_401/);
+  assert.equal(attempts,1);
 });
