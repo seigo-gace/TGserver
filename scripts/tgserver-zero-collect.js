@@ -135,7 +135,14 @@ async function collectOneScan({
       break;
     }
 
-    const pageHits = Array.isArray(body?.hits) ? body.hits : [];
+    if (!body || !Array.isArray(body.hits)) {
+      // A 200 page without hits is not proof of an empty index.
+      // Previously this became COMPLETE=true, RETURNED_COUNT=0.
+      if (pages === 0) throw new Error('SEARCH_RESPONSE_INVALID');
+      stopReason = 'UPSTREAM_SEARCH_RESPONSE_INVALID';
+      break;
+    }
+    const pageHits = body.hits;
     const estimated = Number.isSafeInteger(body?.estimatedTotalHits) && body.estimatedTotalHits >= 0
       ? body.estimatedTotalHits
       : null;
