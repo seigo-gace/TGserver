@@ -220,6 +220,21 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
 
   const mode = meta.mode || 'search';
   const startOffset = Number.isSafeInteger(meta.start_offset) ? meta.start_offset : 0;
+  // Legacy Meilisearch v1.7 indexes ISO timestamps as strings. Its range
+  // filtering is unsupported: sending from/to caused real upstream HTTP 502.
+  // Keep the indexed query unchanged and filter indexed hits after retrieval.
+  const hasTimeWindow = Boolean(request.from || request.to);
+  const afterTime = request.from ? Date.parse(request.from) : null;
+  const beforeTime = request.to ? Date.parse(request.to) : null;
+  const inTimeWindow = (hit) => {
+    if (!hasTimeWindow) return true;
+    const timestamp = hit.event_timestamp || hit.timestamp;
+    const actual = typeof timestamp === 'string' ? Date.parse(timestamp) : NaN;
+    return Number.isFinite(actual)
+      && (afterTime === null || actual >= afterTime)
+      && (beforeTime === null || actual <= beforeTime);
+  };
+
   const scans = mode === 'audit_failures'
     ? [
         { label: 'indexed_failure_flag', query: request.query || '', failureOnly: true, postFilter: null },
@@ -259,7 +274,12 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
     const result = await collectOneScan({
       baseUrl: normalizedBase,
       headers,
-      baseRequest: mode === 'audit_failures' ? { ...request, severity: undefined } : request,
+      baseRequest: {
+        ...request,
+        ...(mode === 'audit_failures' ? { severity: undefined } : {}),
+        from: undefined,
+        to: undefined,
+      },
       query: scan.query,
       failureOnly: scan.failureOnly,
       startOffset: mode === 'search' ? startOffset : 0,
@@ -267,7 +287,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       remainingRecords: MAX_RECORDS - allHits.length,
       remainingBytes: MAX_HIT_PAYLOAD_BYTES - currentBytes,
       fetchImpl,
-      postFilter: scan.postFilter,
+      postFilter: (hit) => inTimeWindow(hit) && (!scan.postFilter || scan.postFilter(hit)),
     });
     pagesUsed += result.pages;
     indexChanged ||= result.indexChanged;
@@ -299,9 +319,15 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
 
   const allScansComplete = scanEvidence.length === scans.length && scanEvidence.every((s) => s.complete);
   const complete = allScansComplete && !stoppedByBound && !indexChanged && !duplicateShift;
-  const estimatedKind = mode === 'search' ? 'EXACT_QUERY_ESTIMATE' : 'UPPER_BOUND_WITH_OVERLAP';
-  const estimated = estimatedKnown ? estimatedTotal : null;
-  const remainingEstimate = mode === 'search' && estimated !== null
+  const estimatedKind = hasTimeWindow
+    ? 'INDEX_QUERY_UPPER_BOUND_TIME_FILTERED_LOCALLY'
+    : mode === 'search' ? 'EXACT_QUERY_ESTIMATE' : 'UPPER_BOUND_WITH_OVERLAP';
+  const estimated = hasTimeWindow
+    ? (complete ? allHits.length : null)
+    : estimatedKnown ? estimatedTotal : null;
+  const remainingEstimate = hasTimeWindow
+    ? (complete ? 0 : null)
+    : mode === 'search' && estimated !== null
     ? Math.max(0, estimated - startOffset - allHits.length)
     : complete ? 0 : null;
   const remainingState = complete
