@@ -235,3 +235,21 @@ test('dated partial search keeps recoverable hit and cursor across upstream 502'
   assert.equal(result.REMAINING_ESTIMATE,null);
   assert.ok(result.RETURNED_COUNT>0);
 });
+
+test('malformed 200 search reply cannot masquerade as complete zero-hit evidence',async()=>{
+  const fetchImpl=async(url)=>url.endsWith('/health') ? response({status:'ok'}) : response({error:'stale index'});
+  await assert.rejects(()=>collectEvidence({...base,fetchImpl}),/SEARCH_RESPONSE_INVALID/);
+});
+test('malformed later search reply retains first page and truthful partial cursor',async()=>{
+  const original=pagedFetch(250,healthyMeta);
+  const fetchImpl=async(url,options={})=>{
+    if(url.endsWith('/search') && JSON.parse(options.body).offset===100)
+      return response({error:'no hits field'},200);
+    return original(url,options);
+  };
+  const result=await collectEvidence({...base,fetchImpl});
+  assert.equal(result.RETURNED_COUNT,100);
+  assert.equal(result.SEARCH_COMPLETENESS,'PARTIAL_UPSTREAM_ERROR');
+  assert.equal(result.COMPLETE,false);
+  assert.equal(result.NEXT_CURSOR,'v1:100');
+});
