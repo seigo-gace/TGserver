@@ -156,3 +156,40 @@ test('persistent 502 keeps explicit failure, and 401 does not retry',async()=>{
   await assert.rejects(()=>requestJson("https://zero.test/search",{method:"POST"},async()=>{attempts+=1;return response({},401);},async()=>{}),/HTTP_401/);
   assert.equal(attempts,1);
 });
+
+test('time-window search recovers from unsupported backend string filter without losing requested date semantics',async()=>{
+  let backendRequests=0;
+  const source=pagedFetch(6,healthyMeta);
+  const fetchImpl=async(url,options={})=>{
+    if(url.endsWith('/search')){
+      backendRequests+=1;
+      const q=JSON.parse(options.body);
+      // The deployed Meilisearch string range query was observed failing with HTTP 502.
+      if(q.from!==undefined || q.to!==undefined) return response({error:'UNSUPPORTED_LEGACY_STRING_TIME_FILTER'},502);
+    }
+    return source(url,options);
+  };
+  const result=await collectEvidence({
+    ...base,
+    request:{...base.request,from:'2026-10-04T00:03:00.000Z',to:'2026-10-04T00:05:00.000Z'},
+    fetchImpl,
+  });
+  assert.equal(backendRequests,1);
+  assert.equal(result.COMPLETE,true);
+  assert.equal(result.RETURNED_COUNT,3);
+  assert.deepEqual(result.hits.map(h=>h.id),['id-3','id-4','id-5']);
+  assert.equal(result.ESTIMATED_TOTAL,3);
+  assert.equal(result.ESTIMATED_TOTAL_KIND,'INDEX_QUERY_UPPER_BOUND_TIME_FILTERED_LOCALLY');
+});
+test('time-window search beyond the bounded scan is partial, not a false absence',async()=>{
+  const result=await collectEvidence({
+    ...base,
+    request:{...base.request,from:'2026-10-04T00:59:00.000Z'},
+    fetchImpl:pagedFetch(MAX_RECORDS+100,healthyMeta),
+  });
+  assert.equal(result.COMPLETE,false);
+  assert.equal(result.SEARCH_COMPLETENESS,'PARTIAL_BOUND');
+  assert.equal(result.ESTIMATED_TOTAL,null);
+  assert.equal(result.REMAINING_ESTIMATE,null);
+  assert.ok(result.NEXT_CURSOR);
+});
