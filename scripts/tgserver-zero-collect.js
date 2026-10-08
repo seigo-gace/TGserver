@@ -49,17 +49,28 @@ function artifactBytes(value) {
   return Buffer.byteLength(JSON.stringify(value), 'utf8');
 }
 
-async function requestJson(url, options, fetchImpl = fetch) {
-  const response = await fetchImpl(url, {
-    ...options,
-    signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
-  });
-  const text = await response.text();
-  let body;
-  try { body = text ? JSON.parse(text) : {}; }
-  catch { throw new Error(`INVALID_JSON_RESPONSE:${response.status}`); }
-  if (!response.ok) throw new Error(`HTTP_${response.status}`);
-  return { status: response.status, body };
+async function requestJson(url, options, fetchImpl = fetch, sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))) {
+  // Both existing bridge operations are read-only (health GET, search POST).
+  // Retry only upstream 502/503/504. Do not hide persistent failures.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const response = await fetchImpl(url, {
+      ...options,
+      signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+    });
+    if ([502, 503, 504].includes(response.status) && attempt < 2) {
+      await response.text(); // drain before retry
+      console.log("TGZERO_TRANSIENT_UPSTREAM_RETRY=" + response.status + " attempt=" + (attempt + 1));
+      await sleep(200 * (attempt + 1));
+      continue;
+    }
+    const raw = await response.text();
+    let body;
+    try { body = raw ? JSON.parse(raw) : {}; }
+    catch { throw new Error("INVALID_JSON_RESPONSE:" + response.status); }
+    if (!response.ok) throw new Error("HTTP_" + response.status);
+    return { status: response.status, body };
+  }
+  throw new Error("SEARCH_RETRY_EXHAUSTED");
 }
 
 function buildHeaders(clientId, clientSecret) {
@@ -438,6 +449,7 @@ if (require.main === module) {
 
 module.exports = {
   PAGE_SIZE,
+  requestJson,
   MAX_PAGES,
   MAX_RECORDS,
   MAX_ARTIFACT_BYTES,
