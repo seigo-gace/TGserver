@@ -21,8 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      DEVLOG_GATEWAY_URL: ${{ vars.DEVLOG_GATEWAY_URL }}
-      DEVLOG_GATEWAY_TOKEN: ${{ secrets.DEVLOG_GATEWAY_TOKEN }}
+      DEVLOG_GATEWAY_URL: ${{ vars.DEVLOG_GATEWAY_URL || vars.GACE_EVENT_GATEWAY_URL }}
+      DEVLOG_GATEWAY_TOKEN: ${{ secrets.DEVLOG_GATEWAY_TOKEN || secrets.GACE_EVENT_GATEWAY_TOKEN }}
       DEVLOG_GATEWAY_SOURCE_ID: gace-devlog-relay
 
     steps:
@@ -36,11 +36,32 @@ jobs:
 
       - name: Verify canonical Gateway configuration
         shell: bash
+        env:
+          DEVLOG_PRIMARY_URL_PRESENT: ${{ vars.DEVLOG_GATEWAY_URL != '' }}
+          DEVLOG_SHARED_URL_PRESENT: ${{ vars.GACE_EVENT_GATEWAY_URL != '' }}
+          DEVLOG_PRIMARY_TOKEN_PRESENT: ${{ secrets.DEVLOG_GATEWAY_TOKEN != '' }}
+          DEVLOG_SHARED_TOKEN_PRESENT: ${{ secrets.GACE_EVENT_GATEWAY_TOKEN != '' }}
         run: |
           set -euo pipefail
+          echo "DEVLOG_PRIMARY_URL_PRESENT=$DEVLOG_PRIMARY_URL_PRESENT"
+          echo "DEVLOG_SHARED_URL_PRESENT=$DEVLOG_SHARED_URL_PRESENT"
+          echo "DEVLOG_PRIMARY_TOKEN_PRESENT=$DEVLOG_PRIMARY_TOKEN_PRESENT"
+          echo "DEVLOG_SHARED_TOKEN_PRESENT=$DEVLOG_SHARED_TOKEN_PRESENT"
           test -n "${DEVLOG_GATEWAY_URL:-}" || { echo 'DEVLOG_GATEWAY_URL_CONFIGURED=FALSE'; exit 21; }
           test -n "${DEVLOG_GATEWAY_TOKEN:-}" || { echo 'DEVLOG_GATEWAY_TOKEN_CONFIGURED=FALSE'; exit 22; }
           test "${DEVLOG_GATEWAY_SOURCE_ID:-}" = "gace-devlog-relay" || { echo 'DEVLOG_GATEWAY_SOURCE_ID_INVALID'; exit 23; }
+          python3 -B - <<'PY'
+          import os, sys
+          from collector.devlog_producer import validate_gateway_url
+          try:
+              target = validate_gateway_url(os.environ["DEVLOG_GATEWAY_URL"])
+              if not target.startswith("https://"):
+                  raise ValueError("NON_HTTPS_GATEWAY")
+          except ValueError:
+              print("DEVLOG_GATEWAY_URL_INVALID", file=sys.stderr)
+              sys.exit(24)
+          print("DEVLOG_GATEWAY_URL_CONTRACT=PASS")
+          PY
           echo 'DEVLOG_GATEWAY_URL_CONFIGURED=TRUE'
           echo 'DEVLOG_GATEWAY_TOKEN_CONFIGURED=TRUE'
           echo 'DEVLOG_GATEWAY_SOURCE_ID=gace-devlog-relay'
