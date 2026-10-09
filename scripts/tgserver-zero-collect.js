@@ -49,17 +49,28 @@ function artifactBytes(value) {
   return Buffer.byteLength(JSON.stringify(value), 'utf8');
 }
 
-async function requestJson(url, options, fetchImpl = fetch) {
-  const response = await fetchImpl(url, {
-    ...options,
-    signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
-  });
-  const text = await response.text();
-  let body;
-  try { body = text ? JSON.parse(text) : {}; }
-  catch { throw new Error(`INVALID_JSON_RESPONSE:${response.status}`); }
-  if (!response.ok) throw new Error(`HTTP_${response.status}`);
-  return { status: response.status, body };
+async function requestJson(url, options, fetchImpl = fetch, sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))) {
+  // Both existing bridge operations are read-only (health GET, search POST).
+  // Retry only upstream 502/503/504. Do not hide persistent failures.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const response = await fetchImpl(url, {
+      ...options,
+      signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+    });
+    if ([502, 503, 504].includes(response.status) && attempt < 2) {
+      await response.text(); // drain before retry
+      console.log("TGZERO_TRANSIENT_UPSTREAM_RETRY=" + response.status + " attempt=" + (attempt + 1));
+      await sleep(200 * (attempt + 1));
+      continue;
+    }
+    const raw = await response.text();
+    if (!response.ok) throw new Error("HTTP_" + response.status);
+    let body;
+    try { body = raw ? JSON.parse(raw) : {}; }
+    catch { throw new Error("INVALID_JSON_RESPONSE:" + response.status); }
+    return { status: response.status, body };
+  }
+  throw new Error("SEARCH_RETRY_EXHAUSTED");
 }
 
 function buildHeaders(clientId, clientSecret) {
@@ -107,13 +118,31 @@ async function collectOneScan({
     if (failureOnly) request.failure_only = true;
     else delete request.failure_only;
 
-    const { body } = await requestJson(`${baseUrl}/search`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(request),
-    }, fetchImpl);
+    let body;
+    try {
+      ({ body } = await requestJson(`${baseUrl}/search`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(request),
+      }, fetchImpl));
+    } catch (error) {
+      // A failed later page must not discard already recovered log evidence.
+      // No page yielded -> keep the real error, never fake a successful query.
+      if (pages === 0) throw error;
+      const code = typeof error?.message === 'string' && /^HTTP_(?:502|503|504)$/.test(error.message)
+        ? error.message : 'REQUEST_FAILURE';
+      stopReason = 'UPSTREAM_' + code;
+      break;
+    }
 
-    const pageHits = Array.isArray(body?.hits) ? body.hits : [];
+    if (!body || !Array.isArray(body.hits)) {
+      // A 200 page without hits is not proof of an empty index.
+      // Previously this became COMPLETE=true, RETURNED_COUNT=0.
+      if (pages === 0) throw new Error('SEARCH_RESPONSE_INVALID');
+      stopReason = 'UPSTREAM_SEARCH_RESPONSE_INVALID';
+      break;
+    }
+    const pageHits = body.hits;
     const estimated = Number.isSafeInteger(body?.estimatedTotalHits) && body.estimatedTotalHits >= 0
       ? body.estimatedTotalHits
       : null;
@@ -209,6 +238,21 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
 
   const mode = meta.mode || 'search';
   const startOffset = Number.isSafeInteger(meta.start_offset) ? meta.start_offset : 0;
+  // Legacy Meilisearch v1.7 indexes ISO timestamps as strings. Its range
+  // filtering is unsupported: sending from/to caused real upstream HTTP 502.
+  // Keep the indexed query unchanged and filter indexed hits after retrieval.
+  const hasTimeWindow = Boolean(request.from || request.to);
+  const afterTime = request.from ? Date.parse(request.from) : null;
+  const beforeTime = request.to ? Date.parse(request.to) : null;
+  const inTimeWindow = (hit) => {
+    if (!hasTimeWindow) return true;
+    const timestamp = hit.event_timestamp || hit.timestamp;
+    const actual = typeof timestamp === 'string' ? Date.parse(timestamp) : NaN;
+    return Number.isFinite(actual)
+      && (afterTime === null || actual >= afterTime)
+      && (beforeTime === null || actual <= beforeTime);
+  };
+
   const scans = mode === 'audit_failures'
     ? [
         { label: 'indexed_failure_flag', query: request.query || '', failureOnly: true, postFilter: null },
@@ -248,7 +292,12 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
     const result = await collectOneScan({
       baseUrl: normalizedBase,
       headers,
-      baseRequest: mode === 'audit_failures' ? { ...request, severity: undefined } : request,
+      baseRequest: {
+        ...request,
+        ...(mode === 'audit_failures' ? { severity: undefined } : {}),
+        from: undefined,
+        to: undefined,
+      },
       query: scan.query,
       failureOnly: scan.failureOnly,
       startOffset: mode === 'search' ? startOffset : 0,
@@ -256,7 +305,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       remainingRecords: MAX_RECORDS - allHits.length,
       remainingBytes: MAX_HIT_PAYLOAD_BYTES - currentBytes,
       fetchImpl,
-      postFilter: scan.postFilter,
+      postFilter: (hit) => inTimeWindow(hit) && (!scan.postFilter || scan.postFilter(hit)),
     });
     pagesUsed += result.pages;
     indexChanged ||= result.indexChanged;
@@ -288,9 +337,15 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
 
   const allScansComplete = scanEvidence.length === scans.length && scanEvidence.every((s) => s.complete);
   const complete = allScansComplete && !stoppedByBound && !indexChanged && !duplicateShift;
-  const estimatedKind = mode === 'search' ? 'EXACT_QUERY_ESTIMATE' : 'UPPER_BOUND_WITH_OVERLAP';
-  const estimated = estimatedKnown ? estimatedTotal : null;
-  const remainingEstimate = mode === 'search' && estimated !== null
+  const estimatedKind = hasTimeWindow
+    ? 'INDEX_QUERY_UPPER_BOUND_TIME_FILTERED_LOCALLY'
+    : mode === 'search' ? 'EXACT_QUERY_ESTIMATE' : 'UPPER_BOUND_WITH_OVERLAP';
+  const estimated = hasTimeWindow
+    ? (complete ? allHits.length : null)
+    : estimatedKnown ? estimatedTotal : null;
+  const remainingEstimate = hasTimeWindow
+    ? (complete ? 0 : null)
+    : mode === 'search' && estimated !== null
     ? Math.max(0, estimated - startOffset - allHits.length)
     : complete ? 0 : null;
   const remainingState = complete
@@ -318,7 +373,9 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
 
   const completeness = complete
     ? 'FULL_COMPLETE'
-    : stoppedByBound === 'MAX_RECORDS' || stoppedByBound === 'MAX_PAGES' || stoppedByBound === 'MAX_ARTIFACT_BYTES'
+    : typeof stoppedByBound === 'string' && stoppedByBound.startsWith('UPSTREAM_')
+      ? 'PARTIAL_UPSTREAM_ERROR'
+      : stoppedByBound === 'MAX_RECORDS' || stoppedByBound === 'MAX_PAGES' || stoppedByBound === 'MAX_ARTIFACT_BYTES'
       ? 'PARTIAL_BOUND'
       : indexChanged
         ? 'PARTIAL_INDEX_CHANGED'
@@ -438,6 +495,7 @@ if (require.main === module) {
 
 module.exports = {
   PAGE_SIZE,
+  requestJson,
   MAX_PAGES,
   MAX_RECORDS,
   MAX_ARTIFACT_BYTES,

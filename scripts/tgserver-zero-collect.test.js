@@ -7,6 +7,7 @@ const {
   MAX_PAGES,
   MAX_RECORDS,
   collectEvidence,
+  requestJson,
   failureLike,
 } = require('./tgserver-zero-collect');
 
@@ -138,4 +139,117 @@ test('artifact sanitizer still removes secret-shaped result content', async () =
   const evidence = await collectEvidence({ ...base, fetchImpl });
   assert.match(evidence.hits[0].message, /\[REDACTED\]/);
   assert.doesNotMatch(evidence.hits[0].message, /abcdefghijk/);
+});
+
+test('real 502 and 503 response sequence is retried for the same read-only search request',async()=>{
+  let attempts=0;
+  const fake=async()=>{attempts+=1;return attempts===1?response({},502):attempts===2?response({},503):response({hits:[{id:"survived"}],estimatedTotalHits:1,tgserver_zero:healthyMeta});};
+  const got=await requestJson("https://zero.test/search",{method:"POST",body:'{"project_id":"P004"}'},fake,async()=>{});
+  assert.equal(attempts,3);
+  assert.equal(got.body.hits[0].id,"survived");
+});
+test('persistent 502 keeps explicit failure, and 401 does not retry',async()=>{
+  let attempts=0;
+  await assert.rejects(()=>requestJson("https://zero.test/search",{method:"POST"},async()=>{attempts+=1;return response({},502);},async()=>{}),/HTTP_502/);
+  assert.equal(attempts,3);
+  attempts=0;
+  await assert.rejects(()=>requestJson("https://zero.test/search",{method:"POST"},async()=>{attempts+=1;return response({},401);},async()=>{}),/HTTP_401/);
+  assert.equal(attempts,1);
+});
+
+test('time-window search recovers from unsupported backend string filter without losing requested date semantics',async()=>{
+  let backendRequests=0;
+  const source=pagedFetch(6,healthyMeta);
+  const fetchImpl=async(url,options={})=>{
+    if(url.endsWith('/search')){
+      backendRequests+=1;
+      const q=JSON.parse(options.body);
+      // The deployed Meilisearch string range query was observed failing with HTTP 502.
+      if(q.from!==undefined || q.to!==undefined) return response({error:'UNSUPPORTED_LEGACY_STRING_TIME_FILTER'},502);
+    }
+    return source(url,options);
+  };
+  const result=await collectEvidence({
+    ...base,
+    request:{...base.request,from:'2026-10-04T00:03:00.000Z',to:'2026-10-04T00:05:00.000Z'},
+    fetchImpl,
+  });
+  assert.equal(backendRequests,1);
+  assert.equal(result.COMPLETE,true);
+  assert.equal(result.RETURNED_COUNT,3);
+  assert.deepEqual(result.hits.map(h=>h.id),['id-3','id-4','id-5']);
+  assert.equal(result.ESTIMATED_TOTAL,3);
+  assert.equal(result.ESTIMATED_TOTAL_KIND,'INDEX_QUERY_UPPER_BOUND_TIME_FILTERED_LOCALLY');
+});
+test('time-window search beyond the bounded scan is partial, not a false absence',async()=>{
+  const result=await collectEvidence({
+    ...base,
+    request:{...base.request,from:'2026-10-04T00:59:00.000Z'},
+    fetchImpl:pagedFetch(MAX_RECORDS+100,healthyMeta),
+  });
+  assert.equal(result.COMPLETE,false);
+  assert.equal(result.SEARCH_COMPLETENESS,'PARTIAL_BOUND');
+  assert.equal(result.ESTIMATED_TOTAL,null);
+  assert.equal(result.REMAINING_ESTIMATE,null);
+  assert.ok(result.NEXT_CURSOR);
+});
+
+test('late HTTP 502 preserves first page logs and cursor instead of losing all evidence', async () => {
+  const existing = pagedFetch(250, healthyMeta);
+  let retryCount = 0;
+  const fetchImpl = async (url, options = {}) => {
+    if (url.endsWith('/search') && JSON.parse(options.body).offset >= 100) {
+      retryCount += 1;
+      return response({error:'BAD_GATEWAY'},502);
+    }
+    return existing(url, options);
+  };
+  const result = await collectEvidence({...base, fetchImpl});
+  assert.equal(retryCount,3);
+  assert.equal(result.RETURNED_COUNT,100);
+  assert.equal(result.COMPLETE,false);
+  assert.equal(result.SEARCH_COMPLETENESS,'PARTIAL_UPSTREAM_ERROR');
+  assert.equal(result.NEXT_CURSOR,'v1:100');
+  assert.equal(result.NEGATIVE_EVIDENCE_STATE,'HIT_PRESENT');
+  assert.deepEqual(result.hits.map(x=>x.id).slice(0,2),['id-0','id-1']);
+});
+test('upstream 502 before the first indexed page is not mislabeled as successful or empty',async()=>{
+  const fetchImpl = async (url) => url.endsWith('/health')
+    ? response({status:'ok'})
+    : response('<html>cloud gateway unavailable</html>',502);
+  await assert.rejects(() => collectEvidence({...base,fetchImpl}),/HTTP_502/);
+});
+test('dated partial search keeps recoverable hit and cursor across upstream 502',async()=>{
+  const original=pagedFetch(250,healthyMeta);
+  const fetchImpl=async(url,options={})=>{
+    if(url.endsWith('/search')&&JSON.parse(options.body).offset>=100)return response({},503);
+    return original(url,options);
+  };
+  const result=await collectEvidence({
+    ...base, request:{...base.request,from:'2026-10-04T00:30:00Z'}, fetchImpl,
+  });
+  assert.equal(result.COMPLETE,false);
+  assert.equal(result.SEARCH_COMPLETENESS,'PARTIAL_UPSTREAM_ERROR');
+  assert.equal(result.NEXT_CURSOR,'v1:100');
+  assert.equal(result.ESTIMATED_TOTAL,null);
+  assert.equal(result.REMAINING_ESTIMATE,null);
+  assert.ok(result.RETURNED_COUNT>0);
+});
+
+test('malformed 200 search reply cannot masquerade as complete zero-hit evidence',async()=>{
+  const fetchImpl=async(url)=>url.endsWith('/health') ? response({status:'ok'}) : response({error:'stale index'});
+  await assert.rejects(()=>collectEvidence({...base,fetchImpl}),/SEARCH_RESPONSE_INVALID/);
+});
+test('malformed later search reply retains first page and truthful partial cursor',async()=>{
+  const original=pagedFetch(250,healthyMeta);
+  const fetchImpl=async(url,options={})=>{
+    if(url.endsWith('/search') && JSON.parse(options.body).offset===100)
+      return response({error:'no hits field'},200);
+    return original(url,options);
+  };
+  const result=await collectEvidence({...base,fetchImpl});
+  assert.equal(result.RETURNED_COUNT,100);
+  assert.equal(result.SEARCH_COMPLETENESS,'PARTIAL_UPSTREAM_ERROR');
+  assert.equal(result.COMPLETE,false);
+  assert.equal(result.NEXT_CURSOR,'v1:100');
 });

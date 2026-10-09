@@ -72,6 +72,10 @@ function parseIssueRequest(issueBody, projectMap) {
     }
   }
 
+  // Reject an inverted time window before reaching the shared TGserver API.
+  // Otherwise a valid indexed log may be misreported as absent.
+  if (raw.from && raw.to && Date.parse(raw.from) > Date.parse(raw.to)) fail('INVALID_TIME_RANGE');
+
   const repoMap = projectMap?.repos?.[raw.repo];
   if (!repoMap || typeof repoMap !== 'object') fail('UNREGISTERED_REPO');
 
