@@ -47,3 +47,5 @@
 - `collector/test_devlog_producer.py` — Canonical producer / fixed Gateway mapping / durable receipt regressions
 - `collector/conversation_collector.py` — IDE会話生ログの自動収集・再送・checkpoint
 - `.github/workflows/tgserver-zero-search.yml` — ChatGPT向けTGserver ZERO read-only Evidence入口
+
+<!-- tool-b-source-reflect-e2e 2026-10-11 -->
