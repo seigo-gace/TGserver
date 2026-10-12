@@ -1,10 +1,14 @@
 """Contract regressions for the reusable Canonical Development Event producer."""
 import hashlib
+import io
 import json
+import os
 import pathlib
+import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+import urllib.error
+from unittest.mock import patch
 
 import devlog_producer as p
 
@@ -200,6 +204,92 @@ class ProducerTests(unittest.TestCase):
                     )
             finally:
                 db.close()
+
+    def test_producer_failure_line_http_error_includes_status_only(self):
+        http_error = urllib.error.HTTPError(
+            url="https://secret-host.example.test/internal/events",
+            code=403,
+            msg="forbidden body must not leak",
+            hdrs=None,
+            fp=None,
+        )
+        line = p.producer_failure_line(http_error)
+        self.assertEqual(line, "DEVLOG_PRODUCER=FAIL CLASS=HTTPError STATUS=403")
+        self.assertNotIn("secret-host", line)
+        self.assertNotIn("forbidden", line)
+
+    def test_producer_failure_line_non_http_is_class_only(self):
+        line = p.producer_failure_line(RuntimeError("detail"))
+        self.assertEqual(line, "DEVLOG_PRODUCER=FAIL CLASS=RuntimeError")
+        self.assertNotIn("STATUS=", line)
+
+    def test_main_http_error_reports_status_without_secret_leak(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outbox = pathlib.Path(tmp) / "outbox.sqlite"
+            db = p.open_outbox(outbox)
+            try:
+                p.enqueue(db, event())
+            finally:
+                db.close()
+            http_error = urllib.error.HTTPError(
+                url="https://secret-host.example.test/internal/events",
+                code=401,
+                msg="unauthorized",
+                hdrs=None,
+                fp=None,
+            )
+            stderr = io.StringIO()
+            argv = ["devlog_producer.py", "--outbox", str(outbox)]
+            env = {
+                "DEVLOG_GATEWAY_URL": "https://gateway.example.test/internal/events",
+                "DEVLOG_GATEWAY_TOKEN": "must-not-appear-in-output",
+                "DEVLOG_GATEWAY_SOURCE_ID": "gace-devlog-relay",
+            }
+            with patch.dict(os.environ, env, clear=False), patch.object(sys, "argv", argv), patch.object(
+                p, "flush", side_effect=http_error
+            ), patch("sys.stderr", stderr):
+                with self.assertRaises(SystemExit) as raised:
+                    p.run()
+                self.assertEqual(raised.exception.code, 1)
+            line = stderr.getvalue().strip()
+            self.assertEqual(line, "DEVLOG_PRODUCER=FAIL CLASS=HTTPError STATUS=401")
+            self.assertNotIn("must-not-appear", line)
+            self.assertNotIn("secret-host", line)
+            self.assertNotIn("unauthorized", line)
+
+    def test_main_non_http_error_keeps_class_only_output(self):
+        stderr = io.StringIO()
+        argv = ["devlog_producer.py", "--outbox", "/tmp/unused-outbox.sqlite"]
+        with patch.object(sys, "argv", argv), patch.object(
+            p, "open_outbox", side_effect=ValueError("INVALID_GATEWAY_URL")
+        ), patch("sys.stderr", stderr):
+            with self.assertRaises(SystemExit) as raised:
+                p.run()
+            self.assertEqual(raised.exception.code, 1)
+        line = stderr.getvalue().strip()
+        self.assertEqual(line, "DEVLOG_PRODUCER=FAIL CLASS=ValueError")
+        self.assertNotIn("STATUS=", line)
+
+    def test_main_success_path_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outbox = pathlib.Path(tmp) / "outbox.sqlite"
+            db = p.open_outbox(outbox)
+            try:
+                p.enqueue(db, event())
+            finally:
+                db.close()
+            argv = ["devlog_producer.py", "--outbox", str(outbox)]
+            env = {
+                "DEVLOG_GATEWAY_URL": "https://gateway.example.test/internal/events",
+                "DEVLOG_GATEWAY_TOKEN": "internal-api-token",
+                "DEVLOG_GATEWAY_SOURCE_ID": "gace-devlog-relay",
+            }
+            stdout = io.StringIO()
+            with patch.dict(os.environ, env, clear=False), patch.object(sys, "argv", argv), patch.object(
+                p, "flush", return_value=1
+            ), patch("sys.stdout", stdout):
+                p.main()
+            self.assertEqual(stdout.getvalue().strip(), "GATEWAY_DURABLE_ACCEPTED=1")
 
 
 if __name__ == "__main__":

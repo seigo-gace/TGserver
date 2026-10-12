@@ -13,6 +13,7 @@ import os
 import re
 import sqlite3
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
@@ -251,6 +252,21 @@ def flush(database, url, token, source_id, limit=100, opener=None):
     return count
 
 
+def producer_failure_line(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return f"DEVLOG_PRODUCER=FAIL CLASS=HTTPError STATUS={error.code}"
+    return f"DEVLOG_PRODUCER=FAIL CLASS={type(error).__name__}"
+
+
+def run():
+    try:
+        main()
+    except Exception as error:
+        # Provider bodies and URLs may contain secrets. Report class only.
+        print(producer_failure_line(error), file=sys.stderr)
+        raise SystemExit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--outbox", type=Path, required=True)
@@ -274,9 +290,4 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except Exception as error:
-        # Provider bodies and URLs may contain secrets. Report class only.
-        print(f"DEVLOG_PRODUCER=FAIL CLASS={type(error).__name__}", file=sys.stderr)
-        raise SystemExit(1)
+    run()
