@@ -50,7 +50,7 @@ MasterがTerminalからLogをCHATへ貼る操作は、この経路で取得で�
 | Group | Role | Source project count | Capacity |
 |---|---|---:|---:|
 | `G001` | 初代TGserver ZERO | 10 | 10/10 |
-| `G002` | `TGserver 1st` | 4 | 4/10 |
+| `G002` | `TGserver 1st` | 5 | 5/10 (P015 source registration; live topic unverified) |
 
 1 Groupの正規上限は10 Projectです。10 Project × 5 severity = 50 bufferの既存設計を維持し、11件目以降をG001へ詰め込みません。
 
@@ -72,6 +72,7 @@ MasterがTerminalからLogをCHATへ貼る操作は、この経路で取得で�
 | `seigo-gace/modular-catalog` | `default` | `P012` | G002 | registered |
 | `seigo-gace/webhook-gateway` | `default` | `P013` | G002 | registered |
 | `seigo-gace/gace-dev-kb` | `default` | `P014` | G002 | registered |
+| `seigo-gace/G-ACEserver` | `default` | `P015` | G002 | source registered; live topic/provision/producer/search not verified |
 
 `ai-core=P009`はRepository authorityが確認できるまで架空Repo名をReader Mapへ追加しません。
 
@@ -209,6 +210,7 @@ Bot APIを使った現在のZERO経路にはForum Topic全件を履歴から安�
 - `modular-catalog`: P012 / default / G002
 - `webhook-gateway`: P013 / default / G002
 - `G-ACE KB`: P014 / default / G002
+- `Gserver`: P015 / default / G002, source registered only until real topic/live ingest evidence
 
 Projectごとに`REGISTERED / TOPIC_PROVISIONED / PRODUCER_VERIFIED / LAST_INGEST_AT / INDEX_SEARCH_VERIFIED`を分離して確認します。
 

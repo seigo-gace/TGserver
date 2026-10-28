@@ -35,6 +35,9 @@
     },
     "seigo-gace/gace-dev-kb": {
       "default": "P014"
+    },
+    "seigo-gace/G-ACEserver": {
+      "default": "P015"
     }
   }
 }
