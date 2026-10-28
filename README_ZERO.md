@@ -227,7 +227,7 @@ npm run topics:provision -- --audit
 ProvisionはLive stateを明示確認した場合だけ実行します。
 
 ```bash
-npm run topics:provision -- --group G002 --confirm-live-state
+npm run topics:provision -- --project P015 --confirm-live-state --baseline-sha256 <AUDITED_LIVE_STATE_SHA256>
 ```
 
 `--registry` / `--state`でAuthority pathを明示できます。Live state不明のままProvisionしません。
