@@ -28,7 +28,8 @@
         "P011",
         "P012",
         "P013",
-        "P014"
+        "P014",
+        "P015"
       ],
       "capacity": {
         "max_projects": 10,
@@ -134,6 +135,13 @@
       "topic_prefix": "P014_",
       "created_at": "2026-10-06T14:09:11Z",
       "assigned_at": "2026-10-06T14:09:11Z"
+    },
+    "P015": {
+      "name": "gserver",
+      "storage_group_id": "G002",
+      "topic_prefix": "P015_",
+      "created_at": "2026-10-28T00:00:00Z",
+      "assigned_at": "2026-10-28T00:00:00Z"
     }
   }
 }
