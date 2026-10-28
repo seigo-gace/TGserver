@@ -36,7 +36,8 @@ TGserver ZEROを理解・利用するときは次を参照します。
 6. `docs/DESIGN_DELTA.md`
 7. `docs/TGSERVER_ZERO_PROJECT_INTEGRATION.md`
 8. `docs/TGSERVER_ZERO_AUDIT_EVIDENCE.md`
-9. `AGENT.md`
+9. `docs/TGSERVER_ZERO_OPERATIONS.md`（Topic台帳の保護・安全な反映・分かりやすい表示名）
+10. `AGENT.md`
 
 ## 既存v1.5の固定設定と制約
 
@@ -48,7 +49,7 @@ TGserver ZEROを理解・利用するときは次を参照します。
 | dedup窓 | 24時間 |
 | Topic形式 | `P001_error` / `P001_warn` / ... / `P001_trace` |
 
-G001は`P001-P010`で10/10、G002=`TGserver 1st`は`P011-P014`で4/10のSource Registry状態です.11件目以降をG001へ押し込まずGroupを分散します。
+G001は`P001-P010`で10/10、G002=`TGserver 1st`は`P011-P015`で5/10のSource Registry状態（P015=Gserver、ライブTopic/Runtime反映は未検証）です.11件目以降をG001へ押し込まずGroupを分散します。
 
 ## TGserver ZEROで再利用する既存機能
 
@@ -226,7 +227,7 @@ npm run topics:provision -- --audit
 ProvisionはLive stateを明示確認した場合だけ実行します。
 
 ```bash
-npm run topics:provision -- --group G002 --confirm-live-state
+npm run topics:provision -- --project P015 --confirm-live-state --baseline-sha256 <AUDITED_LIVE_STATE_SHA256>
 ```
 
 `--registry` / `--state`でAuthority pathを明示できます。Live state不明のままProvisionしません。

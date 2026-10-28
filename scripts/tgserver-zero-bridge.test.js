@@ -61,6 +61,7 @@ test('current project map registers all source-mapped single-stream repositories
     'seigo-gace/Libral-Vault': 'P011',
     'seigo-gace/modular-catalog': 'P012',
     'seigo-gace/webhook-gateway': 'P013',
+    'seigo-gace/G-ACEserver': 'P015',
   };
 
   for (const [repo, projectId] of Object.entries(expected)) {

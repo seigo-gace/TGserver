@@ -5,9 +5,12 @@ on:
     branches: [ main, master ]
   pull_request:
     branches: [ main, master ]
+  release:
+    types: [published]
 
 jobs:
   build:
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,3 +25,54 @@ jobs:
           python-version: "3.12"
       - run: python -m unittest discover -s collector -p test_server_log_forwarder.py -v
       - run: python -m unittest discover -s collector -p test_devlog_producer.py -v
+
+  private-host-output-artifact:
+    # Reuse this private repo's EXISTING CI workflow, not a new workflow,
+    # listener, provider credential or public server-core Artifact.
+    if: >-
+      github.event_name == 'release' &&
+      startsWith(github.event.release.tag_name, 'gace-host-output-req_') &&
+      github.event.release.prerelease == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Download one private Host ZIP and validate request correlation
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/host-output"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern output.zip --dir "$RUNNER_TEMP/host-output"
+          python3 - "$RELEASE_TAG" "$RUNNER_TEMP/host-output/output.zip" <<'PY'
+          import hashlib,json,re,sys,zipfile
+          tag,path=sys.argv[1:]
+          assert re.fullmatch(r'gace-host-output-req_[a-f0-9]{24}',tag), 'TAG_INVALID'
+          with zipfile.ZipFile(path) as z:
+              assert sorted(z.namelist())==sorted(['stdout.txt','stderr.txt','manifest.json']), 'ZIP_MEMBERS_INVALID'
+              meta=json.loads(z.read('manifest.json'))
+              assert meta['request_id']==tag[len('gace-host-output-'):], 'REQUEST_ID_MISMATCH'
+              for name in ('stdout.txt','stderr.txt'):
+                  expected=meta['streams'][name]
+                  data=z.read(name)
+                  assert len(data)==expected['bytes'], 'BYTES_MISMATCH'
+                  assert hashlib.sha256(data).hexdigest()==expected['sha256'], 'SHA_MISMATCH'
+          print('PRIVATE_HOST_ZIP_CORRELATED=PASS')
+          PY
+      - name: Upload authenticated private Host ZIP Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.event.release.tag_name }}
+          path: ${{ runner.temp }}/host-output/output.zip
+          if-no-files-found: error
+          retention-days: 1
+      - name: Delete temporary private release and its tag
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release delete "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
