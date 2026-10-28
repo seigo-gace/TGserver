@@ -47,7 +47,8 @@ node scripts/topic-ledger-audit.js \
 - **既存Topic復元:** Liveとバックアップを完全比較し、実在するTopicのGroup・Topic ID・名称の一致が検証できたレコードだけを加算復元する。Project/Severityの個別対応、変更前後の件数、バックアップと差分を残す。既存値の上書き・欠落行の削除をしない。復旧不能な項目を推定値で埋めない。
 - **新規Project:** Source Registry／人間向け名称／Reader map／Gateway連携契約を同期し、既存Groupの空きと既存Topicの重複防止を確認。Live Registryの変更時は**承認済み差分だけ**適用し、P001-P014全体を古いファイルで置換しない。
 - **Topic新設:** 上記復旧・監査のあと、実際に新設が必要なProjectだけ `--project Pxxx --confirm-live-state --baseline-sha256 <監査済みSHA256>` を指定。**`--group G002`等の一括新設は禁止**。Provider作成結果の実IDを直ちにLive stateへ持続化する。途中失敗時は生成済みIDを消さず、次回差分から再開する。
-- **Topicの表示名変更:** Project IDを含む、名称だけで用途が分かる書式を先にレビューする。既存`topic_id`へのTelegram Topic renameのみ使用し、名前変更前の名称と物理IDの対応を安全な運用台帳に保全。新Topic作成・内部routingキー変更は行わない。1件canary後に対象範囲を広げ、失敗時は旧名へ戻せることを確認する。
+- **Topicの表示名変更:** 既存 `scripts/topic-title-rename.js` はデフォルト読取専用。既存Live台帳の `--state`、独立した過去バックアップの `--backup`、`--project`、`--severity`、ラベル台帳の `--labels`、`--registry` を明示する。変更を実施する場合のみ既存Provider Topic IDの歴史一致、監査SHA `--baseline-sha256`、実測した旧名 `--current-title`、単発 `--apply --confirm-live-state` が必要。実行結果のProvider受理だけでUI反映確認を完了扱いしない。これは**保護された本番Provider変更を許可する仕組みではなく、既存Ownerの権限境界内でのみ使用する実装**。
+- **Topicの表示名変更（対象の順序）:** Project IDを含む、名称だけで用途が分かる書式を先にレビューする。既存`topic_id`へのTelegram Topic renameのみ使用し、名前変更前の名称と物理IDの対応を安全な運用台帳に保全。新Topic作成・内部routingキー変更は行わない。1件canary後に対象範囲を広げ、失敗時は旧名へ戻せることを確認する。
 - **Runtime反映:** `src/storage/registry.ts` は起動時にRegistry/stateを読む。ファイル反映だけでは有効にならない。対象の既存TGserverだけを承認済み経路で再起動し、image/health/Registry/Topic stateの**実機readback**を行う。古いcheckoutからの`pull/reset`や`.tgs-state`上書きは禁止。
 - **通信テスト:** 既存Gateway配送先のlive受入と認証付きprivate経路を確認後、少量の非機密 canary で、Producer → Gateway durable 202 → Gateway delivery → TGserver ingest → **Telegram raw** → Meili/中央Readerを同一相関で確認。legacy `/ingest/bulk` の200 acceptedはraw到達保証ではない。
 
