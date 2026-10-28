@@ -12,6 +12,7 @@
  */
 
 import * as fs from "fs";
+import { createHash } from "crypto";
 import * as path from "path";
 import * as dotenv from "dotenv";
 import TelegramBot from "node-telegram-bot-api";
@@ -48,6 +49,10 @@ interface Registry {
 const DEFAULT_REGISTRY_PATH = path.resolve(__dirname, "../storage-registry.json");
 const DEFAULT_STATE_PATH = path.resolve(__dirname, "../.tgs-state/topics.json");
 const SEVERITIES = ["error", "warn", "info", "debug", "trace"] as const;
+const DISPLAY_LABELS_PATH = path.resolve(__dirname, "../config/topic-display-labels.json");
+const SEVERITY_DISPLAY: Record<string, string> = {
+  error: "エラー", warn: "警告", info: "情報", debug: "デバッグ", trace: "追跡",
+};
 
 function loadJson<T>(p: string): T {
   return JSON.parse(fs.readFileSync(p, "utf-8")) as T;
@@ -129,14 +134,30 @@ async function auditOrProvision(options: {
   statePath: string;
   filterProject?: string;
   filterGroup?: string;
+  baselineSha256?: string;
 }): Promise<void> {
-  const { auditOnly, confirmLiveState, registryPath, statePath, filterProject, filterGroup } = options;
+  const { auditOnly, confirmLiveState, registryPath, statePath, filterProject, filterGroup, baselineSha256 } = options;
   const registry = loadJson<Registry>(registryPath);
   const state = loadJson<TopicState>(statePath);
+  const displayLabels = loadJson<Record<string, string>>(DISPLAY_LABELS_PATH);
   validateRegistry(registry);
+  if (!fs.lstatSync(statePath).isFile() || fs.lstatSync(statePath).isSymbolicLink()) {
+    throw new Error("LIVE_STATE_FILE_UNSAFE");
+  }
 
   if (!auditOnly && !confirmLiveState) {
     throw new Error("PROVISION_REQUIRES_--confirm-live-state");
+  }
+  // No group-wide or implicit all-project mutation: protects missing historical Topic mappings.
+  if (!auditOnly && (!filterProject || filterGroup || !registry.projects[filterProject])) {
+    throw new Error("PROVISION_REQUIRES_SINGLE_--project");
+  }
+  if (!auditOnly) {
+    if (!baselineSha256 || !/^[a-f0-9]{64}$/.test(baselineSha256)) {
+      throw new Error("PROVISION_REQUIRES_--baseline-sha256");
+    }
+    const liveSha = createHash("sha256").update(fs.readFileSync(statePath)).digest("hex");
+    if (liveSha !== baselineSha256) throw new Error("TOPIC_LEDGER_CHANGED_REAUDIT_REQUIRED");
   }
 
   const token = process.env.TELEGRAM_BOT_TOKEN;
@@ -144,7 +165,14 @@ async function auditOrProvision(options: {
   const bot = !auditOnly && token ? new TelegramBot(token, { polling: false }) : null;
   const projectIds = selectedProjectIds(registry, filterProject, filterGroup);
 
-  if (!auditOnly) await preflightProvider(bot as TelegramBot, registry, projectIds);
+  if (!auditOnly) {
+    // A durable copy of the *actual* live state is required before any provider mutation.
+    const snapshot = `${statePath}.pre-provision-${Date.now()}-${process.pid}.json`;
+    fs.copyFileSync(statePath, snapshot, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(snapshot, 0o600);
+    console.log("TOPIC_LEDGER_PRE_PROVISION_BACKUP=SAVED_PRIVATE");
+    await preflightProvider(bot as TelegramBot, registry, projectIds);
+  }
 
   let expected = 0;
   let present = 0;
@@ -182,7 +210,12 @@ async function auditOrProvision(options: {
       if (auditOnly) continue;
 
       try {
-        const result = await (bot as any).createForumTopic(group.telegram_chat_id, topicName);
+        const label = displayLabels[projectId];
+        if (!label || /[\r\n]/.test(label)) throw new Error("DISPLAY_LABEL_MISSING_OR_UNSAFE");
+        const displayName = `${projectId}｜${label}｜${SEVERITY_DISPLAY[severity]}`;
+        if ([...displayName].length > 128) throw new Error("DISPLAY_LABEL_TOO_LONG");
+        // Physical Topic gets a human label; the internal routing key/topic_id is untouched.
+        const result = await (bot as any).createForumTopic(group.telegram_chat_id, displayName);
         const topicId = Number(result.message_thread_id);
         if (!Number.isSafeInteger(topicId) || topicId <= 0) throw new Error("INVALID_TOPIC_ID");
         if (!state[projectId]) state[projectId] = {};
@@ -223,6 +256,7 @@ const filterProject = valueAfter(args, "--project");
 const filterGroup = valueAfter(args, "--group");
 const registryPath = path.resolve(valueAfter(args, "--registry") ?? DEFAULT_REGISTRY_PATH);
 const statePath = path.resolve(valueAfter(args, "--state") ?? DEFAULT_STATE_PATH);
+const baselineSha256 = valueAfter(args, "--baseline-sha256");
 
 auditOrProvision({
   auditOnly,
@@ -231,6 +265,7 @@ auditOrProvision({
   statePath,
   filterProject,
   filterGroup,
+  baselineSha256,
 }).catch((error) => {
   console.error(`TOPIC_PROVISION_ERROR=${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
