@@ -71,7 +71,7 @@ Existing lane ambiguity cannot be repaired by inferring missing provenance.
 The 2026-10-07 change is Source/CI only until PR #26 merge and deployment approval.
 The live d5dae0c collector still uses keyword classification and discards Docker
 stream identity. Native-level/provenance runtime PASS is therefore not claimed.
-The 22 explicit baseline mappings are retained; P014 is exclusively a Gateway KB
+The historical baseline has 22 explicit mappings; the dated operational repair below records its exact replacement. P014 is exclusively a Gateway KB
 producer lane, never a container mapping. Unknown and test/staging/forensic/
 personal/Cloudflare/conversation-only containers are not automatically enrolled.
 Double-ingest risks do not authorize disabling either producer without actual
@@ -82,8 +82,8 @@ same-event evidence and a coverage decision.
 A missing legacy container (`ai-llama-router`) aborted the whole tick before
 receipt confirmation/delivery. Each source now retains its own failed cursor
 and reports a bounded error code on transitions; healthy sources and queue
-forwarding continue. Missing sources are not silently called healthy or removed.
-The verified existing `ai-core-model-gate` container is explicitly mapped to P009;
+forwarding continue. Missing sources are not silently called healthy. The retired, nonexistent `ai-llama-router` is explicitly removed from the active manifest after confirming its existing replacement; its queued logs and durable cursor remain intact.
+The verified existing `ai-core-model-gate` container replaces that active mapping at P009;
 no auto-discovery/enrollment or model invocation is introduced.
 
 Archived TG flush receipts are read through an explicit read-only mount and

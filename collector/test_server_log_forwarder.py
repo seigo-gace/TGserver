@@ -22,7 +22,7 @@ class ForwarderTests(unittest.TestCase):
           'tgserver-tgs-1':'P001','tgserver-redis-1':'P001','tgserver-meilisearch-1':'P001',
           'debug-ai-debug-ai-1':'P004','debug-ai-sandbox-runner-1':'P004',
           'astera-v8':'P002','astera-v8-evidence-search':'P002','astera-v8-evaluator':'P002',
-          'djpmcp-http':'P006','ai-llama-router':'P009','ai-qwen3':'P009',
+          'djpmcp-http':'P006','ai-qwen3':'P009',
           'ai-granite':'P009','ai-coder':'P009','ai-ministral':'P009',
           'astera-app-api':'P010','astera-app':'P010','astera-billing-billing-api-1':'P010',
           'libral-vault-libral-vault-1':'P011','webhook-gateway-api-1':'P013',
