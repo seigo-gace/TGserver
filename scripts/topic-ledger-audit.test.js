@@ -89,3 +89,22 @@ test("human-visible labels are separate from stable machine keys", () => {
     }
   }
 });
+
+test("provider mutation blocks group-wide or unqualified creation before any Telegram call", () => {
+  const { spawnSync } = require("node:child_process");
+  const root = path.resolve(__dirname, "..");
+  const run = (args) => spawnSync(process.execPath,
+    ["-r", "ts-node/register", "scripts/topics-provision.ts", ...args],
+    { cwd: root, encoding: "utf8", timeout: 20000,
+      env: { ...process.env, TELEGRAM_BOT_TOKEN: "" } });
+  const group = run(["--group", "G002", "--confirm-live-state"]);
+  assert.equal(group.status, 1, group.stderr);
+  assert.match(group.stderr, /PROVISION_REQUIRES_SINGLE_--project/);
+  const noBaseline = run(["--project", "P015", "--confirm-live-state"]);
+  assert.equal(noBaseline.status, 1, noBaseline.stderr);
+  assert.match(noBaseline.stderr, /PROVISION_REQUIRES_--baseline-sha256/);
+  const outdated = run(["--project", "P015", "--confirm-live-state",
+    "--baseline-sha256", "0".repeat(64)]);
+  assert.equal(outdated.status, 1, outdated.stderr);
+  assert.match(outdated.stderr, /TOPIC_LEDGER_CHANGED_REAUDIT_REQUIRED/);
+});
