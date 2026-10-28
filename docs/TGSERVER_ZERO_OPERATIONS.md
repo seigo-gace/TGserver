@@ -40,11 +40,13 @@ node scripts/topic-ledger-audit.js \
 
 全体なら全Project、`--project P015`ならP015だけを**監査**する。結果の`RECOVERY_REQUIRED`は復旧候補あり、`UNVERIFIED_MISSING`は存在不明、`CONFLICT`は要調査。いずれも新Topic作成の許可ではない。監査結果はTopic IDの実値を出力しない。既存Stateを一切書き換えない。
 
+新Topicを本当に作成する場合の保護フラグは、監査時の`state_sha256`をそのまま使う`--baseline-sha256 <64桁SHA256>`。Registry/Stateの過去バックアップとProvider側の一致確認が先に必要で、**このSHA一致だけではTopic作成の許可にならない**。実Stateが監査後に変更されたらProvisionerは拒否する。
+
 ## 4. 保護された変更の順序
 
 - **既存Topic復元:** Liveとバックアップを完全比較し、実在するTopicのGroup・Topic ID・名称の一致が検証できたレコードだけを加算復元する。Project/Severityの個別対応、変更前後の件数、バックアップと差分を残す。既存値の上書き・欠落行の削除をしない。復旧不能な項目を推定値で埋めない。
 - **新規Project:** Source Registry／人間向け名称／Reader map／Gateway連携契約を同期し、既存Groupの空きと既存Topicの重複防止を確認。Live Registryの変更時は**承認済み差分だけ**適用し、P001-P014全体を古いファイルで置換しない。
-- **Topic新設:** 上記復旧・監査のあと、実際に新設が必要なProjectだけ `--project Pxxx --confirm-live-state` を指定。**`--group G002`等の一括新設は禁止**。Provider作成結果の実IDを直ちにLive stateへ持続化する。途中失敗時は生成済みIDを消さず、次回差分から再開する。
+- **Topic新設:** 上記復旧・監査のあと、実際に新設が必要なProjectだけ `--project Pxxx --confirm-live-state --baseline-sha256 <監査済みSHA256>` を指定。**`--group G002`等の一括新設は禁止**。Provider作成結果の実IDを直ちにLive stateへ持続化する。途中失敗時は生成済みIDを消さず、次回差分から再開する。
 - **Topicの表示名変更:** Project IDを含む、名称だけで用途が分かる書式を先にレビューする。既存`topic_id`へのTelegram Topic renameのみ使用し、名前変更前の名称と物理IDの対応を安全な運用台帳に保全。新Topic作成・内部routingキー変更は行わない。1件canary後に対象範囲を広げ、失敗時は旧名へ戻せることを確認する。
 - **Runtime反映:** `src/storage/registry.ts` は起動時にRegistry/stateを読む。ファイル反映だけでは有効にならない。対象の既存TGserverだけを承認済み経路で再起動し、image/health/Registry/Topic stateの**実機readback**を行う。古いcheckoutからの`pull/reset`や`.tgs-state`上書きは禁止。
 - **通信テスト:** 既存Gateway配送先のlive受入と認証付きprivate経路を確認後、少量の非機密 canary で、Producer → Gateway durable 202 → Gateway delivery → TGserver ingest → **Telegram raw** → Meili/中央Readerを同一相関で確認。legacy `/ingest/bulk` の200 acceptedはraw到達保証ではない。
