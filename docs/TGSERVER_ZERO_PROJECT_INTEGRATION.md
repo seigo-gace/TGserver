@@ -176,17 +176,16 @@ Registryの各Project × 5 severityとLive stateを比較し、`PRESENT / MISSIN
 
 ### Provision
 
-Provisionは`--confirm-live-state`必須です。
+Provisionは**既存Live台帳と実Telegram Topicの差分を検証し、台帳バックアップが存在する場合に限って**実施します。新しい運用ルールでは一括 `--group` 指定は禁止です。必須引数は `--project`、`--confirm-live-state`、監査済みLive Stateの `--baseline-sha256` です。
 
 ```bash
-npm run topics:provision -- --group G002 --confirm-live-state
+# 読取監査：実VPSのLIVEパスと既存Backupを指定（この例の変数は実測で設定）
+node scripts/topic-ledger-audit.js --registry "$LIVE_REGISTRY" --state "$LIVE_TOPICS" --backup "$LIVE_BACKUP"
+# 既存Topicの物理IDが全件復元・照合され、Providerで真に新規が必要なProjectだけ実行可能
+npm run topics:provision -- --project "$APPROVED_PROJECT" --registry "$LIVE_REGISTRY" --state "$LIVE_TOPICS" --confirm-live-state --baseline-sha256 "$AUDITED_SHA256"
 ```
 
-またはProject単位:
-
-```bash
-npm run topics:provision -- --project P006 --confirm-live-state
-```
+`UNVERIFIED_MISSING`・`BACKUP_CONFLICT`・旧State欠落を新規Topic作成の理由としません。Telegram Groupで過去作成済みのTopicが見える場合は既存Topic IDの復元を優先します。実本番でのTopic新設・改名・Registry更新・Restartは別の保護変更として扱います。標準ルールは [ZERO Operations](TGSERVER_ZERO_OPERATIONS.md) を参照します。
 
 `--registry <path>` / `--state <path>`で明示Authorityを指定できます。
 
