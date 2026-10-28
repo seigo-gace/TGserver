@@ -55,7 +55,7 @@ function validatedRegistry(registry) {
   }
   const ids = new Set();
   for (const [groupId, group] of Object.entries(registry.groups)) {
-    if (!/^G\\d{3}$/.test(groupId) || !Array.isArray(group.projects) ||
+    if (!/^G\d{3}$/.test(groupId) || !Array.isArray(group.projects) ||
         !Number.isSafeInteger(group.capacity?.max_projects) ||
         group.projects.length > group.capacity.max_projects) {
       throw new Error("GROUP_CAPACITY_OR_SCHEMA_INVALID:" + groupId);
@@ -108,7 +108,7 @@ function inspectState(state, registry, label) {
 function desiredName(projectId, severity, labels) {
   const label = labels[projectId];
   if (typeof label !== "string" || !label.trim() ||
-      /[\\r\\n\\x00-\\x1f]/.test(label)) {
+      /[\r\n\x00-\x1f]/.test(label)) {
     throw new Error("DISPLAY_LABEL_MISSING_OR_UNSAFE:" + projectId);
   }
   const result = projectId + "｜" + label.trim() + "｜" + SEVERITY_LABELS[severity];
@@ -175,11 +175,11 @@ function main() {
     const labels = readJsonFile(args.labels || path.join(root, "config/topic-display-labels.json"));
     const backups = args.backups.map(readJsonFile);
     const result = audit(registry, state, backups, labels, args.project);
-    process.stdout.write(JSON.stringify(result, null, 2) + "\\n");
+    process.stdout.write(JSON.stringify(result, null, 2) + "\n");
     process.exitCode = result.status === "CONSISTENT" ? 0 : 2;
   } catch (error) {
     process.stderr.write("TOPIC_LEDGER_AUDIT_ERROR=" +
-      String(error?.message || error).replace(/[\\r\\n]/g, " ") + "\\n");
+      String(error?.message || error).replace(/[\r\n]/g, " ") + "\n");
     process.exitCode = 1;
   }
 }
