@@ -139,3 +139,11 @@ E2E cannot yet be declared PASS.
 - **安全境界:** producer-side Canonical validation、fixed Gateway path、fixed destination、Bearer token、fixed User-Agent、202 durable receipt確認、TGserver direct fallbackなし。
 - **Test:** `collector/test_devlog_producer.py`を追加しTGS CIへ組込み。
 - **Runtime:** Gateway/TGserver Sourceはmain反映済みだが、Producer runtime config / Secret injection / live Canonical E2Eは未実行。
+
+## 2026-10-29 JST — ZERO onboarding and operational log recovery
+
+Master commissioned verification of GPT-authored registration/topic rules and actual operation. Preserved the staged live registry, all existing physical IDs, private backups and other worktrees. Verified 75 live routes, G001 10/10 and G002 5/10; P015 existing canary has same-event index/message correlation. Found stale prohibition/readiness docs and an image-embedded Repo map missing P015. Added read-only onboarding audit, capacity/alias/prefix checks and explicit Compose Repo-map residency. New registration must qualify Source, loaded Runtime, Producer and raw/search independently.
+
+Found the live collector stopped delivery after an absent legacy container. Isolated per-source capture failures; retained failed cursors; added archived flush-receipt readback and indexed confirmation; explicitly enrolled existing ai-core-model-gate=P009. Existing queue/history/identities are retained. Provisioner now locks concurrent writers, atomically fsyncs state and journals uncertain Provider results instead of blindly retrying/recreating topics.
+
+Validation: canonical npm test passed; 9 forwarding regressions and 11 producer regressions passed. Current #50 records final Source/CI/Runtime and remaining catch-up/PC gates. No new Group/Topic, automatic AI reviewer, model invocation, delegation or Notion duty was added.

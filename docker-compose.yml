@@ -8,6 +8,7 @@ services:
       - ./.tgs-state:/app/.tgs-state
       - ./archive:/app/archive
       - ./storage-registry.json:/app/storage-registry.json:ro
+      - ./.github/tgserver-zero-project-map.json:/app/.github/tgserver-zero-project-map.json:ro
     depends_on:
       - redis
       - meilisearch

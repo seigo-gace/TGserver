@@ -20,5 +20,6 @@
   "webhook-gateway-api-1": "P013",
   "webhook-gateway-worker-1": "P013",
   "webhook-gateway-postgres-1": "P013",
-  "webhook-gateway-redis-1": "P013"
+  "webhook-gateway-redis-1": "P013",
+  "ai-core-model-gate": "P009"
 }

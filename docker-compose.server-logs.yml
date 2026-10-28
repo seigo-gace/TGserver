@@ -6,9 +6,11 @@ services:
       SERVER_LOG_MANIFEST: /app/server-log-projects.json
       SERVER_LOG_REGISTRY: /sources/storage-registry.json
       SERVER_LOG_RECEIPTS: /sources/tgs-receipts
+      SERVER_LOG_ARCHIVED_RECEIPTS: /sources/tgs-archived-receipts
     group_add:
       - "${DOCKER_SOCKET_GID:?read back host Docker socket group before deployment}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./storage-registry.json:/sources/storage-registry.json:ro
       - ./.tgs-state:/sources/tgs-receipts:ro
+      - ./archive/receipts:/sources/tgs-archived-receipts:ro

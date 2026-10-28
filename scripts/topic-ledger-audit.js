@@ -55,18 +55,28 @@ function validatedRegistry(registry) {
     throw new Error("REGISTRY_SCHEMA_INVALID");
   }
   const ids = new Set();
+  const chats = new Set();
   for (const [groupId, group] of Object.entries(registry.groups)) {
     if (!/^G\d{3}$/.test(groupId) || !Array.isArray(group.projects) ||
         !Number.isSafeInteger(group.capacity?.max_projects) ||
-        group.projects.length > group.capacity.max_projects) {
+        group.capacity.max_projects < 1 || group.capacity.max_projects > 10 ||
+        group.projects.length > group.capacity.max_projects ||
+        (group.capacity.max_topics !== undefined &&
+          (!Number.isSafeInteger(group.capacity.max_topics) ||
+           group.capacity.max_topics < group.projects.length * SEVERITIES.length))) {
       throw new Error("GROUP_CAPACITY_OR_SCHEMA_INVALID:" + groupId);
+    }
+    if (group.telegram_chat_id !== undefined) {
+      if (chats.has(String(group.telegram_chat_id))) throw new Error("GROUP_PHYSICAL_ID_DUPLICATE");
+      chats.add(String(group.telegram_chat_id));
     }
     if (new Set(group.projects).size !== group.projects.length) {
       throw new Error("GROUP_DUPLICATE_PROJECT:" + groupId);
     }
     for (const projectId of group.projects) {
       if (ids.has(projectId) ||
-          registry.projects[projectId]?.storage_group_id !== groupId) {
+          registry.projects[projectId]?.storage_group_id !== groupId ||
+          !new RegExp("^" + projectId + "_(?:[A-Za-z0-9]+_)*$").test(registry.projects[projectId]?.topic_prefix || "")) {
         throw new Error("PROJECT_GROUP_MISMATCH:" + projectId);
       }
       ids.add(projectId);
@@ -189,4 +199,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { audit, desiredName, inspectState, parseArgs };
+module.exports = { audit, desiredName, inspectState, parseArgs, validatedRegistry, readJsonFile };

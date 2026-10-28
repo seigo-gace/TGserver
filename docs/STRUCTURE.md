@@ -142,3 +142,8 @@ GitHub BridgeはCore Runtimeへ新しいSearch APIやSecret配布経路を追加
 - `docs/SERVER_LOG_FORWARDING.md`: system/activation/retry/privacy contract.
 
 - `collector/test_server_log_forwarder.py`: native severity, stream identity, explicit mapping, privacy and durable receipt boundary regressions; executed by TGS CI.
+
+### ZERO new-project operations
+
+- `scripts/project-onboarding-audit.js` / `.test.js`: read-only Repo/stream, Group capacity, routing-ledger and explicit system-source audit. No Provider call or activation.
+- `scripts/topics-provision-safety.test.js`: existing provisioner concurrency and provider/persistence interruption regressions.

@@ -26,7 +26,7 @@ class ForwarderTests(unittest.TestCase):
           'ai-granite':'P009','ai-coder':'P009','ai-ministral':'P009',
           'astera-app-api':'P010','astera-app':'P010','astera-billing-billing-api-1':'P010',
           'libral-vault-libral-vault-1':'P011','webhook-gateway-api-1':'P013',
-          'webhook-gateway-worker-1':'P013','webhook-gateway-postgres-1':'P013','webhook-gateway-redis-1':'P013'}
+          'webhook-gateway-worker-1':'P013','webhook-gateway-postgres-1':'P013','webhook-gateway-redis-1':'P013','ai-core-model-gate':'P009'}
         self.assertEqual(manifest,expected)
         for n in ['unknown-container','astera-app-api-staging','astera-app-api-e2e-live',
                   'astera-v8-smoke-7377','asteria-ab-baseline-forensic']:
@@ -121,8 +121,33 @@ class ForwarderTests(unittest.TestCase):
             with patch.object(f,'docker_lines',return_value=[]):q.tick()
             self.assertEqual(q.db.execute('SELECT sum(confirmed) FROM records').fetchone()[0],1)
             with patch.object(f,'docker_lines',side_effect=RuntimeError('truncated')):
-                with self.assertRaises(RuntimeError):q.tick()
+                q.tick()
+                self.assertEqual(q.source_errors, {'tgs':'RuntimeError'})
             self.assertEqual(q.db.execute('SELECT since FROM cursors').fetchone(),cursor)
+            q.db.close()
+
+    def test_missing_source_does_not_starve_later_sources_or_archived_receipts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            (root/'manifest').write_text('{"missing":"P001","healthy":"P001"}')
+            (root/'registry').write_text('{"projects":{"P001":{}}}')
+            archive=root/'archive';archive.mkdir()
+            (archive/'receipts-2026-10-01.log').write_text('1 '+('a'*16)+'\n')
+            q=f.ServerLogForwarder(root,root/'manifest',root/'registry',root,
+                                  'http://127.0.0.1:3000',archive)
+            q.db.execute('INSERT INTO records VALUES(?,?,?, ?,?)',
+                         ('old','{}','a'*16,1,0));q.db.commit()
+            def capture(name, since):
+                if name=='missing': raise RuntimeError('DOCKER_LOG_HTTP_404')
+                return [('stdout',STAMP+' healthy operation')]
+            response=Mock()
+            receipt={'results':[{'status':'accepted','hash':'b'*16}]}
+            with patch.object(f,'docker_lines',side_effect=capture),patch.object(f.urllib.request,'urlopen',return_value=response),patch.object(f.json,'load',return_value=receipt):
+                q.tick()
+            self.assertEqual(q.source_errors,{'missing':'DOCKER_LOG_HTTP_404'})
+            self.assertEqual(q.db.execute('SELECT name FROM cursors').fetchall(),[('healthy',)])
+            self.assertEqual(q.db.execute('SELECT confirmed FROM records WHERE id="old"').fetchone(),(1,))
+            self.assertEqual(q.db.execute('SELECT count(*) FROM records WHERE hash=?',('b'*16,)).fetchone(),(1,))
             q.db.close()
 
     def test_rejected_receipt_retains_queue(self):

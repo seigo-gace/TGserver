@@ -50,7 +50,7 @@ MasterがTerminalからLogをCHATへ貼る操作は、この経路で取得で�
 | Group | Role | Source project count | Capacity |
 |---|---|---:|---:|
 | `G001` | 初代TGserver ZERO | 10 | 10/10 |
-| `G002` | `TGserver 1st` | 5 | 5/10 (P015 source registration; live topic unverified) |
+| `G002` | `TGserver 1st` | 5 | 5/10 (P015 Live台帳5/5を2026-10-29 JST再照合) |
 
 1 Groupの正規上限は10 Projectです。10 Project × 5 severity = 50 bufferの既存設計を維持し、11件目以降をG001へ詰め込みません。
 
@@ -72,7 +72,7 @@ MasterがTerminalからLogをCHATへ貼る操作は、この経路で取得で�
 | `seigo-gace/modular-catalog` | `default` | `P012` | G002 | registered |
 | `seigo-gace/webhook-gateway` | `default` | `P013` | G002 | registered |
 | `seigo-gace/gace-dev-kb` | `default` | `P014` | G002 | registered |
-| `seigo-gace/G-ACEserver` | `default` | `P015` | G002 | source registered; live topic/provision/producer/search not verified |
+| `seigo-gace/G-ACEserver` | `default` | `P015` | G002 | Live台帳5/5・既存VPS canary相関確認。PC発Producerは未検証 |
 
 `ai-core=P009`はRepository authorityが確認できるまで架空Repo名をReader Mapへ追加しません。
 
@@ -167,6 +167,8 @@ Current ZEROではlegacy recoverable indexingの全件Coverageを証明するled
 Telegram UIの見た目とGitHub commit済み`.tgs-state/topics.json`だけをLive Topic Authorityとして扱いません。TGserver Runtime RouterはVPS上のLive `.tgs-state/topics.json`を使用するため、Topic作成前にそのLive stateをReadbackします。
 
 ### Read-only audit
+
+新規登録は先に `npm run topics:onboarding-audit -- --repo <OWNER/REPO> --stream <STREAM> --registry <LIVE_REGISTRY> --state <LIVE_STATE>`。Reader mapと台帳を分けて確認する。実行例・上限・新設/復旧・Runtime対応表reloadの正本は [`TGSERVER_ZERO_OPERATIONS.md`](TGSERVER_ZERO_OPERATIONS.md)。Source snapshotをLiveとして扱わない。
 
 ```bash
 npm run topics:provision -- --audit

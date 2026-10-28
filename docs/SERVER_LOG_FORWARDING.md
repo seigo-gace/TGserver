@@ -76,3 +76,24 @@ producer lane, never a container mapping. Unknown and test/staging/forensic/
 personal/Cloudflare/conversation-only containers are not automatically enrolled.
 Double-ingest risks do not authorize disabling either producer without actual
 same-event evidence and a coverage decision.
+
+## 2026-10-29 JST operational repair
+
+A missing legacy container (`ai-llama-router`) aborted the whole tick before
+receipt confirmation/delivery. Each source now retains its own failed cursor
+and reports a bounded error code on transitions; healthy sources and queue
+forwarding continue. Missing sources are not silently called healthy or removed.
+The verified existing `ai-core-model-gate` container is explicitly mapped to P009;
+no auto-discovery/enrollment or model invocation is introduced.
+
+Archived TG flush receipts are read through an explicit read-only mount and
+`SERVER_LOG_ARCHIVED_RECEIPTS`. Confirmation uses an indexed hash lookup, avoiding
+a full queue scan per receipt. No rows, payloads, cursors or old identities are
+rewritten or deleted. The roughly 213k pending records observed at task start
+remain retained and require measured draining; this is not immediate full catch-up.
+
+The Source repair supersedes the historical d5dae0c deployment note only when
+Current #50 records exact Source/mount parity and actual runtime readback. New
+source-stream identities may recapture the existing two-second overlap; they do
+not authorize widening the capture window or claiming exactly-once delivery.
+Conversation collection continues on the same existing container and state.

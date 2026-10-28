@@ -59,7 +59,15 @@ function loadJson<T>(p: string): T {
 }
 
 function saveJson(p: string, data: unknown): void {
-  fs.writeFileSync(p, JSON.stringify(data, null, 2) + "\n", "utf-8");
+  const tmp = `${p}.tmp-${process.pid}`;
+  const fd = fs.openSync(tmp, "wx", 0o600);
+  try {
+    fs.writeFileSync(fd, JSON.stringify(data, null, 2) + "\n", "utf-8");
+    fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
+  fs.renameSync(tmp, p);
+  const dir = fs.openSync(path.dirname(p), "r");
+  try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
 }
 
 function sleep(ms: number): Promise<void> {
@@ -141,6 +149,9 @@ async function auditOrProvision(options: {
   const state = loadJson<TopicState>(statePath);
   const displayLabels = loadJson<Record<string, string>>(DISPLAY_LABELS_PATH);
   validateRegistry(registry);
+  const ledger = require("./topic-ledger-audit.js");
+  ledger.validatedRegistry(registry);
+  ledger.inspectState(state, registry, "live");
   if (!fs.lstatSync(statePath).isFile() || fs.lstatSync(statePath).isSymbolicLink()) {
     throw new Error("LIVE_STATE_FILE_UNSAFE");
   }
@@ -171,7 +182,15 @@ async function auditOrProvision(options: {
     fs.copyFileSync(statePath, snapshot, fs.constants.COPYFILE_EXCL);
     fs.chmodSync(snapshot, 0o600);
     console.log("TOPIC_LEDGER_PRE_PROVISION_BACKUP=SAVED_PRIVATE");
+    const registrySha = createHash("sha256").update(fs.readFileSync(registryPath)).digest("hex");
     await preflightProvider(bot as TelegramBot, registry, projectIds);
+    if (createHash("sha256").update(fs.readFileSync(statePath)).digest("hex") !== baselineSha256 ||
+        createHash("sha256").update(fs.readFileSync(registryPath)).digest("hex") !== registrySha) {
+      throw new Error("TOPIC_LEDGER_CHANGED_REAUDIT_REQUIRED");
+    }
+    if (fs.existsSync(`${statePath}.provision-intent.json`)) {
+      throw new Error("PROVIDER_INTENT_UNRESOLVED_RECONCILE_REQUIRED");
+    }
   }
 
   let expected = 0;
@@ -201,7 +220,7 @@ async function auditOrProvision(options: {
       const existing = projectState[topicName];
       if (existing && Number.isSafeInteger(existing.topic_id) && existing.topic_id > 0) {
         present += 1;
-        console.log(`[PRESENT] ${projectId} ${project.storage_group_id} ${topicName} topic_id=${existing.topic_id}`);
+        console.log(`[PRESENT] ${projectId} ${project.storage_group_id} ${topicName} topic_id=REDACTED`);
         continue;
       }
 
@@ -215,9 +234,13 @@ async function auditOrProvision(options: {
         const displayName = `${projectId}｜${label}｜${SEVERITY_DISPLAY[severity]}`;
         if ([...displayName].length > 128) throw new Error("DISPLAY_LABEL_TOO_LONG");
         // Physical Topic gets a human label; the internal routing key/topic_id is untouched.
+        // If provider success/persistence is interrupted, the next run must
+        // reconcile this intent rather than create another physical topic.
+        saveJson(`${statePath}.provision-intent.json`, { projectId, topicName, started_at: nowIso() });
         const result = await (bot as any).createForumTopic(group.telegram_chat_id, displayName);
         const topicId = Number(result.message_thread_id);
         if (!Number.isSafeInteger(topicId) || topicId <= 0) throw new Error("INVALID_TOPIC_ID");
+        saveJson(`${statePath}.provision-intent.json`, { projectId, topicName, topic_id: topicId });
         if (!state[projectId]) state[projectId] = {};
         state[projectId][topicName] = {
           topic_id: topicId,
@@ -225,12 +248,14 @@ async function auditOrProvision(options: {
           successor_serial: 0,
         };
         saveJson(statePath, state);
+        fs.unlinkSync(`${statePath}.provision-intent.json`);
         created += 1;
-        console.log(`[CREATED] ${projectId} ${project.storage_group_id} ${topicName} topic_id=${topicId}`);
-        await sleep(1000);
+        console.log(`[CREATED] ${projectId} ${project.storage_group_id} ${topicName} topic_id=REDACTED`);
+        await sleep(3000);
       } catch (error) {
         failed += 1;
-        console.error(`[CREATE_FAILED] ${projectId} ${project.storage_group_id} ${topicName}: ${error instanceof Error ? error.message : String(error)}`);
+        console.error(`[CREATE_FAILED] ${projectId} ${project.storage_group_id} ${topicName}: PROVIDER_OR_PERSISTENCE_FAILURE`);
+        throw new Error("PROVISION_STOPPED_RECONCILE_INTENT_BEFORE_RETRY");
       }
     }
   }
@@ -258,7 +283,16 @@ const registryPath = path.resolve(valueAfter(args, "--registry") ?? DEFAULT_REGI
 const statePath = path.resolve(valueAfter(args, "--state") ?? DEFAULT_STATE_PATH);
 const baselineSha256 = valueAfter(args, "--baseline-sha256");
 
-auditOrProvision({
+async function main(): Promise<void> {
+  const lockPath = `${statePath}.provision.lock`;
+  let lock: number | undefined;
+  try {
+    if (!auditOnly) {
+      try { lock = fs.openSync(lockPath, "wx", 0o600); }
+      catch { throw new Error("TOPIC_PROVISION_LOCKED_RECONCILE_BEFORE_RETRY"); }
+      fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, started_at: nowIso() }));
+    }
+    await auditOrProvision({
   auditOnly,
   confirmLiveState,
   registryPath,
@@ -266,7 +300,12 @@ auditOrProvision({
   filterProject,
   filterGroup,
   baselineSha256,
-}).catch((error) => {
+    });
+  } finally {
+    if (lock !== undefined) { fs.closeSync(lock); fs.unlinkSync(lockPath); }
+  }
+}
+main().catch((error) => {
   console.error(`TOPIC_PROVISION_ERROR=${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
 });

@@ -62,10 +62,29 @@ node scripts/topic-ledger-audit.js \
 
 ## 6. 証拠と完了条件
 
-GitHubの対象Currentに、対象Project ID、変更を行った実Host、Source/Live各SHA、対象Group、変更前後の状態件数、Topic ID対応の検証方法、実行主体、readback結果、rollback先を**秘密や生のPrivate Topic IDを漏らさない形で**記録する。Notionには要約、GitHubには技術的Continuationを残す。
+GitHubの対象Currentに、対象Project ID、変更を行った実Host、Source/Live各SHA、対象Group、変更前後の状態件数、Topic ID対応の検証方法、実行主体、readback結果、rollback先を**秘密や生のPrivate Topic IDを漏らさない形で**記録する。Notionへの要約はGPTアプリCHATにだけ適用する。SERVER_AIの本作業記録はGitHubに残し、Notion作業を追加しない。
 
 **合格を分ける:** `SOURCE_REGISTERED`／`LIVE_REGISTRY_LOADED`／`TOPIC_ID_MATCH_VERIFIED`／`DISPLAY_TITLE_VERIFIED`／`GATEWAY_RECEIVED`／`TGS_ACCEPTED`／`TELEGRAM_RAW_VERIFIED`／`SEARCH_VERIFIED`。最後まで確認できた項目だけをPASSとする。
 
-### 現在のP015未完了事項（2026-10-28）
+### 2026-10-29 JST 照合済み状態と新規登録
 
-2026-10-04の65/65 Topic、10-07のP014を含む70 route、10-13の一部台帳復旧、10-28のCurrent Live台帳にP011/P012/P014が見えないという**時系列不整合が存在**。MasterはTelegram Group UIでP014まで存在すると報告。先に10-07/10-08のRuntime証拠と10-13復旧バックアップから既存Topic IDを照合し、P001-P014の復旧を計画する。**P015作成・既存Topic rename・Live反映を現時点で実行しない。**
+10月28日の[#50復旧記録](https://github.com/seigo-gace/TGserver/issues/50)の記載だけに依存せず、Live stateを再照合した。P001–P015は75 route、欠落・物理ID衝突なし。G001は10/10、G002は5/10。P015の既存canaryは検索の同一eventIdにTelegram message相関を持つ。**P015の再作成は禁止**。これは全履歴coverageやPCからの送信完了を証明しない。最新技術証拠はCurrent #50の追記を参照する。
+
+新規Repo/streamの初動は、既存番号・別stream・名称違いを先に調べる。Reader map未登録とTopic未作成を混同しない。
+
+```bash
+npm run topics:onboarding-audit -- --repo seigo-gace/G-ACEserver --stream default \
+  --registry <LIVE_REGISTRY_JSON> --state <LIVE_TOPICS_JSON>
+```
+
+このコマンドは書込・Provider呼出しゼロ。空きProject数、既存Project ID、5 severity台帳、system収集対象を示す。`RUNTIME_NOT_VERIFIED`は実際にProducer/Runtimeを検証するまで維持する。未登録Repoだから新P番号を発行するのではなく、既存Registry/Repository authorityとの照合が先。
+
+新規導入は以下を一つの変更単位にする。
+
+1. 所有Repo/stream、既存番号、Group空き、表示名、記録対象と非対象を確認。G001には追加しない。10 Project/Groupと50標準Topic/GroupはZEROの運用上限。`max_topics=1000`をTelegramの保証値や新設許可として扱わない。
+2. `storage-registry.json` / `config/topic-display-labels.json` / `.github/tgserver-zero-project-map.json`を加算同期。systemログは実在する本番コンテナだけ`collector/server-log-projects.json`へ明示登録。コンテナがない開発専用Projectには架空のsystem sourceを作らない。
+3. Live台帳・独立バックアップ・Provider作成履歴を監査。欠落はまず復旧し、真に新しいProjectのみ既存provisionerを使う。新Groupの作成や自動割当は行わない。
+4. RegistryとRepo mapは起動時読込。Composeのbind mount先の実ファイルとコンテナ内readbackを比較し、対象サービスだけ反映する。ディスク上で更新しただけでは`LIVE_REGISTRY_LOADED`にしない。
+5. system収集、Canonical開発イベント、Readerを別々に確認する。Gatewayの既存宛先/認証を再利用し、少量の同一eventIdで202受領→delivery→Telegram flush hash/message相関→検索まで検証。PC発のProducerはPC発の実測が必要。
+
+Provisionerはstate隣の排他lock、原子的置換、fsyncを使用する。Provider呼出し前にprivateな`*.provision-intent.json`を保存し、成功IDを記録してstateへ反映後に消す。応答不明/保存失敗では残したintentを照合してから再開する。lockやintentを理由なしに削除して再実行しない。クラッシュ後は生存processとProvider/台帳を確認する。台帳ロールバックだけでProvider Topicを消せたとは扱わない。

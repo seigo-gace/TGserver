@@ -131,7 +131,7 @@ def docker_lines(name, since, socket_path='/var/run/docker.sock'):
 
 
 class ServerLogForwarder:
-    def __init__(self, state, manifest, registry, receipts, url):
+    def __init__(self, state, manifest, registry, receipts, url, archived_receipts=None):
         self.db = sqlite3.connect(pathlib.Path(state) / 'server-stdout.sqlite')
         pathlib.Path(state, 'server-stdout.sqlite').chmod(0o600)
         self.db.execute('PRAGMA journal_mode=WAL')
@@ -141,6 +141,7 @@ class ServerLogForwarder:
         for name, definition in [('attempted_at', 'INTEGER DEFAULT 0'), ('confirmed', 'INTEGER DEFAULT 0')]:
             if name not in columns:
                 self.db.execute('ALTER TABLE records ADD COLUMN ' + name + ' ' + definition)
+        self.db.execute('CREATE INDEX IF NOT EXISTS records_hash_lookup ON records(hash) WHERE hash IS NOT NULL')
         self.db.execute('CREATE TABLE IF NOT EXISTS cursors(name TEXT PRIMARY KEY,since INTEGER NOT NULL)')
         self.db.execute('UPDATE records SET attempted_at=? WHERE hash IS NOT NULL AND attempted_at=0', (int(time.time()),))
         self.db.commit()
@@ -150,22 +151,38 @@ class ServerLogForwarder:
             raise ValueError('UNKNOWN_PROJECT_MAPPING')
         self.receipts = pathlib.Path(receipts)
         self.url = url.rstrip('/')
+        self.archived_receipts = pathlib.Path(archived_receipts) if archived_receipts else None
+        self.source_errors = {}
 
     def tick(self):
         for name, project in self.manifest.items():
             cursor = self.db.execute('SELECT since FROM cursors WHERE name=?', (name,)).fetchone()
             since = cursor[0] if cursor else int(time.time()) - 86400
-            lines = docker_lines(name, max(0, since - 2))
-            latest = since
-            with self.db:
-                for stream, line in lines:
-                    identity, payload = build_log(name, project, line, stream)
-                    self.db.execute('INSERT OR IGNORE INTO records(id,payload) VALUES(?,?)',
-                                    (identity, json.dumps(payload, ensure_ascii=False)))
-                    latest = max(latest, int(datetime.datetime.fromisoformat(payload['timestamp'].replace('Z', '+00:00')).timestamp()))
-                self.db.execute('INSERT INTO cursors(name,since) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET since=excluded.since', (name, latest))
+            try:
+                lines = docker_lines(name, max(0, since - 2))
+                latest = since
+                with self.db:
+                    for stream, line in lines:
+                        identity, payload = build_log(name, project, line, stream)
+                        self.db.execute('INSERT OR IGNORE INTO records(id,payload) VALUES(?,?)',
+                                        (identity, json.dumps(payload, ensure_ascii=False)))
+                        latest = max(latest, int(datetime.datetime.fromisoformat(payload['timestamp'].replace('Z', '+00:00')).timestamp()))
+                    self.db.execute('INSERT INTO cursors(name,since) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET since=excluded.since', (name, latest))
+                self.source_errors.pop(name, None)
+            except (OSError, RuntimeError, ValueError, http.client.HTTPException) as error:
+                # Retain this source's cursor and queue, but do not starve other
+                # sources, receipt confirmation or delivery. Never print raw logs.
+                code = str(error)
+                if not re.fullmatch(r'DOCKER_LOG_[A-Z0-9_]+', code):
+                    code = type(error).__name__
+                if self.source_errors.get(name) != code:
+                    print(f'[server-log] source={name} state=RETRY_CURSOR_RETAINED code={code}', flush=True)
+                self.source_errors[name] = code
         confirmed = set()
-        for file in self.receipts.glob('receipts-*.log'):
+        receipt_dirs = [self.receipts]
+        if self.archived_receipts is not None:
+            receipt_dirs.append(self.archived_receipts)
+        for file in (file for directory in receipt_dirs for file in directory.glob('receipts-*.log')):
             for line in file.read_text().splitlines():
                 candidate = line.split()[-1] if line.split() else ''
                 if re.fullmatch('[a-f0-9]{16}', candidate):
@@ -195,4 +212,5 @@ def from_environment(state, url):
         return None
     return ServerLogForwarder(state, os.environ['SERVER_LOG_MANIFEST'],
                               os.environ['SERVER_LOG_REGISTRY'],
-                              os.environ['SERVER_LOG_RECEIPTS'], url)
+                              os.environ['SERVER_LOG_RECEIPTS'], url,
+                              os.getenv('SERVER_LOG_ARCHIVED_RECEIPTS'))
