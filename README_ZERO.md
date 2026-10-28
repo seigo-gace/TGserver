@@ -36,7 +36,8 @@ TGserver ZEROを理解・利用するときは次を参照します。
 6. `docs/DESIGN_DELTA.md`
 7. `docs/TGSERVER_ZERO_PROJECT_INTEGRATION.md`
 8. `docs/TGSERVER_ZERO_AUDIT_EVIDENCE.md`
-9. `AGENT.md`
+9. `docs/TGSERVER_ZERO_OPERATIONS.md`（Topic台帳の保護・安全な反映・分かりやすい表示名）
+10. `AGENT.md`
 
 ## 既存v1.5の固定設定と制約
 
@@ -226,7 +227,7 @@ npm run topics:provision -- --audit
 ProvisionはLive stateを明示確認した場合だけ実行します。
 
 ```bash
-npm run topics:provision -- --group G002 --confirm-live-state
+npm run topics:provision -- --project P015 --confirm-live-state --baseline-sha256 <AUDITED_LIVE_STATE_SHA256>
 ```
 
 `--registry` / `--state`でAuthority pathを明示できます。Live state不明のままProvisionしません。
