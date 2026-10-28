@@ -48,7 +48,7 @@ TGserver ZEROを理解・利用するときは次を参照します。
 | dedup窓 | 24時間 |
 | Topic形式 | `P001_error` / `P001_warn` / ... / `P001_trace` |
 
-G001は`P001-P010`で10/10、G002=`TGserver 1st`は`P011-P014`で4/10のSource Registry状態です.11件目以降をG001へ押し込まずGroupを分散します。
+G001は`P001-P010`で10/10、G002=`TGserver 1st`は`P011-P015`で5/10のSource Registry状態（P015=Gserver、ライブTopic/Runtime反映は未検証）です.11件目以降をG001へ押し込まずGroupを分散します。
 
 ## TGserver ZEROで再利用する既存機能
 
