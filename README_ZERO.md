@@ -36,7 +36,8 @@ TGserver ZEROを理解・利用するときは次を参照します。
 6. `docs/DESIGN_DELTA.md`
 7. `docs/TGSERVER_ZERO_PROJECT_INTEGRATION.md`
 8. `docs/TGSERVER_ZERO_AUDIT_EVIDENCE.md`
-9. `AGENT.md`
+9. `docs/TGSERVER_ZERO_OPERATIONS.md`（Topic台帳の保護・安全な反映・分かりやすい表示名）
+10. `AGENT.md`
 
 ## 既存v1.5の固定設定と制約
 
