@@ -9,6 +9,7 @@
  * Topic ID recovery is suggested only when independent backups agree.
  */
 const fs = require("node:fs");
+const { createHash } = require("node:crypto");
 const path = require("node:path");
 
 const SEVERITIES = ["error", "warn", "info", "debug", "trace"];
@@ -175,6 +176,9 @@ function main() {
     const labels = readJsonFile(args.labels || path.join(root, "config/topic-display-labels.json"));
     const backups = args.backups.map(readJsonFile);
     const result = audit(registry, state, backups, labels, args.project);
+    result.state_sha256 = createHash("sha256").update(
+      fs.readFileSync(path.resolve(args.state || path.join(root, ".tgs-state/topics.json")))
+    ).digest("hex");
     process.stdout.write(JSON.stringify(result, null, 2) + "\n");
     process.exitCode = result.status === "CONSISTENT" ? 0 : 2;
   } catch (error) {
