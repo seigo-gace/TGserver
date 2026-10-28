@@ -150,6 +150,21 @@ class ForwarderTests(unittest.TestCase):
             self.assertEqual(q.db.execute('SELECT count(*) FROM records WHERE hash=?',('b'*16,)).fetchone(),(1,))
             q.db.close()
 
+    def test_accepted_backlog_applies_backpressure_without_losing_capture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);(root/'manifest').write_text('{"tgs":"P001"}')
+            (root/'registry').write_text('{"projects":{"P001":{}}}')
+            q=f.ServerLogForwarder(root,root/'manifest',root/'registry',root,'http://127.0.0.1:3000')
+            q.db.executemany('INSERT INTO records VALUES(?,?,?,?,?)',
+                            [(str(i),'{}','a'*16,10000,0) for i in range(f.MAX_PENDING_ACCEPTED)])
+            q.db.commit()
+            with patch.object(f.time,'time',return_value=10001),patch.object(f,'docker_lines',return_value=[('stdout',STAMP+' new capture')]),patch.object(f.urllib.request,'urlopen') as send:
+                q.tick();send.assert_not_called()
+            self.assertEqual(q.db.execute('SELECT count(*) FROM records').fetchone()[0],f.MAX_PENDING_ACCEPTED+1)
+            self.assertEqual(q.db.execute('SELECT count(*) FROM records WHERE hash IS NULL').fetchone()[0],1)
+            self.assertIsNotNone(q.db.execute('SELECT since FROM cursors').fetchone())
+            q.db.close()
+
     def test_rejected_receipt_retains_queue(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=pathlib.Path(tmp);(p/'manifest').write_text('{"tgs":"P001"}')

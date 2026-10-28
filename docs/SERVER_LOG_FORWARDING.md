@@ -97,3 +97,10 @@ Current #50 records exact Source/mount parity and actual runtime readback. New
 source-stream identities may recapture the existing two-second overlap; they do
 not authorize widening the capture window or claiming exactly-once delivery.
 Conversation collection continues on the same existing container and state.
+
+Forwarding admits at most 1,000 recently accepted/unconfirmed rows (the existing
+two-hour retry window), with batches of at most 100. When full, capture and flush
+confirmation continue but new submissions wait in SQLite. Existing pre-repair
+excess drains naturally; no accepted record or Telegram raw is deleted. This
+bounds new admission rather than claiming a hard Telegram queue bound or
+exactly-once retries after ambiguous delivery.

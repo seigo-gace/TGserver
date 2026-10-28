@@ -23,6 +23,7 @@ from devlog_producer import redact
 # Other sources have no prefix policy until real samples establish their format.
 BRACKET_PREFIX_SOURCES = frozenset({'ai-llama-router'})
 LEVELS = frozenset({'error', 'warn', 'info', 'debug', 'trace'})
+MAX_PENDING_ACCEPTED = 1000
 
 
 def classify_severity(name, parsed, body):
@@ -192,7 +193,11 @@ class ServerLogForwarder:
             self.db.executemany('UPDATE records SET confirmed=1 WHERE hash=?', [(h,) for h in confirmed])
         # Existing catch-up can take time under the real 20 messages/min limiter.
         # Leave accepted work to flush; do not amplify it with rapid resubmission.
-        rows = self.db.execute('SELECT id,payload FROM records WHERE confirmed=0 AND (hash IS NULL OR attempted_at<?) LIMIT 100', (now - 7200,)).fetchall()
+        # Keep the historical backlog durable in SQLite instead of submitting
+        # it faster than the Telegram group budget can flush into authority.
+        pending = self.db.execute('SELECT count(*) FROM records WHERE confirmed=0 AND hash IS NOT NULL AND attempted_at>=?', (now - 7200,)).fetchone()[0]
+        slots = max(0, MAX_PENDING_ACCEPTED - pending)
+        rows = self.db.execute('SELECT id,payload FROM records WHERE confirmed=0 AND (hash IS NULL OR attempted_at<?) ORDER BY rowid LIMIT ?', (now - 7200, min(100, slots))).fetchall()
         if rows:
             request = urllib.request.Request(self.url + '/ingest/bulk',
                 data=json.dumps({'logs': [json.loads(p) for _, p in rows]}).encode(),
