@@ -66,10 +66,10 @@ activation, the two-second cursor overlap can recapture boundary records under
 the new identity. Do not clear the existing queue or widen the capture window.
 Existing lane ambiguity cannot be repaired by inferring missing provenance.
 
-### Current source versus production
+### Historical source versus production — 2026-10-07
 
 The 2026-10-07 change is Source/CI only until PR #26 merge and deployment approval.
-The live d5dae0c collector still uses keyword classification and discards Docker
+At that checkpoint the d5dae0c collector used keyword classification and discarded Docker
 stream identity. Native-level/provenance runtime PASS is therefore not claimed.
 The historical baseline has 22 explicit mappings; the dated operational repair below records its exact replacement. P014 is exclusively a Gateway KB
 producer lane, never a container mapping. Unknown and test/staging/forensic/
@@ -92,7 +92,7 @@ a full queue scan per receipt. No rows, payloads, cursors or old identities are
 rewritten or deleted. The roughly 213k pending records observed at task start
 remain retained and require measured draining; this is not immediate full catch-up.
 
-The Source repair supersedes the historical d5dae0c deployment note only when
+The repair was reflected on 2026-10-29 JST at code Source `9d0022e`.
 Current #50 records exact Source/mount parity and actual runtime readback. New
 source-stream identities may recapture the existing two-second overlap; they do
 not authorize widening the capture window or claiming exactly-once delivery.

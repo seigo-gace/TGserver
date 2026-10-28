@@ -77,6 +77,14 @@ npm run topics:onboarding-audit -- --repo seigo-gace/G-ACEserver --stream defaul
   --registry <LIVE_REGISTRY_JSON> --state <LIVE_TOPICS_JSON>
 ```
 
+HostにNode/npmがない既存VPSでは、Live checkoutを確認してそのディレクトリから次を実行できる。Source worktreeからの実行結果をLiveと呼ばない。
+
+```bash
+docker run --rm --network none -v "$PWD:/work:ro" -w /work node:20-alpine \
+  node scripts/project-onboarding-audit.js --repo seigo-gace/G-ACEserver --stream default \
+  --registry /work/storage-registry.json --state /work/.tgs-state/topics.json
+```
+
 このコマンドは書込・Provider呼出しゼロ。空きProject数、既存Project ID、5 severity台帳、system収集対象を示す。`RUNTIME_NOT_VERIFIED`は実際にProducer/Runtimeを検証するまで維持する。未登録Repoだから新P番号を発行するのではなく、既存Registry/Repository authorityとの照合が先。
 
 新規導入は以下を一つの変更単位にする。

@@ -11,7 +11,7 @@
 ## 設計ステータス
 
 - **バージョン**: v1.5
-- **ステータス**: ZERO GitHub中央ReaderとP014 KB Logは実E2E済み。Canonical Development Event v1 internal ingressはIssue #44 clean rebaseでSource/CI検証中、Runtime/Productionは未反映
+- **ステータス**: ZERO GitHub中央ReaderとP014 KB Logは実E2E済み。Canonical Development Eventは2026-10-29 JSTにP015のVPS発Gateway→Telegram flush→検索相関まで確認済み。system収集も再開。全履歴catch-upとPC発Producerは未完了
 - **親プロジェクト**: LibralCore
 
 ## 目的
@@ -221,13 +221,13 @@ Issue titleは`[TGZERO]`で開始します。Issue bodyはJSONだけを置きま
 GitHubへCommitされている`.tgs-state/topics.json`はLive Runtime stateの証明ではありません。Topic作成前はVPS上のLive `.tgs-state/topics.json`をReadbackします。
 
 ```bash
-npm run topics:provision -- --audit
+npm run topics:provision -- --audit --registry <LIVE_REGISTRY_JSON> --state <LIVE_TOPICS_JSON>
 ```
 
-ProvisionはLive stateを明示確認した場合だけ実行します。
+Provisionは真に新規の承認対象だけに実行します。既存P015は作成済みなので再作成しません。Live state・バックアップ・Provider履歴を照合する正本手順は運用文書を参照します。
 
 ```bash
-npm run topics:provision -- --project P015 --confirm-live-state --baseline-sha256 <AUDITED_LIVE_STATE_SHA256>
+npm run topics:provision -- --project <APPROVED_NEW_PROJECT> --confirm-live-state --baseline-sha256 <AUDITED_LIVE_STATE_SHA256> --registry <LIVE_REGISTRY_JSON> --state <LIVE_TOPICS_JSON>
 ```
 
 `--registry` / `--state`でAuthority pathを明示できます。Live state不明のままProvisionしません。
@@ -236,7 +236,7 @@ Provider mutation前に、対象となる全GroupがForumであり、BotがTopic
 
 作成成功したTopicは1件ごとにLive stateへ即時保存します。通信断やProcess interruptionが起きても、作成済みTopic IDを失って次回重複作成しにくい状態を維持します。
 
-Current exact HEAD `03d43cb44536194ce237709300517ba39bf86799` はTGS CI #307でSUCCESSです。Source/CI PASSはProvider Runtime作成完了を意味しません。
+過去のSource検証はHEAD `03d43cb44536194ce237709300517ba39bf86799` / TGS CI #307。最新Source/CI/RuntimeはCurrent #50を参照します。Source/CI PASSはProvider Runtime作成完了を意味しません。
 
 画像・Telegram UIだけでTopic IDをSourceへ推測転記せず、作成後はProducer実送信と中央Reader検索でRuntime Evidenceを確認します。
 
