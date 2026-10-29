@@ -116,12 +116,11 @@ function validateRegistry(registry: Registry): void {
   }
 }
 
-async function preflightProvider(bot: TelegramBot, registry: Registry, projectIds: string[]): Promise<void> {
+async function preflightGroups(bot: TelegramBot, registry: Registry, groupIds: string[]): Promise<void> {
   const me = await (bot as any).getMe();
   const botId = Number(me?.id);
   if (!Number.isSafeInteger(botId) || botId <= 0) throw new Error("TELEGRAM_BOT_ID_INVALID");
 
-  const groupIds = [...new Set(projectIds.map((projectId) => registry.projects[projectId]?.storage_group_id).filter(Boolean))];
   for (const groupId of groupIds) {
     const group = registry.groups[groupId];
     if (!group) throw new Error(`UNKNOWN_GROUP:${groupId}`);
@@ -133,6 +132,10 @@ async function preflightProvider(bot: TelegramBot, registry: Registry, projectId
     console.log(`[PREFLIGHT] ${groupId} forum=true bot_status=${status} can_manage_topics=${canManageTopics}`);
     if (!canManageTopics) throw new Error(`BOT_CANNOT_MANAGE_TOPICS:${groupId}:${status}`);
   }
+}
+
+async function preflightProvider(bot: TelegramBot, registry: Registry, projectIds: string[]): Promise<void> {
+  await preflightGroups(bot, registry, [...new Set(projectIds.map(id => registry.projects[id]?.storage_group_id).filter(Boolean))]);
 }
 
 async function auditOrProvision(options: {
@@ -288,6 +291,17 @@ const statePath = path.resolve(valueAfter(args, "--state") ?? DEFAULT_STATE_PATH
 const baselineSha256 = valueAfter(args, "--baseline-sha256");
 
 async function main(): Promise<void> {
+  const verifyGroup = valueAfter(args, "--verify-group");
+  if (verifyGroup) {
+    if (!/^G\d{3}$/.test(verifyGroup) || filterProject || filterGroup || confirmLiveState || auditOnly) throw new Error("GROUP_VERIFY_ARGUMENT_CONFLICT");
+    const token = process.env.TELEGRAM_BOT_TOKEN;
+    if (!token) throw new Error("TELEGRAM_BOT_TOKEN_NOT_CONFIGURED");
+    const registry = loadJson<Registry>(registryPath);
+    validateRegistry(registry);
+    await preflightGroups(new TelegramBot(token, { polling: false }), registry, [verifyGroup]);
+    console.log("GROUP_PROVIDER_VERIFIED_CREATE_CALLS_ZERO");
+    return;
+  }
   const lockPath = `${statePath}.provision.lock`;
   let lock: number | undefined;
   try {

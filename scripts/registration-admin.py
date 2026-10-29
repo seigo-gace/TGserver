@@ -20,13 +20,25 @@ def node(root, private, command, *args):
     return json.loads(run(argv))
 
 
-def provision(root, project, baseline):
+def provider(root, *arguments, private=None):
     image = json.loads(run(['docker', 'inspect', '--format', '{{json .Image}}', NAMES['tgs']]))
+    mounts = ['-v', f'{root}:/owner' + (':ro' if '--verify-group' in arguments else '')]
+    if private:
+        mounts += ['-v', f'{private}:/private:ro']
     run(['docker', 'run', '--rm', '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges',
-         '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{root}:/owner', '-w', '/owner',
+         '--user', f'{os.getuid()}:{os.getgid()}', *mounts, '-w', '/owner',
          '-e', 'NODE_PATH=/app/node_modules', '-e', 'TS_NODE_TRANSPILE_ONLY=1', '--entrypoint', 'node',
-         image, '-r', '/app/node_modules/ts-node/register', '/owner/scripts/topics-provision.ts',
-         '--project', project, '--confirm-live-state', '--baseline-sha256', baseline], timeout=180)
+         image, '-r', '/app/node_modules/ts-node/register', '/owner/scripts/topics-provision.ts', *arguments], timeout=180)
+
+
+def provision(root, project, baseline):
+    provider(root, '--project', project, '--confirm-live-state', '--baseline-sha256', baseline)
+
+
+def verify_group(root, private, plan, group):
+    registry = json.loads(plan['after']['registry']) if 'registry' in plan['after'] else json.loads((root / FILES['registry']).read_text())
+    save_private(private / 'group-preflight-registry.json', registry)
+    provider(root, '--verify-group', group, '--registry', '/private/group-preflight-registry.json', private=private)
 
 
 def complete_topics(lookup):
@@ -34,7 +46,7 @@ def complete_topics(lookup):
                                              for v in lookup['topics'].values())
 
 
-def workflow(root, private, request, kind='project', call=node, create=provision, reload=reflect):
+def workflow(root, private, request, kind='project', call=node, create=provision, reload=reflect, check_group=verify_group):
     digest = hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     record_path = private / 'operation.json'
     if record_path.exists():
@@ -58,7 +70,12 @@ def workflow(root, private, request, kind='project', call=node, create=provision
                   'group': planned.get('group'), 'new_project': planned.get('project_id') not in current['projects'] if kind == 'project' else False}
         save_private(record_path, record)  # provenance is durable BEFORE any Source or provider writes
     if (root / '.tgs-state/registration-transaction.json').exists():
+        pending = json.loads((root / '.tgs-state/registration-transaction.json').read_text())
+        if pending.get('request') != request or pending.get('kind') != kind:
+            raise RuntimeError('OTHER_REGISTRATION_TRANSACTION_PENDING')
         call(root, private, 'recover')
+    if kind == 'group':
+        check_group(root, private, json.loads((private / 'plan.json').read_text()), record['group'])
     if record['phase'] == 'PLANNED':
         plan = json.loads((private / 'plan.json').read_text())
         # A crash may have applied Source without advancing the operation record.

@@ -113,6 +113,8 @@ python3 /home/admin1/server-core/scripts/tgzero_admin.py runtime-status
 
 `register` は計画保存→Source同期→必要な**真の新規Projectのみ**Topic作成→既存Composeによる対象サービス反映→読み込んだ実装との照合まで進める、明示的な管理操作。request schemaは後述のplan-projectと同じ。Group登録には同じ方式の `register-group --request /private/group.json` を使う。常駐Bot・無人登録・AI委任を起動しない。登録依頼で許可された範囲の管理反映を行い、これを全Repositoryへの一般的なdeploy権限と解釈しない。
 
+`register-group` は既存provisionerのread-only `--verify-group` でForumとBotのTopic管理権限を確認してからSourceへ登録する。これはTopic作成を行わない。低位の `plan-group/apply` だけを使ったSource登録を、このProvider確認済み状態と混同しない。
+
 途中のphaseと新規発行の根拠は `.tgs-state/registration-operations/<request-hash>/operation.json` へProvider呼出し前に永続化する。同じrequestは同じ処理を再開し、再採番や確認済みTopicの再作成はしない。既存Projectの欠落には `EXISTING_TOPICS_REQUIRE_HISTORY_RECONCILIATION` を返す。API応答不明時のintentを削除して再試行せず、独立履歴と既存IDを照合する。kernelのworkflow lockと既存provision lockで管理処理を直列化する。
 
 **正本は用途別の次の5ファイルだけ。** RegistryはProject/Group番号と割当、Live TopicsはTopic ID、Repo mapはrepo/stream対応、display labelsは表示名、system manifestは実在コンテナ。照会結果・operation・rollback snapshotは派生した証拠であり、別の割当台帳として編集・運用しない。番号の手採番、個別Projectへの独自対応表、既存Projectの削除/再採番/Topic再作成は禁止。修復時も同じ正本と履歴を使う。

@@ -93,10 +93,33 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'OPERATION_REQUEST_CONFLICT'):
             self.run_workflow()
 
+    def test_other_pending_registration_is_not_silently_recovered(self):
+        self.run_workflow()
+        (self.root / '.tgs-state').mkdir()
+        (self.root / '.tgs-state/registration-transaction.json').write_text(json.dumps({'kind': 'project', 'request': {'repo': 'owner/other'}}))
+        with self.assertRaisesRegex(RuntimeError, 'OTHER_REGISTRATION_TRANSACTION_PENDING'):
+            self.run_workflow()
+        self.assertNotIn('recover', self.calls)
+
     def test_crash_after_plan_before_operation_record_reuses_plan(self):
         self.call(self.root, self.private, 'plan-project')
         self.run_workflow()
         self.assertEqual(self.calls.count('plan-project'), 1)
+
+    def test_group_permissions_are_verified_before_any_source_apply(self):
+        def call(root, private, command, *args):
+            self.calls.append(command)
+            self.assertEqual(command, 'plan-group')
+            plan = {'summary': {'group': 'G003'}, 'request': self.request, 'kind': 'group', 'after': {}}
+            (private / 'plan.json').write_text(json.dumps(plan))
+            return {'group': 'G003', 'plan_sha256': 'fixture'}
+        def denied(*args):
+            raise RuntimeError('BOT_CANNOT_MANAGE_TOPICS')
+        before = self.registry.read_bytes()
+        with self.assertRaisesRegex(RuntimeError, 'BOT_CANNOT_MANAGE_TOPICS'):
+            admin.workflow(self.root, self.private, self.request, kind='group', call=call, check_group=denied)
+        self.assertEqual(self.registry.read_bytes(), before)
+        self.assertEqual(self.calls, ['plan-group'])
 
 
 class ComposeBoundaryTests(unittest.TestCase):

@@ -26,3 +26,10 @@ test('ambiguous provider failure retains durable intent and blocks blind retry',
 test('provider success followed by disk failure keeps returned ID in recovery intent',()=>{
  const f=fixture();try{const r=f.run('persist');assert.equal(r.status,1,r.stderr);assert.match(r.stderr,/RECONCILE_INTENT/);assert.equal(JSON.parse(fs.readFileSync(f.state+'.provision-intent.json')).topic_id,123);assert.deepEqual(JSON.parse(fs.readFileSync(f.state)),{});const next=f.run();assert.match(next.stderr,/PROVIDER_INTENT_UNRESOLVED/);assert.equal(fs.readFileSync(path.join(f.dir,'calls'),'utf8'),'create\n');}finally{fs.rmSync(f.dir,{recursive:true,force:true})}
 });
+test('group verification checks existing provider permissions without creating topics or writing state',()=>{
+ const f=fixture();try{
+ const r=spawnSync(process.execPath,['-r',path.join(f.dir,'provider.cjs'),'-r','ts-node/register','scripts/topics-provision.ts','--verify-group','G002','--registry',f.registry],{cwd:root,encoding:'utf8',timeout:20000,env:{...process.env,TELEGRAM_BOT_TOKEN:'nonsecret-fixture',CALLS:path.join(f.dir,'calls')}});
+ assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/GROUP_PROVIDER_VERIFIED_CREATE_CALLS_ZERO/);
+ assert.equal(fs.existsSync(path.join(f.dir,'calls')),false);assert.equal(fs.readFileSync(f.state,'utf8'),'{}\n');
+ }finally{fs.rmSync(f.dir,{recursive:true,force:true})}
+});
