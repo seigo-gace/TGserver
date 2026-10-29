@@ -68,9 +68,11 @@ Master-approved Source `d5dae0cfd7aa47494b37918bd9a624e690d96a10` is reflected i
 
 ### Server log accuracy — reflected 2026-10-29 JST
 
-The existing Compose collector now uses verified Source `9d0022e` for native
-levels, stream provenance, per-source failure isolation, archived flush-receipt
-confirmation and bounded queue admission. The retired router mapping is replaced
+The existing Compose collector provides native levels, stream provenance,
+per-source failure isolation, archived flush-receipt confirmation and bounded
+queue admission. Recent events share admission with historical catch-up and
+Projects rotate; the active revision and mount proof live in Current #50.
+Private metadata status is available in the existing collector state. The retired router mapping is replaced
 by the verified existing model gate; all retained queue records/cursors remain.
 Live topic ledger is 75/75 (G001 10/10, G002 5/10). P015 Canonical development
 logging and resumed system-log delivery both have same-event flush/search/message

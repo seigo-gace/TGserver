@@ -159,3 +159,11 @@ plus metadata-only operational status. Prior catch-up and source capture remain.
 Boundary regressions cover sparse-Project starvation, fresh event admission,
 small-batch/restart fairness, no row deletion, and status privacy/failure state.
 Production proof and exact CI/Source/Runtime are recorded in owning Current#50.
+
+Verification continuation: real-outbox snapshot selection completed in4ms for
+100 rows (20 recent/80 historical, all8 queued Projects), without a live write
+or ingest call. CI #40796751308 passed114 tests. Runtime Source/mount parity,
+unchanged registry/topic state/staged blob and health were read back. A retained
+October29 P013 event previously unsent now has a post-flush receipt and same-event
+search/message correlation. P004/P010 recent records were accepted in the same
+run but await their own raw confirmation; do not infer their success from P013.
