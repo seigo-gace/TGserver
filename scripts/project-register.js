@@ -133,10 +133,22 @@ function apply(root, plan, digest) {
 function main(args) {
   const command=args.shift(), opts={};
   for(let i=0;i<args.length;i+=2) {
-    if(!['--root','--request','--plan','--digest'].includes(args[i]) || !args[i+1] || opts[args[i]]) fail('INVALID_ARGUMENT');
+    if(!['--root','--request','--plan','--digest','--repo','--stream','--project'].includes(args[i]) || !args[i+1] || opts[args[i]]) fail('INVALID_ARGUMENT');
     opts[args[i]]=args[i+1];
   }
   const root=path.resolve(opts['--root'] || path.join(__dirname,'..'));
+  if(command==='lookup') {
+    const {docs,before}=load(root), repo=opts['--repo'], stream=opts['--stream'] || 'default';
+    const key=repo && Object.keys(docs.map.repos).find(r=>r.toLowerCase()===repo.toLowerCase());
+    const mapped=key && docs.map.repos[key][stream], id=opts['--project'] || mapped;
+    if(repo && !mapped) fail('REPO_STREAM_NOT_MAPPED');
+    if(mapped && id!==mapped) fail('EXISTING_MAPPING_CONFLICT');
+    const p=docs.registry.projects[id];if(!p) fail('PROJECT_NOT_FOUND');
+    const aliases=Object.entries(docs.map.repos).flatMap(([r,streams])=>Object.entries(streams).filter(([,v])=>v===id).map(([s])=>({repo:r,stream:s})));
+    return {project_id:id,name:p.name,display_name:docs.labels[id],group:p.storage_group_id,topic_prefix:p.topic_prefix,
+      aliases,topics:docs.state[id] || {},state_sha256:before.state,
+      authority:Object.fromEntries(Object.entries(FILES).map(([k,v])=>[k,path.join(root,v)])),runtime:'NOT_VERIFIED'};
+  }
   if(command==='status') {
     if(fs.existsSync(journalPath(root))) return {mode:'READ_ONLY',provider_calls:0,pending_transaction:true,
       ledger_status:'RECOVERY_REQUIRED',next:'VERIFY_LOCK_OWNER_THEN_RECOVER',runtime:'NOT_VERIFIED'};

@@ -33,6 +33,9 @@ tgs/
 │   ├── topics-provision.ts
 │   ├── project-register.js          # explicit static registration plans/apply/recovery
 │   ├── project-register.test.js
+│   ├── registration-admin.py         # resumable registration -> provision -> Compose reflection
+│   ├── registration_runtime.py       # current Compose preflight/rollback/loaded-state verification
+│   ├── registration_admin_test.py
 │   ├── tgserver-zero-bridge.js
 │   └── tgserver-zero-bridge.test.js
 ├── src/
@@ -55,6 +58,7 @@ tgs/
 │   │   └── pipeline.ts
 │   ├── storage/
 │   │   └── registry.ts
+│   │   └── registration-snapshot.ts  # hashes of actual startup objects, exposed by health
 │   └── api/server.ts
 ├── collector/
 │   └── conversation_collector.py

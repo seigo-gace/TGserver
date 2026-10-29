@@ -99,13 +99,37 @@ Provisionerはstate隣の排他lock、原子的置換、fsyncを使用する。P
 
 ### server-coreからの登録・増設管理（2026-10-29）
 
+#### 通常の入口は照会と一括登録
+
+server-coreの `operations/tgzero-registration.json` は所有Repo・実機checkout・正本ファイルの発見契約。Project番号やTopic IDを複製して持つ台帳ではない。通常はserver-coreから以下を使用する。
+
+```text
+python3 /home/admin1/server-core/scripts/tgzero_admin.py lookup --repo OWNER/REPO --stream default
+python3 /home/admin1/server-core/scripts/tgzero_admin.py register --request /private/request.json
+python3 /home/admin1/server-core/scripts/tgzero_admin.py runtime-status
+```
+
+`lookup` は既存のProject番号、Group番号、5区分の実Topic ID、実機上の正本ファイルパスを返す。IDは内部作業の結果として扱い、公開Issueやチャットの説明へ全量転記しない。未登録と権限不足を混同しない。番号を会話の記憶や過去のGit snapshotから決めない。
+
+`register` は計画保存→Source同期→必要な**真の新規Projectのみ**Topic作成→既存Composeによる対象サービス反映→読み込んだ実装との照合まで進める、明示的な管理操作。request schemaは後述のplan-projectと同じ。Group登録には同じ方式の `register-group --request /private/group.json` を使う。常駐Bot・無人登録・AI委任を起動しない。登録依頼で許可された範囲の管理反映を行い、これを全Repositoryへの一般的なdeploy権限と解釈しない。
+
+途中のphaseと新規発行の根拠は `.tgs-state/registration-operations/<request-hash>/operation.json` へProvider呼出し前に永続化する。同じrequestは同じ処理を再開し、再採番や確認済みTopicの再作成はしない。既存Projectの欠落には `EXISTING_TOPICS_REQUIRE_HISTORY_RECONCILIATION` を返す。API応答不明時のintentを削除して再試行せず、独立履歴と既存IDを照合する。kernelのworkflow lockと既存provision lockで管理処理を直列化する。
+
+**正本は用途別の次の5ファイルだけ。** RegistryはProject/Group番号と割当、Live TopicsはTopic ID、Repo mapはrepo/stream対応、display labelsは表示名、system manifestは実在コンテナ。照会結果・operation・rollback snapshotは派生した証拠であり、別の割当台帳として編集・運用しない。番号の手採番、個別Projectへの独自対応表、既存Projectの削除/再採番/Topic再作成は禁止。修復時も同じ正本と履歴を使う。
+
+`runtime-status` は `/health` の `registration` にある**実行中プロセスが起動時に読み込んだオブジェクトのSHA256**と現在の正本、mount先、collectorの実読込manifestを照合する。ファイルreadbackだけをメモリへの反映証明にしない。旧imageでこの証拠がない場合はimage更新が必要で、単にhealthyだから完了としない。
+
+Compose反映は現行project/config/env/mount/imageを検証し、登録用のfile mountと明示image以外の変更を拒否。変化のあるtgs/既存collectorだけrecreateし、Redis/Meili等を再作成しない。正常なら何も再起動しない。失敗時はprivateな旧設定で稼働を戻し、新旧Topic ID・原本・durable queueは消さない。登録overrideを重ね続けず前回の自分の層を置き換える。`reflect --dry-run` で検証だけを実施できる。運用側image更新は `reflect --image sha256:...` を明示する。
+
+以下の個別plan/apply/provisionコマンドは調査・復旧用の低位操作。通常のチャットへ分割実行を要求せず `register` を使う。`REGISTRATION_RUNTIME_VERIFIED` は登録反映の完了であり、各ProducerのTelegram原本/検索E2E完了とは区別する。
+
 入口はserver-coreの `python3 scripts/tgzero_admin.py`。実装・台帳の所有者は本Repositoryの `scripts/project-register.js` であり、server-coreへコピー台帳や独自Botを作らない。NodeがHostにない場合も既存Dockerで実行する。通常はVPS Live checkoutを読む。`--tgserver-root`は所有者が特定した実パスか隔離検証先を指定するためのもの。GitHub snapshotで本番の欠落判定をしない。
 
 1. `python3 scripts/tgzero_admin.py status` でGroup空き、台帳整合、保留中トランザクション、State SHA256を取得する。
 2. 既存番号/Repo/streamを照合し、privateなmode700ディレクトリにrequest JSONを作る。新Projectは `repo`, `stream`（省略時default）, `name`, `display_name`、必要なら実在する `containers` 配列を指定する。既存Projectにstreamだけ追加する場合は `project_id` を明示する。例：`{"repo":"owner/new-repo","name":"new-repo","display_name":"新Project"}`。この例は架空の検証用であり本番登録対象ではない。
 3. `python3 scripts/tgzero_admin.py plan-project --request <PRIVATE_DIR>/request.json --plan <PRIVATE_DIR>/plan.json`。同一Repo/streamは既存番号を再利用、異なる既存名称/割当との衝突は停止。空きのある最初のGroupへ**新規分のみ**静的割当。`group`明示時はそのGroupだけを使用する。
 4. 出力したdigestを指定して `python3 scripts/tgzero_admin.py apply --plan <PRIVATE_DIR>/plan.json --digest <PLAN_SHA256>`。計画の再計算と全入力ファイルSHA照合後、Registry・表示名・Reader map・明示したsystem manifestを同期する。State/既存Topicは書き換えず、Provider呼出しゼロ。変更なしなら書込みゼロ。
-5. `python3 scripts/tgzero_admin.py audit-topics` の後、真の新規Projectのみ `python3 scripts/tgzero_admin.py provision --project <Pxxx> --state-sha256 <LIVE_STATE_SHA256>`。既存の単一Project provisionerと稼働イメージの依存を再利用する。Bot権限・Forum・intent・バックアップ・Live Stateの確認は省略しない。完了後はComposeでの必要な反映、mount先の実ファイル照合、Producer→Telegram原本→検索を確認する。登録コマンドは自動restartしない。
+5. `python3 scripts/tgzero_admin.py audit-topics` の後、真の新規Projectのみ `python3 scripts/tgzero_admin.py provision --project <Pxxx> --state-sha256 <LIVE_STATE_SHA256>`。既存の単一Project provisionerと稼働イメージの依存を再利用する。Bot権限・Forum・intent・バックアップ・Live Stateの確認は省略しない。個別apply/provisionだけでは稼働反映を完了としない。通常は上記の一括registerでCompose反映と読込SHA照合まで進める。その後のProducer→Telegram原本→検索は別の実測で確認する。
 
 上限は `min(10, max_projects, floor(max_topics / 5))` Project/Groupで判定する。現在の設定ではG001=10/10、G002=5/10。実装中の20は `rate.maxTokens` / 検索default件数であり、Topic数20上限は確認できていない。`max_topics`を明示的に小さくした設定も尊重し、20 Topicという新ポリシーを勝手に設けない。
 

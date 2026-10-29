@@ -83,3 +83,11 @@ test('recovery refuses unrelated modifications and retains journal',t=>{
   assert.throws(()=>rollForward(root,journal),/TRANSACTION_EXTERNAL_CHANGE/);
   assert.ok(fs.existsSync(location));
 });
+test('lookup resolves case-insensitive repository to canonical project, topic IDs and authority files',t=>{
+ const {root}=fixture(t);
+ const result=main(['lookup','--root',root,'--repo','OWNER/EXISTING']);
+ assert.equal(result.project_id,'P001');assert.equal(result.topics.P001_info.topic_id,3);
+ assert.equal(result.authority.state,path.join(root,FILES.state));
+ assert.throws(()=>main(['lookup','--root',root,'--repo','owner/absent']),/REPO_STREAM_NOT_MAPPED/);
+ assert.throws(()=>main(['lookup','--root',root,'--repo','owner/existing','--project','P999']),/MAPPING_CONFLICT/);
+});

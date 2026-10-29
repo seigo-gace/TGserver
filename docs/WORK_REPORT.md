@@ -194,3 +194,15 @@ verification. Exact Source, CI and live readback results are recorded in Current
 
 Private registration journals, atomic temporary files and completed recovery records
 are excluded from Git by the explicit registration-transaction.json* ignore rule.
+
+## 2026-10-29 JST — unify Topic registration and live reflection
+
+Master requested a single reliable server-core entry and rules that prevent
+missing/duplicate Project numbers and Topic IDs. Added lookup, private durable
+workflow provenance, register/register-group orchestration, guarded Compose
+reflection/rollback and hashes from the actual running process. Extended whole-map
+audit to reject repository casing aliases. Authority remains the existing five
+owner files; operation records and runtime backups are evidence only. Focused
+fault tests cover repeated execution, interruption after Source apply, retry after
+reflection failure, missing historical routes and unrelated env/mount drift.
+Final CI, image and real Host acceptance are recorded in Current#50.

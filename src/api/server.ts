@@ -24,6 +24,7 @@ function assertDockerProductionResidency(): void {
 assertDockerProductionResidency();
 import { ReceiptStore } from "../ingest/receipts";
 import { StorageRegistry } from "../storage/registry";
+import { registrationSnapshot } from "../storage/registration-snapshot";
 import { Router as TgsRouter } from "../ingest/router";
 import { LogBatcher } from "../ingest/batcher";
 import { LogIndexer } from "../ingest/indexer";
@@ -127,10 +128,12 @@ async function main() {
   const indexer = new LogIndexer();
   await indexer.init();
   const pipeline = new IngestPipeline(receipts, router, batcher, indexer);
+  const projectMap = loadDevelopmentProjectMap();
+  const loadedRegistration = registrationSnapshot(reg.registry, reg.state, projectMap);
   const developmentEvents = new DevelopmentEventIngress(
     pipeline,
     redis as unknown as DevelopmentEventRedis,
-    loadDevelopmentProjectMap(),
+    projectMap,
     (projectId) => Boolean(reg.registry.projects[projectId]),
     config.dedup.windowMs,
   );
@@ -167,6 +170,7 @@ async function main() {
       uptime: process.uptime(),
       version: "1.5.0-phase2a-user-storage-bot-chunk",
       user_storage: storage ? "configured" : "not_configured",
+      registration: loadedRegistration,
     }));
 
   app.post("/ingest", async (req, res) => {

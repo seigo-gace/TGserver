@@ -146,3 +146,21 @@ IDs/state stay unchanged. Source registration does not reload containers or prov
 raw storage. Roll-forward refuses external edits; completed private journals retain
 before contents. Revert Source entry points to disable new administration; never
 revert live Topics or erase provider history as a code rollback.
+
+## 2026-10-29 JST — registration through runtime verification
+
+Previous central routing stopped at separate Source/provision commands; runtime
+reload and discovery of the authoritative files remained manual. Added owner-side
+resumable orchestration and lookup. The workflow persists new-project provenance
+before effects, reuses exact identities, refuses unverified historical Topic gaps,
+and composes only changed resident services after env/mount checks. Failed runtime
+reflection restores private old file bindings while retaining provider Topics and
+durable queues. No daemon, new Bot, second registry or new write API.
+
+Health exposes hashes of actual startup objects used by Router/Development ingress;
+metadata file readback alone is not proof of loaded state. Collector's observed
+manifest is also checked. The normal server-core command is register, not repeated
+manual phase instructions. Exact authority paths are returned by lookup; the
+server-core machine contract is a discovery router only. Existing Source/Provider
+locks, intent reconciliation and rate/message budgets remain. Rollback retains
+new Topic IDs; registration completion does not claim Producer raw/search E2E.

@@ -12,6 +12,8 @@ coverage/
 .tgs-state/receipts*.log
 .tgs-state/conversation-collector/
 .tgs-state/registration-transaction.json*
+.tgs-state/registration-operations/
+.tgs-state/registration-workflow.lock
 clients/**/*.vsix
 .DS_Store
 service-account.json

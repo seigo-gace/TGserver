@@ -144,6 +144,10 @@ Telegramに永続保存、Meilisearchで全文検索する。
 これは稼働Routerの自動分散ではない。Group/Topicの増設手順と検証段階は
 `TGSERVER_ZERO_OPERATIONS.md` を正本とする。
 
+管理workflowは `scripts/registration-admin.py` が所有し、既存provisionerとComposeを接続する。
+`/health.registration` はRouterとDevelopmentEventIngressへ実際に渡した起動時オブジェクトの
+SHA256のみを返す。実ID・Token・Group情報は返さず、現在のdiskを再読して反映済みと誤認しない。
+
 ---
 
 ## 6. GroupScheduler【確定仕様・Phase 2b】（→ KB-0011）
