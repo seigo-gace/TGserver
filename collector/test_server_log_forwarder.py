@@ -165,6 +165,64 @@ class ForwarderTests(unittest.TestCase):
             self.assertIsNotNone(q.db.execute('SELECT since FROM cursors').fetchone())
             q.db.close()
 
+    def test_recent_logs_and_sparse_projects_bypass_large_backlog_without_deletion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);(root/'manifest').write_text('{}')
+            (root/'registry').write_text('{"projects":{"P001":{},"P013":{}}}')
+            q=f.ServerLogForwarder(root,root/'manifest',root/'registry',root,'http://127.0.0.1:3000')
+            now=1800000000
+            def payload(project,stamp):
+                return json.dumps({'project_id':project,'timestamp':stamp,'message':'operational'})
+            q.db.executemany('INSERT INTO records(id,payload) VALUES(?,?)',
+                [(str(i),payload('P001','2026-10-01T00:00:00Z')) for i in range(500)])
+            q.db.execute('INSERT INTO records(id,payload) VALUES(?,?)',('sparse',payload('P013','2026-10-01T00:00:00Z')))
+            stamp=f.datetime.datetime.fromtimestamp(now-1,f.datetime.timezone.utc).isoformat().replace('+00:00','Z')
+            q.db.execute('INSERT INTO records(id,payload) VALUES(?,?)',('current',payload('P013',stamp)))
+            q.db.commit()
+            rows,_=q.select_pending(now,10);identities=[r[0] for r in rows]
+            self.assertEqual(identities[0],'current')
+            self.assertIn('sparse',identities)
+            self.assertEqual(len(identities),len(set(identities)))
+            self.assertEqual(q.db.execute('SELECT count(*) FROM records').fetchone()[0],502)
+            self.assertEqual([i for i in identities if i.isdigit()],sorted([i for i in identities if i.isdigit()],key=int))
+            q.db.close()
+
+    def test_single_slot_recent_backlog_share_survives_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);(root/'manifest').write_text('{}')
+            (root/'registry').write_text('{"projects":{"P001":{}}}')
+            make=lambda:f.ServerLogForwarder(root,root/'manifest',root/'registry',root,'http://127.0.0.1:3000')
+            q=make();now=1800000000
+            for i in range(10):
+                for kind,stamp in [('old','2026-10-01T00:00:00Z'),('recent',f.datetime.datetime.fromtimestamp(now-i,f.datetime.timezone.utc).isoformat().replace('+00:00','Z'))]:
+                    q.db.execute('INSERT INTO records(id,payload) VALUES(?,?)',(kind+str(i),json.dumps({'project_id':'P001','timestamp':stamp,'message':'operational'})))
+            q.db.commit();kinds=[]
+            for _ in range(10):
+                rows,schedule=q.select_pending(now,1);identity=rows[0][0];kinds.append('recent' if identity.startswith('recent') else 'old')
+                with q.db:
+                    q.db.execute('UPDATE records SET confirmed=1 WHERE id=?',(identity,))
+                    q.db.execute('UPDATE forwarding_schedule SET turn=?,recent_project=?,backlog_project=? WHERE id=1',schedule)
+                q.db.close();q=make()
+            self.assertEqual(kinds,['recent','old','old','old','old']*2)
+            self.assertEqual(q.db.execute('SELECT count(*) FROM records').fetchone()[0],20)
+            q.db.close()
+
+    def test_status_is_metadata_only_and_failed_batch_keeps_schedule(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);(root/'manifest').write_text('{"tgs":"P001"}')
+            (root/'registry').write_text('{"projects":{"P001":{}}}')
+            q=f.ServerLogForwarder(root,root/'manifest',root/'registry',root,'http://127.0.0.1:3000')
+            with patch.object(f,'docker_lines',return_value=[('stdout',STAMP+' PRIVATE_PAYLOAD_MARKER')]),patch.object(f.urllib.request,'urlopen'),patch.object(f.json,'load',return_value={'results':[{'status':'rejected'}]}):
+                with self.assertRaises(RuntimeError):q.tick()
+            status=json.loads(q.status_path.read_text())
+            self.assertEqual(status['last_tick_error'],'RuntimeError')
+            self.assertIsNone(status['last_successful_tick'])
+            self.assertEqual(status['queue']['unsent'],1)
+            self.assertNotIn('PRIVATE_PAYLOAD_MARKER',q.status_path.read_text())
+            self.assertEqual(q.status_path.stat().st_mode & 0o777,0o600)
+            self.assertEqual(q.db.execute('SELECT turn FROM forwarding_schedule').fetchone()[0],0)
+            q.db.close()
+
     def test_rejected_receipt_retains_queue(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=pathlib.Path(tmp);(p/'manifest').write_text('{"tgs":"P001"}')

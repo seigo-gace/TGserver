@@ -24,6 +24,8 @@ from devlog_producer import redact
 BRACKET_PREFIX_SOURCES = frozenset({'ai-llama-router'})
 LEVELS = frozenset({'error', 'warn', 'info', 'debug', 'trace'})
 MAX_PENDING_ACCEPTED = 1000
+RECENT_WINDOW_SECONDS = 86400
+RECENT_TURN_INTERVAL = 5
 
 
 def classify_severity(name, parsed, body):
@@ -143,6 +145,10 @@ class ServerLogForwarder:
             if name not in columns:
                 self.db.execute('ALTER TABLE records ADD COLUMN ' + name + ' ' + definition)
         self.db.execute('CREATE INDEX IF NOT EXISTS records_hash_lookup ON records(hash) WHERE hash IS NOT NULL')
+        self.db.execute("CREATE INDEX IF NOT EXISTS records_project_queue ON records(confirmed,json_extract(payload,'$.project_id'))")
+        self.db.execute("CREATE INDEX IF NOT EXISTS records_project_recent ON records(confirmed,json_extract(payload,'$.project_id'),json_extract(payload,'$.timestamp'))")
+        self.db.execute('CREATE TABLE IF NOT EXISTS forwarding_schedule(id INTEGER PRIMARY KEY CHECK(id=1),turn INTEGER NOT NULL,recent_project INTEGER NOT NULL,backlog_project INTEGER NOT NULL)')
+        self.db.execute('INSERT OR IGNORE INTO forwarding_schedule VALUES(1,0,0,0)')
         self.db.execute('CREATE TABLE IF NOT EXISTS cursors(name TEXT PRIMARY KEY,since INTEGER NOT NULL)')
         self.db.execute('UPDATE records SET attempted_at=? WHERE hash IS NOT NULL AND attempted_at=0', (int(time.time()),))
         self.db.commit()
@@ -154,8 +160,84 @@ class ServerLogForwarder:
         self.url = url.rstrip('/')
         self.archived_receipts = pathlib.Path(archived_receipts) if archived_receipts else None
         self.source_errors = {}
+        self.projects = sorted(projects)
+        self.status_path = pathlib.Path(state) / 'server-log-status.json'
+        self.last_successful_tick = None
+        self.last_tick_error = None
+
+    def select_pending(self, now, limit):
+        turn, recent_project, backlog_project = self.db.execute(
+            'SELECT turn,recent_project,backlog_project FROM forwarding_schedule WHERE id=1').fetchone()
+        positions = {'recent': recent_project, 'backlog': backlog_project}
+        caches = {'recent': {}, 'backlog': {}}
+        cutoff = datetime.datetime.fromtimestamp(now - RECENT_WINDOW_SECONDS,
+                    datetime.timezone.utc).isoformat().replace('+00:00', 'Z')
+        predicate = "confirmed=0 AND (hash IS NULL OR attempted_at<?) AND json_extract(payload,'$.project_id')=?"
+        for project in self.projects:
+            caches['backlog'][project] = self.db.execute(
+                'SELECT id,payload FROM records WHERE ' + predicate +
+                " AND (json_extract(payload,'$.timestamp')<? OR json_extract(payload,'$.timestamp') IS NULL) ORDER BY rowid LIMIT ?",
+                (now - 7200, project, cutoff, limit)).fetchall()
+            caches['recent'][project] = self.db.execute(
+                'SELECT id,payload FROM records WHERE ' + predicate +
+                " AND json_extract(payload,'$.timestamp')>=? ORDER BY json_extract(payload,'$.timestamp') DESC,rowid DESC LIMIT ?",
+                (now - 7200, project, cutoff, limit)).fetchall()
+        selected, identities = [], set()
+        offsets = {(lane, p): 0 for lane in caches for p in self.projects}
+        def pick(lane):
+            for step in range(len(self.projects)):
+                index = (positions[lane] + step) % len(self.projects)
+                project = self.projects[index]
+                rows = caches[lane][project]
+                key = lane, project
+                while offsets[key] < len(rows):
+                    row = rows[offsets[key]]
+                    offsets[key] += 1
+                    if row[0] not in identities:
+                        positions[lane] = (index + 1) % len(self.projects)
+                        return row
+            return None
+        for i in range(limit):
+            preferred = 'recent' if (turn + i) % RECENT_TURN_INTERVAL == 0 else 'backlog'
+            other = 'backlog' if preferred == 'recent' else 'recent'
+            row = pick(preferred) or pick(other)
+            if row is None:
+                break
+            selected.append(row)
+            identities.add(row[0])
+        return selected, (turn + len(selected), positions['recent'], positions['backlog'])
+
+    def write_status(self):
+        total, confirmed, unsent, accepted, last_attempt = self.db.execute(
+            'SELECT count(*),coalesce(sum(confirmed=1),0),coalesce(sum(confirmed=0 AND hash IS NULL),0),'
+            'coalesce(sum(confirmed=0 AND hash IS NOT NULL),0),max(attempted_at) FROM records').fetchone()
+        cursors = dict(self.db.execute('SELECT name,since FROM cursors'))
+        status = {'schema': 'tgzero.server-log-status.v1', 'observed_at': int(time.time()),
+                  'last_successful_tick': self.last_successful_tick, 'last_tick_error': self.last_tick_error,
+                  'queue': {'total': total, 'confirmed': confirmed, 'unsent': unsent,
+                            'accepted_unconfirmed': accepted, 'last_attempt_at': last_attempt},
+                  'sources': [{'container': n, 'project': p, 'last_observed_event_at': cursors.get(n),
+                               'capture_error': self.source_errors.get(n)} for n, p in self.manifest.items()],
+                  'note': 'Message timestamp is not a polling heartbeat. Confirmation includes historical receipt reconciliation.'}
+        temp = self.status_path.with_suffix('.tmp')
+        with temp.open('w') as stream:
+            os.chmod(temp, 0o600)
+            json.dump(status, stream)
+        os.replace(temp, self.status_path)
 
     def tick(self):
+        try:
+            self._tick()
+        except (OSError, RuntimeError, ValueError, http.client.HTTPException) as error:
+            self.last_tick_error = type(error).__name__
+            raise
+        else:
+            self.last_tick_error = None
+            self.last_successful_tick = int(time.time())
+        finally:
+            self.write_status()
+
+    def _tick(self):
         for name, project in self.manifest.items():
             cursor = self.db.execute('SELECT since FROM cursors WHERE name=?', (name,)).fetchone()
             since = cursor[0] if cursor else int(time.time()) - 86400
@@ -197,7 +279,7 @@ class ServerLogForwarder:
         # it faster than the Telegram group budget can flush into authority.
         pending = self.db.execute('SELECT count(*) FROM records WHERE confirmed=0 AND hash IS NOT NULL AND attempted_at>=?', (now - 7200,)).fetchone()[0]
         slots = max(0, MAX_PENDING_ACCEPTED - pending)
-        rows = self.db.execute('SELECT id,payload FROM records WHERE confirmed=0 AND (hash IS NULL OR attempted_at<?) ORDER BY rowid LIMIT ?', (now - 7200, min(100, slots))).fetchall()
+        rows, next_schedule = self.select_pending(now, min(100, slots)) if slots else ([], None)
         if rows:
             request = urllib.request.Request(self.url + '/ingest/bulk',
                 data=json.dumps({'logs': [json.loads(p) for _, p in rows]}).encode(),
@@ -208,6 +290,7 @@ class ServerLogForwarder:
             if any(r.get('status') not in ('accepted', 'duplicate') or not re.fullmatch('[a-f0-9]{16}', r.get('hash', '')) for r in results):
                 raise RuntimeError('ZERO_BULK_RECEIPT_REJECTED')
             with self.db:
+                self.db.execute('UPDATE forwarding_schedule SET turn=?,recent_project=?,backlog_project=? WHERE id=1', next_schedule)
                 for (identity, _), receipt in zip(rows, results):
                     self.db.execute('UPDATE records SET hash=?,attempted_at=? WHERE id=?', (receipt['hash'], now, identity))
 

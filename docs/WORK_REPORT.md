@@ -147,3 +147,15 @@ Master commissioned verification of GPT-authored registration/topic rules and ac
 Found the live collector stopped delivery after an absent legacy container. Isolated per-source capture failures; retained failed cursors; added archived flush-receipt readback and indexed confirmation; explicitly enrolled existing ai-core-model-gate=P009. Existing queue/history/identities are retained. Provisioner now locks concurrent writers, atomically fsyncs state and journals uncertain Provider results instead of blindly retrying/recreating topics.
 
 Validation: canonical npm test passed; 10 forwarding regressions (including bounded admission) and 11 producer regressions passed. Live code `9d0022e` reflected through the existing Compose collector, with Repo-map bind on the unchanged TGS image. P015 canonical event and a retained P010 system event both have same-event flush-receipt/search/message correlation. Current #50 records final Source/CI/Runtime and remaining catch-up/PC gates. No new Group/Topic, automatic AI reviewer, model invocation, delegation or Notion duty was added.
+
+## 2026-10-29 JST — continued ZERO outbox improvement
+
+Master asked to continue improvement. Fresh live inspection found confirmed
+records increasing to70k, but latest submitted event time still October6 while
+new October29 records waited. Preserved original queue/topic registry and source
+identities; changed only the existing producer's bounded admission selection.
+Added recent/history sharing, per-Project rotation and durable scheduling state,
+plus metadata-only operational status. Prior catch-up and source capture remain.
+Boundary regressions cover sparse-Project starvation, fresh event admission,
+small-batch/restart fairness, no row deletion, and status privacy/failure state.
+Production proof and exact CI/Source/Runtime are recorded in owning Current#50.

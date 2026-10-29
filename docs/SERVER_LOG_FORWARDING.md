@@ -104,3 +104,29 @@ confirmation continue but new submissions wait in SQLite. Existing pre-repair
 excess drains naturally; no accepted record or Telegram raw is deleted. This
 bounds new admission rather than claiming a hard Telegram queue bound or
 exactly-once retries after ambiguous delivery.
+
+## Freshness alongside catch-up — 2026-10-29 JST
+
+Global row FIFO let a busy Project and October 6 catch-up delay October 29 logs.
+The existing outbox now allocates one of every five admitted positions to
+recent (last 24h event-time) records, newest first; the other four serve older
+records in per-Project captured order. Registered Projects rotate in both lanes.
+If either lane is empty, its slots serve the other. SQLite persists the position
+and Project cursors with validated acceptance, including across one-row batches
+and process restarts. All retained payloads and identities stay unchanged.
+This is selection within the existing producer, not a new Group scheduler.
+The current accepted ceiling still takes priority; already accepted backlog
+must drain before any new admission. No maximum delivery delay is promised.
+
+For an operational readback use the existing private state file:
+
+```bash
+python3 -m json.tool .tgs-state/conversation-collector/server-log-status.json
+```
+
+Run from the verified live checkout. `observed_at`/`last_successful_tick` report
+collector activity; `last_attempt_at` reports submission, not Telegram delivery.
+Compare `confirmed` over time and correlate an actual hash/message for delivery.
+`capture_error` is source-specific; a quiet source's old message cursor alone is
+not failure. Snapshot content is metadata-only and mode0600. It is not a new API
+or an instruction to create another logging bot.

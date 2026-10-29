@@ -147,3 +147,7 @@ GitHub BridgeはCore Runtimeへ新しいSearch APIやSecret配布経路を追加
 
 - `scripts/project-onboarding-audit.js` / `.test.js`: read-only Repo/stream, Group capacity, routing-ledger and explicit system-source audit. No Provider call or activation.
 - `scripts/topics-provision-safety.test.js`: existing provisioner concurrency and provider/persistence interruption regressions.
+
+- `collector/server_log_forwarder.py`: existing outbox owns bounded recent/history
+  admission, durable Project rotation, and private metadata status; no additional
+  scheduler service or Topic/Group allocation module is introduced.

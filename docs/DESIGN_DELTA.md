@@ -78,3 +78,34 @@ Wave 1の正しいIntegration AuthorityはWebhook Gateway Issue #13であり、D
 - Gateway側Product-neutral idempotency integrityはPR #20でmainへ反映済み。
 - Gateway側`tgserver-development-events` destinationはPR #21でmainへ反映済み。
 - Runtime E2EはSource Merge後に別途実施する。
+
+## 2026-10-29 JST — ZERO stdout outbox freshness and fair catch-up
+
+Live readback after the prior recovery showed confirmation growing (57k→70k)
+but the global oldest-row selection was still sending October 6 records while
+October 29 events waited in the durable outbox. This is producer admission
+starvation, not a missing Topic or a reason to change the Telegram budget.
+
+The existing ServerLogForwarder now shares admission between recent events
+(event time within 24h, newest first) and historical catch-up (oldest captured
+row first per Project). When both lanes have work, one admitted position in five
+is recent and four historical; an empty lane lends its position to the other.
+Both lanes rotate registered Projects. The position and Project cursors persist
+in the existing SQLite outbox and advance with the validated acceptance update,
+so small batches/restarts do not reset the ratio. Payload/event identities,
+source cursors, all retained rows, native severity and Telegram post-flush
+confirmation remain intact. This intentionally changes producer selection order;
+per-Topic FIFO batching, static routing, 20 messages/min budget and Phase 2b
+GroupScheduler boundaries are unchanged. Recent logs can still wait behind
+previously accepted work; no bounded-latency/exactly-once guarantee is added.
+
+Two expression indexes bound Project and recent selection. A private copy of
+the real outbox qualifies the query without calling ingest or Telegram. Existing
+1000 recent-accepted ceiling and 100-row batch ceiling remain in force.
+
+The same collector writes private metadata-only `server-log-status.json` in its
+existing state directory: observed/last-success times, counts, last acceptance
+attempt and source errors/message cursors. It carries no raw payload, Topic ID
+or credential. Last source message time is not a polling heartbeat, zero new
+messages is not a failure, and confirmed totals include historical receipt
+reconciliation. No new daemon, external monitor, AI worker or public API.
