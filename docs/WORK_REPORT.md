@@ -191,3 +191,6 @@ Topic state remains untouched. Added provision pending-journal refusal and
 server-core routing documentation. New registration, full-group and interruption
 behavior is fixture-qualified; real new Groups/Projects are not invented for
 verification. Exact Source, CI and live readback results are recorded in Current#50.
+
+Private registration journals, atomic temporary files and completed recovery records
+are excluded from Git by the explicit registration-transaction.json* ignore rule.
