@@ -1,132 +1,106 @@
 # ZERO operational log forwarding
 
-This opt-in adapter extends the existing conversation collector. It does not
-create a gateway, service, model, credential, Project ID, or Telegram topic.
-`collector/server-log-projects.json` maps confirmed production container names
-to the existing ZERO registry. Test/staging/other-agent containers are excluded.
+## One implementation and one outbox owner
 
-The collector reads timestamped stdout/stderr through Docker's Unix socket,
-using only hardcoded GET `/containers/<manifest-name>/logs`. It needs the host
-socket group and an explicit production deployment approval. A read-only socket
-mount does not make Docker authorization read-only; the adapter's code issues no
-mutation calls, but the socket grants Docker daemon access to this process.
+The existing Compose conversation collector owns continuous system-log capture.
+`collector/server_log_forwarder.py` is the **single implementation** for capture,
+receipt confirmation, bounded submission and status. The finite operator command
+`scripts/server-log-backfill.py` calls the same engine for **one cycle**, optionally
+capture-only. It no longer has a separate Docker/HTTP loop or unlimited drain.
+A process lock on the resolved SQLite path rejects a second writer before any
+schema/cursor/queue mutation. This is ownership contention, not missing server
+permission: inspect the existing collector instead of starting another sender.
 
-Source is opt-in through `docker-compose.server-logs.yml`. Activation also needs
-the selected immutable GitHub collector Source bound at `/app`, preserving the
-existing Source mounts, state, inbox and conversation behavior. Runtime override
-and exact revision must be recorded before recreate. Never overwrite live Topics.
+Source tree/ownership: `README_ZERO.md`, `docs/STRUCTURE.md`, Current #50.
+Operational Topic and new-Project authority: `TGSERVER_ZERO_OPERATIONS.md`.
+Dated Source/deployment evidence and superseded behavior: Current #50 and
+`WORK_REPORT.md`. This document describes the current contract, not live health.
 
-Redaction happens before SQLite insertion. Explicit reasoning/transcript fields
-or text markers are omitted. Ordinary operational log text is preserved.
-The durable queue lives in the existing collector state as `server-stdout.sqlite`.
-Docker occurrence timestamps and per-line identities survive retry. A two-second
-cursor overlap catches boundary lines; `INSERT OR IGNORE` deduplicates capture.
-HTTP acceptance is a pending state. Only the existing post-Telegram-flush receipts
-close queue records. Accepted records wait two hours before retry to let a large
-catch-up drain under the real 20 messages/min group limiter. Records are retained.
+## Registration and production residency
 
-This is an explicit legacy ZERO migration path (`/ingest/bulk`), separate from
-the canonical Gateway migration. No automatic direct fallback is introduced for
-Gateway Producers. At-least-once ambiguity remains if Telegram accepts a message
-before a crash/receipt failure. No exactly-once or complete historical coverage
-claim is made. The initial catch-up covers retained logs in the preceding 24h;
-future active collection uses durable per-container cursors. Oversized or malformed
-Docker responses retain cursors instead of silently skipping source data.
+- `collector/server-log-projects.json` explicitly maps verified production
+  container names to existing Projects. Unknown/test/staging/personal/conversation
+  sources are not automatically enrolled. A Project with no container needs no
+  invented system source. P014 is the Gateway KB lane.
+- The existing `ai-core-model-gate` mapping replaces retired `ai-llama-router`;
+  historical queued records/cursors remain. Bracket-prefix interpretation is
+  retained only for verified legacy router events; other text uses info fallback.
+- Registry existence is checked before opening/mutating an outbox. The onboarding
+  audit validates **all** Repo/stream mappings, not only the requested Project.
+- Activate through the existing Compose collector, approved immutable Source,
+  existing state/inbox/backup mounts and `docker-compose.server-logs.yml` contract.
+  Exact image, source mount and the complete effective Compose file list belong
+  in Current #50/private deployment evidence. Do not replay an old override alone
+  or replace Live registry/topics from a tracked Source snapshot.
+- The adapter issues only fixed Docker GET log calls over the existing socket.
+  A read-only socket mount still grants daemon authority; no generic command or
+  Docker mutation API is added. No new daemon, provider, credential or model.
 
-`scripts/server-log-backfill.py` is the finite operator catch-up command. Its
-durable database can be imported with SQLite backup into the existing collector
-state before activation; this avoids resending accepted catch-up records.
+## Durable state and independent stages
 
-Asteria has repository `seigo-gace/asteria`, ZERO Project `P007`, provisioned
-topics and a newly created server workspace. Its application is not running yet;
-workspace creation was logged to P007. Its existing runtime producer is on PR #2.
-Project creation does not imply translation application activation.
+| Stage | Meaning | Failure handling |
+|---|---|---|
+| Capture | Redacted event and source cursor committed together to SQLite | Retain cursor/records for this source; continue other sources |
+| Submit | Ordered bulk response assigns a valid hash to an accepted event | Persist valid siblings even if another item is rejected; retain/back off bad items |
+| Confirm | Hash appears in a complete post-Telegram-flush receipt | Only then set `confirmed=1`; index/HTTP acceptance is insufficient |
+| Search | Same event/hash appears with Telegram message correlation | Separate readback; successful pagination is not full historical coverage |
 
-Detailed runtime verification is deferred by Master. Activation must still be
-distinguished from Source/build, and acceptance from actual Telegram persistence.
+Event IDs, event timestamps, stdout/stderr provenance and existing rows survive
+retry. Redaction precedes durable insertion; internal reasoning/transcript fields
+are omitted. Native severity/level takes precedence, fatal→error, warning→warn;
+stderr and message keywords do not imply an error. Docker frames reassemble
+UTF-8 lines independently. Failed/oversized reads retain source cursors, never
+silently skip retained logs. First capture defaults to the preceding24h, then
+uses persisted cursors and the existing two-second overlap. An old message
+cursor can simply mean a quiet/stopped source, not failed polling.
 
-## Native levels and stream provenance
+## Shared admission and retry policy
 
-Structured `severity`, then `level`, preserve error/warn/info/debug/trace;
-only fatal→error and warning→warn are normalized. Body keywords never change
-severity. The explicit bracket prefix policy is restricted to ai-llama-router:
-60/60 bounded real retained samples on 2026-10-06 UTC had an anchored `[INFO]`
-prefix. Sources without a verified format use deterministic info fallback.
-Fallback is labelled as fallback, rather than claiming an absent native level.
+- At most100 rows per cycle and1000 recently accepted/unconfirmed rows; when full,
+  capture and receipt confirmation continue while new submission waits in SQLite.
+  Existing pre-repair excess drains without deleting state.
+- One of every five selected positions prefers events within24h (newest first),
+  four prefer older history (captured FIFO per Project). Registered Projects
+  rotate in each lane; an empty lane lends its slots. SQLite persists selection
+  positions with the correlated response update, including explicit rejections,
+  so bad records and one-row batches cannot repeatedly monopolize the first slot.
+- Accepted records and explicit rejected items wait the existing two-hour window
+  before retry. `rejected_waiting_retry` is **not accepted** and is included in
+  unsent, not in `accepted_unconfirmed`. A malformed whole response never assigns
+  hashes or advances selection; a malformed individual item does not erase its
+  valid siblings. Payloads are retained and rejection is visible in status.
+- Receipt files are read once and then tailed. Incomplete last lines are not
+  proof. Rotation/truncation/changed file metadata trigger reread. Cached validated
+  history remains available if an accepted hash is attached later. Confirmation
+  updates only currently pending matching rows, avoiding rewriting old confirmed
+  rows or rescanning every archive on each tick. Restart reloads receipt evidence.
 
-The existing message JSON contains bounded `source_stream` (stdout/stderr) and
-`classification_basis` (native/explicit_prefix/fallback). stderr does not imply
-error. Docker multiplex frames retain their stream and reassemble split UTF-8
-lines independently. Event identity includes stream, preserving identical text
-on both streams. No ZERO API/schema or service is added.
+The Telegram send budget, Topic FIFO and static routing are unchanged. Previously
+accepted work may delay new admission. No exactly-once, maximum latency or complete
+historical index coverage is promised. The legacy `/ingest/bulk` migration lane is
+separate from Canonical Gateway development Producers; no direct fallback for them.
 
-Existing SQLite rows, acceptance state and flush receipts remain intact. Stream
-identity changes apply only to newly captured rows; when later approved for
-activation, the two-second cursor overlap can recapture boundary records under
-the new identity. Do not clear the existing queue or widen the capture window.
-Existing lane ambiguity cannot be repaired by inferring missing provenance.
+## Operational readback and finite capture
 
-### Historical source versus production — 2026-10-07
-
-The 2026-10-07 change is Source/CI only until PR #26 merge and deployment approval.
-At that checkpoint the d5dae0c collector used keyword classification and discarded Docker
-stream identity. Native-level/provenance runtime PASS is therefore not claimed.
-The historical baseline has 22 explicit mappings; the dated operational repair below records its exact replacement. P014 is exclusively a Gateway KB
-producer lane, never a container mapping. Unknown and test/staging/forensic/
-personal/Cloudflare/conversation-only containers are not automatically enrolled.
-Double-ingest risks do not authorize disabling either producer without actual
-same-event evidence and a coverage decision.
-
-## 2026-10-29 JST operational repair
-
-A missing legacy container (`ai-llama-router`) aborted the whole tick before
-receipt confirmation/delivery. Each source now retains its own failed cursor
-and reports a bounded error code on transitions; healthy sources and queue
-forwarding continue. Missing sources are not silently called healthy. The retired, nonexistent `ai-llama-router` is explicitly removed from the active manifest after confirming its existing replacement; its queued logs and durable cursor remain intact.
-The verified existing `ai-core-model-gate` container replaces that active mapping at P009;
-no auto-discovery/enrollment or model invocation is introduced.
-
-Archived TG flush receipts are read through an explicit read-only mount and
-`SERVER_LOG_ARCHIVED_RECEIPTS`. Confirmation uses an indexed hash lookup, avoiding
-a full queue scan per receipt. No rows, payloads, cursors or old identities are
-rewritten or deleted. The roughly 213k pending records observed at task start
-remain retained and require measured draining; this is not immediate full catch-up.
-
-The repair was reflected on 2026-10-29 JST at code Source `9d0022e`.
-Current #50 records exact Source/mount parity and actual runtime readback. New
-source-stream identities may recapture the existing two-second overlap; they do
-not authorize widening the capture window or claiming exactly-once delivery.
-Conversation collection continues on the same existing container and state.
-
-Forwarding admits at most 1,000 recently accepted/unconfirmed rows (the existing
-two-hour retry window), with batches of at most 100. When full, capture and flush
-confirmation continue but new submissions wait in SQLite. Existing pre-repair
-excess drains naturally; no accepted record or Telegram raw is deleted. This
-bounds new admission rather than claiming a hard Telegram queue bound or
-exactly-once retries after ambiguous delivery.
-
-## Freshness alongside catch-up — 2026-10-29 JST
-
-Global row FIFO let a busy Project and October 6 catch-up delay October 29 logs.
-The existing outbox now allocates one of every five admitted positions to
-recent (last 24h event-time) records, newest first; the other four serve older
-records in per-Project captured order. Registered Projects rotate in both lanes.
-If either lane is empty, its slots serve the other. SQLite persists the position
-and Project cursors with validated acceptance, including across one-row batches
-and process restarts. All retained payloads and identities stay unchanged.
-This is selection within the existing producer, not a new Group scheduler.
-The current accepted ceiling still takes priority; already accepted backlog
-must drain before any new admission. No maximum delivery delay is promised.
-
-For an operational readback use the existing private state file:
+From the verified Live checkout, inspect the existing private metadata status:
 
 ```bash
 python3 -m json.tool .tgs-state/conversation-collector/server-log-status.json
 ```
 
-Run from the verified live checkout. `observed_at`/`last_successful_tick` report
-collector activity; `last_attempt_at` reports submission, not Telegram delivery.
-Compare `confirmed` over time and correlate an actual hash/message for delivery.
-`capture_error` is source-specific; a quiet source's old message cursor alone is
-not failure. Snapshot content is metadata-only and mode0600. It is not a new API
-or an instruction to create another logging bot.
+`observed_at` and `last_successful_tick` show cycle activity. `last_attempt_at`
+is an HTTP attempt, not raw storage. Inspect `last_tick_error`, per-source
+`capture_error`, queue counts, and rejected retry count. Compare `confirmed` over
+time; historical receipt reconciliation also increases that count. Correlate an
+actual event/hash/message for delivery evidence. This mode0600 file has no raw
+payload, Topic ID or credential. A stale snapshot requires checking the existing
+Compose owner and mounts, not launching a duplicate collector.
+
+Finite backfill retains `--manifest`, `--outbox`, `--since`, `--url` and adds
+explicit `--registry`, `--receipts`, `--archived-receipts`, `--capture-only`.
+`--since` accepts durations such as24h/1h30m or timezone-qualified ISO timestamps;
+existing cursors resume without rewind. Use a separately owned outbox if preparing
+historical evidence; do not write the resident collector's outbox concurrently.
+The CLI admits one bounded batch and reports pending state; it never promises
+all-record drain. No queue/history deletion, topic recreation or automatic
+credential/Source switch is part of recovery.

@@ -5,6 +5,7 @@ durable and accepted != delivered: close records only from TG flush receipts.
 """
 import datetime
 import hashlib
+import fcntl
 import http.client
 import json
 import os
@@ -133,10 +134,80 @@ def docker_lines(name, since, socket_path='/var/run/docker.sock'):
         connection.close()
 
 
+class ReceiptJournal:
+    """Append-only authority evidence; scan old files once, then read new bytes.
+
+    An incomplete last line is not proof. Rotation/truncation is reread, and
+    previously validated evidence remains known across archival moves.
+    """
+    def __init__(self, directories):
+        self.directories = directories
+        self.positions = {}
+        self.hashes = set()
+        self.bytes_read = 0
+
+    def refresh(self):
+        for directory in self.directories:
+            for file in directory.glob('receipts-*.log'):
+                stat = file.stat()
+                identity = stat.st_dev, stat.st_ino
+                old = self.positions.get(file)
+                offset = old[1] if old and old[0] == identity and stat.st_size >= old[1] else 0
+                # Same-size rewrites are rare but are not an append.
+                if old and old[2] != stat.st_mtime_ns and stat.st_size == old[1]:
+                    offset = 0
+                with file.open('rb') as stream:
+                    stream.seek(offset)
+                    while True:
+                        start = stream.tell()
+                        line = stream.readline()
+                        self.bytes_read += len(line)
+                        if not line or not line.endswith(b'\n'):
+                            offset = start
+                            break
+                        parts = line.split()
+                        if parts and re.fullmatch(b'[a-f0-9]{16}', parts[-1]):
+                            self.hashes.add(parts[-1].decode('ascii'))
+                        offset = stream.tell()
+                self.positions[file] = identity, offset, stat.st_mtime_ns
+        return self.hashes
+
+
 class ServerLogForwarder:
-    def __init__(self, state, manifest, registry, receipts, url, archived_receipts=None):
-        self.db = sqlite3.connect(pathlib.Path(state) / 'server-stdout.sqlite')
-        pathlib.Path(state, 'server-stdout.sqlite').chmod(0o600)
+    def __init__(self, state, manifest, registry, receipts, url, archived_receipts=None,
+                 outbox_path=None, initial_since=None):
+        self.db = None
+        self._lock_fd = None
+        self.database_path = pathlib.Path(outbox_path or pathlib.Path(state) / 'server-stdout.sqlite').resolve()
+        self.initial_since = initial_since
+        try:
+            self._initialize(state, manifest, registry, receipts, url, archived_receipts)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if self.db is not None:
+            self.db.close()
+            self.db = None
+        if self._lock_fd is not None:
+            os.close(self._lock_fd)
+            self._lock_fd = None
+
+    def _initialize(self, state, manifest, registry, receipts, url, archived_receipts):
+        self.manifest = json.loads(pathlib.Path(manifest).read_text())
+        projects = json.loads(pathlib.Path(registry).read_text())['projects']
+        if (not isinstance(self.manifest, dict) or not isinstance(projects, dict) or
+            any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', n) or not isinstance(p, str) or p not in projects
+                for n, p in self.manifest.items())):
+            raise ValueError('UNKNOWN_PROJECT_MAPPING')
+        self._lock_fd = os.open(str(self.database_path) + '.lock', os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('FORWARDER_STATE_ALREADY_OWNED') from None
+        self.db = sqlite3.connect(self.database_path)
+        self.database_path.chmod(0o600)
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('PRAGMA synchronous=FULL')
         self.db.execute('CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,payload TEXT NOT NULL,hash TEXT)')
@@ -144,6 +215,7 @@ class ServerLogForwarder:
         for name, definition in [('attempted_at', 'INTEGER DEFAULT 0'), ('confirmed', 'INTEGER DEFAULT 0')]:
             if name not in columns:
                 self.db.execute('ALTER TABLE records ADD COLUMN ' + name + ' ' + definition)
+        self.db.execute('CREATE INDEX IF NOT EXISTS records_unconfirmed_hash ON records(hash) WHERE confirmed=0 AND hash IS NOT NULL')
         self.db.execute('CREATE INDEX IF NOT EXISTS records_hash_lookup ON records(hash) WHERE hash IS NOT NULL')
         self.db.execute("CREATE INDEX IF NOT EXISTS records_project_queue ON records(confirmed,json_extract(payload,'$.project_id'))")
         self.db.execute("CREATE INDEX IF NOT EXISTS records_project_recent ON records(confirmed,json_extract(payload,'$.project_id'),json_extract(payload,'$.timestamp'))")
@@ -152,16 +224,14 @@ class ServerLogForwarder:
         self.db.execute('CREATE TABLE IF NOT EXISTS cursors(name TEXT PRIMARY KEY,since INTEGER NOT NULL)')
         self.db.execute('UPDATE records SET attempted_at=? WHERE hash IS NOT NULL AND attempted_at=0', (int(time.time()),))
         self.db.commit()
-        self.manifest = json.loads(pathlib.Path(manifest).read_text())
-        projects = json.loads(pathlib.Path(registry).read_text())['projects']
-        if any(p not in projects for p in self.manifest.values()):
-            raise ValueError('UNKNOWN_PROJECT_MAPPING')
         self.receipts = pathlib.Path(receipts)
         self.url = url.rstrip('/')
         self.archived_receipts = pathlib.Path(archived_receipts) if archived_receipts else None
+        self.journal = ReceiptJournal([self.receipts] + ([self.archived_receipts] if self.archived_receipts else []))
         self.source_errors = {}
         self.projects = sorted(projects)
-        self.status_path = pathlib.Path(state) / 'server-log-status.json'
+        self.status_path = (pathlib.Path(state) / 'server-log-status.json' if self.database_path.name == 'server-stdout.sqlite'
+                            else self.database_path.with_suffix('.status.json'))
         self.last_successful_tick = None
         self.last_tick_error = None
 
@@ -172,7 +242,7 @@ class ServerLogForwarder:
         caches = {'recent': {}, 'backlog': {}}
         cutoff = datetime.datetime.fromtimestamp(now - RECENT_WINDOW_SECONDS,
                     datetime.timezone.utc).isoformat().replace('+00:00', 'Z')
-        predicate = "confirmed=0 AND (hash IS NULL OR attempted_at<?) AND json_extract(payload,'$.project_id')=?"
+        predicate = "confirmed=0 AND attempted_at<? AND json_extract(payload,'$.project_id')=?"
         for project in self.projects:
             caches['backlog'][project] = self.db.execute(
                 'SELECT id,payload FROM records WHERE ' + predicate +
@@ -211,11 +281,12 @@ class ServerLogForwarder:
         total, confirmed, unsent, accepted, last_attempt = self.db.execute(
             'SELECT count(*),coalesce(sum(confirmed=1),0),coalesce(sum(confirmed=0 AND hash IS NULL),0),'
             'coalesce(sum(confirmed=0 AND hash IS NOT NULL),0),max(attempted_at) FROM records').fetchone()
+        rejected_waiting = self.db.execute('SELECT count(*) FROM records WHERE confirmed=0 AND hash IS NULL AND attempted_at>?', (int(time.time()) - 7200,)).fetchone()[0]
         cursors = dict(self.db.execute('SELECT name,since FROM cursors'))
         status = {'schema': 'tgzero.server-log-status.v1', 'observed_at': int(time.time()),
                   'last_successful_tick': self.last_successful_tick, 'last_tick_error': self.last_tick_error,
                   'queue': {'total': total, 'confirmed': confirmed, 'unsent': unsent,
-                            'accepted_unconfirmed': accepted, 'last_attempt_at': last_attempt},
+                            'accepted_unconfirmed': accepted, 'rejected_waiting_retry': rejected_waiting, 'last_attempt_at': last_attempt},
                   'sources': [{'container': n, 'project': p, 'last_observed_event_at': cursors.get(n),
                                'capture_error': self.source_errors.get(n)} for n, p in self.manifest.items()],
                   'note': 'Message timestamp is not a polling heartbeat. Confirmation includes historical receipt reconciliation.'}
@@ -225,11 +296,12 @@ class ServerLogForwarder:
             json.dump(status, stream)
         os.replace(temp, self.status_path)
 
-    def tick(self):
+    def tick(self, submit=True):
         try:
-            self._tick()
+            self._tick(submit=submit)
         except (OSError, RuntimeError, ValueError, http.client.HTTPException) as error:
-            self.last_tick_error = type(error).__name__
+            self.last_tick_error = (str(error) if re.fullmatch(r'ZERO_BULK_[A-Z_]+', str(error))
+                                    else type(error).__name__)
             raise
         else:
             self.last_tick_error = None
@@ -237,10 +309,16 @@ class ServerLogForwarder:
         finally:
             self.write_status()
 
-    def _tick(self):
+    def _tick(self, submit=True):
+        self.capture()
+        self.confirm()
+        if submit:
+            self.submit()
+
+    def capture(self):
         for name, project in self.manifest.items():
             cursor = self.db.execute('SELECT since FROM cursors WHERE name=?', (name,)).fetchone()
-            since = cursor[0] if cursor else int(time.time()) - 86400
+            since = cursor[0] if cursor else (self.initial_since if self.initial_since is not None else int(time.time()) - 86400)
             try:
                 lines = docker_lines(name, max(0, since - 2))
                 latest = since
@@ -261,18 +339,16 @@ class ServerLogForwarder:
                 if self.source_errors.get(name) != code:
                     print(f'[server-log] source={name} state=RETRY_CURSOR_RETAINED code={code}', flush=True)
                 self.source_errors[name] = code
-        confirmed = set()
-        receipt_dirs = [self.receipts]
-        if self.archived_receipts is not None:
-            receipt_dirs.append(self.archived_receipts)
-        for file in (file for directory in receipt_dirs for file in directory.glob('receipts-*.log')):
-            for line in file.read_text().splitlines():
-                candidate = line.split()[-1] if line.split() else ''
-                if re.fullmatch('[a-f0-9]{16}', candidate):
-                    confirmed.add(candidate)
-        now = int(time.time())
+
+    def confirm(self):
+        confirmed = self.journal.refresh()
+        pending = self.db.execute('SELECT DISTINCT hash FROM records WHERE confirmed=0 AND hash IS NOT NULL').fetchall()
+        matches = [(h,) for (h,) in pending if h in confirmed]
         with self.db:
-            self.db.executemany('UPDATE records SET confirmed=1 WHERE hash=?', [(h,) for h in confirmed])
+            self.db.executemany('UPDATE records SET confirmed=1 WHERE confirmed=0 AND hash=?', matches)
+
+    def submit(self):
+        now = int(time.time())
         # Existing catch-up can take time under the real 20 messages/min limiter.
         # Leave accepted work to flush; do not amplify it with rapid resubmission.
         # Keep the historical backlog durable in SQLite instead of submitting
@@ -284,15 +360,26 @@ class ServerLogForwarder:
             request = urllib.request.Request(self.url + '/ingest/bulk',
                 data=json.dumps({'logs': [json.loads(p) for _, p in rows]}).encode(),
                 headers={'Content-Type': 'application/json'})
-            results = json.load(urllib.request.urlopen(request, timeout=45)).get('results')
+            response = json.load(urllib.request.urlopen(request, timeout=45))
+            results = response.get('results') if isinstance(response, dict) else None
             if not isinstance(results, list) or len(results) != len(rows):
                 raise RuntimeError('ZERO_BULK_RECEIPT_INVALID')
-            if any(r.get('status') not in ('accepted', 'duplicate') or not re.fullmatch('[a-f0-9]{16}', r.get('hash', '')) for r in results):
-                raise RuntimeError('ZERO_BULK_RECEIPT_REJECTED')
+            accepted, rejected = [], []
+            for (identity, _), receipt in zip(rows, results):
+                if (isinstance(receipt, dict) and receipt.get('status') in ('accepted', 'duplicate') and
+                    isinstance(receipt.get('hash'), str) and re.fullmatch('[a-f0-9]{16}', receipt['hash'])):
+                    accepted.append((receipt['hash'], now, identity))
+                else:
+                    rejected.append((now, identity))
             with self.db:
                 self.db.execute('UPDATE forwarding_schedule SET turn=?,recent_project=?,backlog_project=? WHERE id=1', next_schedule)
-                for (identity, _), receipt in zip(rows, results):
-                    self.db.execute('UPDATE records SET hash=?,attempted_at=? WHERE id=?', (receipt['hash'], now, identity))
+                self.db.executemany('UPDATE records SET hash=?,attempted_at=? WHERE id=?', accepted)
+                # Retain explicit failures and back off in the same retry window.
+                # A single failed record must not erase accepted siblings.
+                self.db.executemany('UPDATE records SET attempted_at=? WHERE id=?', rejected)
+            if rejected:
+                raise RuntimeError('ZERO_BULK_RECEIPT_REJECTED')
+
 
 
 def from_environment(state, url):

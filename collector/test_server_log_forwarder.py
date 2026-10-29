@@ -115,7 +115,7 @@ class ForwarderTests(unittest.TestCase):
             self.assertEqual(q.db.execute('SELECT count(*),sum(confirmed) FROM records').fetchone(),(2,0))
             cursor=q.db.execute('SELECT since FROM cursors').fetchone()
             self.assertEqual(q.db.execute('PRAGMA synchronous').fetchone()[0],2)
-            q.db.close();q=make()
+            q.close();q=make()
             self.assertEqual(q.db.execute('SELECT count(*) FROM records').fetchone()[0],2)
             (root/'receipts-2026-10-06.log').write_text('flushed '+('a'*16)+'\n')
             with patch.object(f,'docker_lines',return_value=[]):q.tick()
@@ -124,7 +124,7 @@ class ForwarderTests(unittest.TestCase):
                 q.tick()
                 self.assertEqual(q.source_errors, {'tgs':'RuntimeError'})
             self.assertEqual(q.db.execute('SELECT since FROM cursors').fetchone(),cursor)
-            q.db.close()
+            q.close()
 
     def test_missing_source_does_not_starve_later_sources_or_archived_receipts(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -148,7 +148,7 @@ class ForwarderTests(unittest.TestCase):
             self.assertEqual(q.db.execute('SELECT name FROM cursors').fetchall(),[('healthy',)])
             self.assertEqual(q.db.execute('SELECT confirmed FROM records WHERE id="old"').fetchone(),(1,))
             self.assertEqual(q.db.execute('SELECT count(*) FROM records WHERE hash=?',('b'*16,)).fetchone(),(1,))
-            q.db.close()
+            q.close()
 
     def test_accepted_backlog_applies_backpressure_without_losing_capture(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -163,7 +163,7 @@ class ForwarderTests(unittest.TestCase):
             self.assertEqual(q.db.execute('SELECT count(*) FROM records').fetchone()[0],f.MAX_PENDING_ACCEPTED+1)
             self.assertEqual(q.db.execute('SELECT count(*) FROM records WHERE hash IS NULL').fetchone()[0],1)
             self.assertIsNotNone(q.db.execute('SELECT since FROM cursors').fetchone())
-            q.db.close()
+            q.close()
 
     def test_recent_logs_and_sparse_projects_bypass_large_backlog_without_deletion(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -185,7 +185,7 @@ class ForwarderTests(unittest.TestCase):
             self.assertEqual(len(identities),len(set(identities)))
             self.assertEqual(q.db.execute('SELECT count(*) FROM records').fetchone()[0],502)
             self.assertEqual([i for i in identities if i.isdigit()],sorted([i for i in identities if i.isdigit()],key=int))
-            q.db.close()
+            q.close()
 
     def test_single_slot_recent_backlog_share_survives_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -202,12 +202,12 @@ class ForwarderTests(unittest.TestCase):
                 with q.db:
                     q.db.execute('UPDATE records SET confirmed=1 WHERE id=?',(identity,))
                     q.db.execute('UPDATE forwarding_schedule SET turn=?,recent_project=?,backlog_project=? WHERE id=1',schedule)
-                q.db.close();q=make()
+                q.close();q=make()
             self.assertEqual(kinds,['recent','old','old','old','old']*2)
             self.assertEqual(q.db.execute('SELECT count(*) FROM records').fetchone()[0],20)
-            q.db.close()
+            q.close()
 
-    def test_status_is_metadata_only_and_failed_batch_keeps_schedule(self):
+    def test_status_is_metadata_only_and_rejection_is_reported_without_losing_rows(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=pathlib.Path(tmp);(root/'manifest').write_text('{"tgs":"P001"}')
             (root/'registry').write_text('{"projects":{"P001":{}}}')
@@ -215,13 +215,103 @@ class ForwarderTests(unittest.TestCase):
             with patch.object(f,'docker_lines',return_value=[('stdout',STAMP+' PRIVATE_PAYLOAD_MARKER')]),patch.object(f.urllib.request,'urlopen'),patch.object(f.json,'load',return_value={'results':[{'status':'rejected'}]}):
                 with self.assertRaises(RuntimeError):q.tick()
             status=json.loads(q.status_path.read_text())
-            self.assertEqual(status['last_tick_error'],'RuntimeError')
+            self.assertEqual(status['last_tick_error'],'ZERO_BULK_RECEIPT_REJECTED')
             self.assertIsNone(status['last_successful_tick'])
             self.assertEqual(status['queue']['unsent'],1)
             self.assertNotIn('PRIVATE_PAYLOAD_MARKER',q.status_path.read_text())
             self.assertEqual(q.status_path.stat().st_mode & 0o777,0o600)
-            self.assertEqual(q.db.execute('SELECT turn FROM forwarding_schedule').fetchone()[0],0)
-            q.db.close()
+            self.assertEqual(q.db.execute('SELECT turn FROM forwarding_schedule').fetchone()[0],1)
+            self.assertEqual(status['queue']['rejected_waiting_retry'],1)
+            q.close()
+
+    def test_receipt_journal_tails_complete_lines_and_handles_rotation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);archive=root/'archive';archive.mkdir()
+            file=root/'receipts-2026-10-29.log';file.write_text('1 '+('a'*16)+'\n2 '+('b'*8))
+            journal=f.ReceiptJournal([root,archive]);self.assertEqual(journal.refresh(),{'a'*16})
+            file.write_text(file.read_text()+('b'*8)+'\n')
+            self.assertEqual(journal.refresh(),{'a'*16,'b'*16})
+            before=journal.bytes_read;journal.refresh();self.assertEqual(journal.bytes_read,before)
+            file.rename(archive/file.name);file.write_text('3 '+('c'*16)+'\n')
+            self.assertEqual(journal.refresh(),{'a'*16,'b'*16,'c'*16})
+            stamp=file.stat()
+            file.write_text('4 '+('d'*16)+'\n')
+            f.os.utime(file,ns=(stamp.st_atime_ns,stamp.st_mtime_ns+1000000))
+            self.assertIn('d'*16,journal.refresh())
+
+    def test_cached_historical_receipt_confirms_a_later_accepted_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);(root/'manifest').write_text('{}')
+            (root/'registry').write_text('{"projects":{"P001":{}}}')
+            (root/'receipts-2026-10-29.log').write_text('1 '+('a'*16)+'\n')
+            q=f.ServerLogForwarder(root,root/'manifest',root/'registry',root,'http://127.0.0.1:3000')
+            q.confirm();before=q.journal.bytes_read
+            q.db.execute('INSERT INTO records VALUES(?,?,?,?,?)',('later','{}','a'*16,1,0));q.db.commit()
+            q.confirm();self.assertEqual(q.journal.bytes_read,before)
+            self.assertEqual(q.db.execute('SELECT confirmed FROM records').fetchone(),(1,))
+            q.close()
+
+    def test_same_outbox_has_one_owner_and_lock_releases_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);(root/'manifest').write_text('{}')
+            (root/'registry').write_text('{"projects":{"P001":{}}}')
+            make=lambda:f.ServerLogForwarder(root,root/'manifest',root/'registry',root,'http://127.0.0.1:3000')
+            q=make();q.db.execute('INSERT INTO records(id,payload) VALUES(?,?)',('preserved','{}'));q.db.commit()
+            with self.assertRaisesRegex(RuntimeError,'FORWARDER_STATE_ALREADY_OWNED'):make()
+            self.assertEqual(q.db.execute('SELECT count(*) FROM records').fetchone()[0],1)
+            q.close();q=make();self.assertEqual(q.db.execute('SELECT count(*) FROM records').fetchone()[0],1);q.close()
+
+    def test_mixed_receipts_save_successful_siblings_and_back_off_bad_record(self):
+        for bad in [{'status':'rejected'},None,{'status':'accepted','hash':42}]:
+            with self.subTest(receipt=bad), tempfile.TemporaryDirectory() as tmp:
+                root=pathlib.Path(tmp);(root/'manifest').write_text('{}')
+                (root/'registry').write_text('{"projects":{"P001":{}}}')
+                q=f.ServerLogForwarder(root,root/'manifest',root/'registry',root,'http://127.0.0.1:3000')
+                for identity in ['good','bad']:
+                    payload={'project_id':'P001','timestamp':STAMP,'message':identity}
+                    q.db.execute('INSERT INTO records(id,payload) VALUES(?,?)',(identity,json.dumps(payload)))
+                q.db.commit()
+                result={'results':[{'status':'accepted','hash':'a'*16},bad]}
+                with patch.object(f.urllib.request,'urlopen'),patch.object(f.json,'load',return_value=result):
+                    with self.assertRaisesRegex(RuntimeError,'ZERO_BULK_RECEIPT_REJECTED'):q.tick()
+                self.assertEqual(q.db.execute('SELECT hash FROM records WHERE id="good"').fetchone(),('a'*16,))
+                self.assertEqual(q.db.execute('SELECT hash FROM records WHERE id="bad"').fetchone(),(None,))
+                self.assertGreater(q.db.execute('SELECT attempted_at FROM records WHERE id="bad"').fetchone()[0],0)
+                self.assertEqual(q.select_pending(int(f.time.time()),10)[0],[])
+                self.assertEqual(q.db.execute('SELECT count(*) FROM records').fetchone()[0],2)
+                q.close()
+
+    def test_finite_backfill_reuses_bounded_engine_and_capture_only_never_posts(self):
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('backfill',ROOT/'scripts/server-log-backfill.py')
+        backfill=importlib.util.module_from_spec(spec);spec.loader.exec_module(backfill)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);(root/'manifest').write_text('{}')
+            (root/'registry').write_text('{"projects":{"P001":{}}}')
+            argv=['--manifest',str(root/'manifest'),'--registry',str(root/'registry'),
+                  '--outbox',str(root/'finite.sqlite'),'--receipts',str(root),
+                  '--archived-receipts',str(root/'archive'),'--capture-only']
+            with patch.object(f.urllib.request,'urlopen') as send,contextlib.redirect_stdout(__import__('io').StringIO()):
+                backfill.main(argv);send.assert_not_called()
+            self.assertTrue((root/'finite.status.json').exists())
+            with patch.object(backfill.time,'time',return_value=10000):
+                self.assertEqual(backfill.parse_since('1h30m'),4600)
+            with patch.object(backfill,'ServerLogForwarder') as engine,contextlib.redirect_stdout(__import__('io').StringIO()):
+                instance=engine.return_value;instance.status_path.read_text.return_value='{"queue":{}}';instance.source_errors={}
+                backfill.main(argv[:-1]);instance.tick.assert_called_once_with(submit=True);instance.close.assert_called_once()
+
+    def test_malformed_whole_response_never_assigns_hash_or_advances_schedule(self):
+        for body in [None,[],{'results':[]},{'results':'not-a-list'}]:
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
+                root=pathlib.Path(tmp);(root/'manifest').write_text('{}')
+                (root/'registry').write_text('{"projects":{"P001":{}}}')
+                q=f.ServerLogForwarder(root,root/'manifest',root/'registry',root,'http://127.0.0.1:3000')
+                q.db.execute('INSERT INTO records(id,payload) VALUES(?,?)',('retained',json.dumps({'project_id':'P001','timestamp':STAMP,'message':'retained'})));q.db.commit()
+                with patch.object(f.urllib.request,'urlopen'),patch.object(f.json,'load',return_value=body):
+                    with self.assertRaisesRegex(RuntimeError,'ZERO_BULK_RECEIPT_INVALID'):q.submit()
+                self.assertEqual(q.db.execute('SELECT hash,attempted_at FROM records').fetchone(),(None,0))
+                self.assertEqual(q.db.execute('SELECT turn FROM forwarding_schedule').fetchone()[0],0)
+                q.close()
 
     def test_rejected_receipt_retains_queue(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -231,6 +321,6 @@ class ForwarderTests(unittest.TestCase):
             with patch.object(f,'docker_lines',return_value=[('stderr',STAMP+' operation')]),patch.object(f.urllib.request,'urlopen'),patch.object(f.json,'load',return_value={'results':[{'status':'rejected'}]}):
                 with self.assertRaises(RuntimeError):q.tick()
             self.assertEqual(q.db.execute('SELECT hash,confirmed FROM records').fetchone(),(None,0))
-            q.db.close()
+            q.close()
 
 if __name__=='__main__':unittest.main()

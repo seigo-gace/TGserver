@@ -167,3 +167,15 @@ unchanged registry/topic state/staged blob and health were read back. A retained
 October29 P013 event previously unsent now has a post-flush receipt and same-event
 search/message correlation. P004/P010 recent records were accepted in the same
 run but await their own raw confirmation; do not infer their success from P013.
+
+## 2026-10-29 JST — structural system-log review
+
+Master requested reviewing accumulated fixes and preventing repeated divergence.
+Found a duplicate unlimited sender in finite backfill, no shared SQLite ownership,
+all-or-nothing handling of mixed bulk responses, repeat archive scans/confirmed
+row rewrites and selected-only Repo map validation. Unified the finite CLI with
+the existing engine, separated capture/confirm/submit, added single-owner locking,
+per-item acceptance/backoff and append-only receipt caching, and audited all map
+entries. Consolidated the current forwarding contract; preserved dated history,
+queue payloads/cursors/IDs, Live Topics and Source/Runtime separation. Validation
+and bounded live reflection/readback are recorded in owning Current#50.

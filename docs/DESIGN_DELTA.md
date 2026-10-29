@@ -109,3 +109,25 @@ attempt and source errors/message cursors. It carries no raw payload, Topic ID
 or credential. Last source message time is not a polling heartbeat, zero new
 messages is not a failure, and confirmed totals include historical receipt
 reconciliation. No new daemon, external monitor, AI worker or public API.
+
+## 2026-10-29 JST — consolidate system-log recovery paths
+
+Audit found the older finite backfill still had its own unlimited HTTP send
+loop, bypassing the resident engine's admission caps/fair selection. The finite
+CLI now delegates one bounded cycle to the same engine. A process lock on the
+resolved SQLite path establishes a single writer before schema mutation. This
+is mutual exclusion, not an expansion of server/API authority.
+
+The engine separates capture, confirm and submit responsibilities. Receipt
+evidence is cached/tail-read and only pending matching hashes are updated;
+complete line/rotation/history semantics are preserved. Bulk responses are
+handled per item: accepted siblings persist, bad items retain their payload and
+back off in the existing two-hour retry window. Status exposes rejected waiting
+separately. Full malformed responses remain fail-closed. Scheduling positions
+advance with a correlated response including explicit rejections, preventing a
+bad record from continually taking the first slot; no accepted/raw success is
+inferred from that advancement.
+
+The onboarding audit checks every Repo/stream mapping so unrelated drift cannot
+hide behind a healthy selected Project. The forwarding contract is consolidated
+in SERVER_LOG_FORWARDING.md; dated history stays in WORK_REPORT/Current.

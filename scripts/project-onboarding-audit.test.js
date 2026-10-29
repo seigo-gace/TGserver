@@ -24,3 +24,9 @@ test('capacity, physical-group aliasing, invalid prefix and detached mappings fa
  f.registry.groups.G003={projects:[],capacity:{max_projects:10},telegram_chat_id:'private-fixture'};
  assert.throws(()=>audit(f.registry,f.state,[],f.labels),/GROUP_PHYSICAL_ID_DUPLICATE/);
 });
+
+test('an unrelated broken Repo mapping also fails the whole registration audit',()=>{
+ const f=fixture();f.map.repos['owner/other']={runtime:'P999'};
+ assert.throws(()=>report(f),/READER_MAP_REGISTRY_MISMATCH/);
+ f.map.repos['owner/other']={};assert.throws(()=>report(f),/ZERO_MAP_INVALID/);
+});

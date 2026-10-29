@@ -15,6 +15,13 @@ function report({registry, state, labels, map, manifest, repo, stream = 'default
   }));
   // Validate the whole registry/state, even when a requested repo is not mapped.
   const ledger = audit(registry, state, [], labels);
+  if (!map.repos || Array.isArray(map.repos) || typeof map.repos !== 'object') throw new Error('ZERO_MAP_INVALID');
+  for (const [repository, streams] of Object.entries(map.repos)) {
+    if (!/^[^/\s]+\/[^/\s]+$/.test(repository) || !streams || Array.isArray(streams) || typeof streams !== 'object' || !Object.keys(streams).length) throw new Error('ZERO_MAP_INVALID');
+    for (const [name, id] of Object.entries(streams)) {
+      if (!name.trim() || /[\r\n]/.test(name) || typeof id !== 'string' || !registry.projects[id]) throw new Error('READER_MAP_REGISTRY_MISMATCH');
+    }
+  }
   const project = map.repos?.[repo]?.[stream];
   if (project && !registry.projects[project]) throw new Error('READER_MAP_REGISTRY_MISMATCH');
   const routes = project ? ledger.projects.find(p => p.project_id === project) : null;

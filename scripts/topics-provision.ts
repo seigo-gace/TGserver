@@ -193,6 +193,7 @@ async function auditOrProvision(options: {
     }
   }
 
+  console.log("TOPIC_STATE_AUTHORITY=SUPPLIED_FILE_NOT_RUNTIME_PROOF");
   let expected = 0;
   let present = 0;
   let missing = 0;
@@ -225,7 +226,7 @@ async function auditOrProvision(options: {
       }
 
       missing += 1;
-      console.log(`[MISSING] ${projectId} ${project.storage_group_id} ${topicName}`);
+      console.log(`[UNVERIFIED_STATE_ENTRY_ABSENT] ${projectId} ${project.storage_group_id} ${topicName}`);
       if (auditOnly) continue;
 
       try {

@@ -151,3 +151,10 @@ GitHub BridgeはCore Runtimeへ新しいSearch APIやSecret配布経路を追加
 - `collector/server_log_forwarder.py`: existing outbox owns bounded recent/history
   admission, durable Project rotation, and private metadata status; no additional
   scheduler service or Topic/Group allocation module is introduced.
+
+### Unified ZERO operational log engine
+
+`collector/server_log_forwarder.py` owns the fixed Docker reader, append-only
+ReceiptJournal, exclusive SQLite owner and separate capture/confirm/submit/status
+methods. `scripts/server-log-backfill.py` is a finite CLI adapter to that engine,
+not another sender. No additional persistent service or second queue is added.
