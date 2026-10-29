@@ -147,6 +147,9 @@ async function auditOrProvision(options: {
   const { auditOnly, confirmLiveState, registryPath, statePath, filterProject, filterGroup, baselineSha256 } = options;
   const registry = loadJson<Registry>(registryPath);
   const state = loadJson<TopicState>(statePath);
+  if (!auditOnly && fs.existsSync(path.join(path.dirname(statePath), "registration-transaction.json"))) {
+    throw new Error("RECOVER_PENDING_REGISTRATION_TRANSACTION_FIRST");
+  }
   const displayLabels = loadJson<Record<string, string>>(DISPLAY_LABELS_PATH);
   validateRegistry(registry);
   const ledger = require("./topic-ledger-audit.js");

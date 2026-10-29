@@ -139,6 +139,11 @@ Telegramに永続保存、Meilisearchで全文検索する。
 - バッファ数 = 10 × 5 severity = 50バッファが上限。
 - 10超 → G002自動分散（Phase 2b）。動的再配置はしない（KB-0009）。
 
+管理者が新Projectを登録する際の静的なGroup選択・容量検査は
+`scripts/project-register.js` に集約する（server-coreの管理CLIから利用）。
+これは稼働Routerの自動分散ではない。Group/Topicの増設手順と検証段階は
+`TGSERVER_ZERO_OPERATIONS.md` を正本とする。
+
 ---
 
 ## 6. GroupScheduler【確定仕様・Phase 2b】（→ KB-0011）

@@ -16,6 +16,9 @@ function fixture(){
 test('concurrent provisioners fail before any provider call',()=>{
  const f=fixture();try{fs.writeFileSync(f.state+'.provision.lock','other-owner');const r=f.run();assert.equal(r.status,1,r.stderr);assert.match(r.stderr,/TOPIC_PROVISION_LOCKED/);assert.equal(fs.existsSync(path.join(f.dir,'calls')),false);assert.equal(fs.readFileSync(f.state+'.provision.lock','utf8'),'other-owner');}finally{fs.rmSync(f.dir,{recursive:true,force:true})}
 });
+test('incomplete registration transaction blocks provider mutation before any create call',()=>{
+ const f=fixture();try{fs.writeFileSync(path.join(f.dir,'registration-transaction.json'),'{}');const r=f.run();assert.equal(r.status,1,r.stderr);assert.match(r.stderr,/RECOVER_PENDING_REGISTRATION_TRANSACTION_FIRST/);assert.equal(fs.existsSync(path.join(f.dir,'calls')),false);assert.deepEqual(JSON.parse(fs.readFileSync(f.state)),{});}finally{fs.rmSync(f.dir,{recursive:true,force:true})}
+});
 test('ambiguous provider failure retains durable intent and blocks blind retry',()=>{
  const f=fixture();try{const first=f.run();assert.equal(first.status,1,first.stderr);assert.match(first.stderr,/RECONCILE_INTENT/);assert.ok(!first.stderr.includes('private provider diagnostic'));assert.equal(fs.existsSync(f.state+'.provision-intent.json'),true);const next=f.run();assert.equal(next.status,1,next.stderr);assert.match(next.stderr,/PROVIDER_INTENT_UNRESOLVED/);assert.equal(fs.readFileSync(path.join(f.dir,'calls'),'utf8'),'create\n');assert.deepEqual(JSON.parse(fs.readFileSync(f.state)),{});}finally{fs.rmSync(f.dir,{recursive:true,force:true})}
 });

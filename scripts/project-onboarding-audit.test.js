@@ -8,6 +8,7 @@ test('new repo maps to existing identity; ledger completion never implies produc
  assert.equal(r.project_id,'P015'); assert.equal(r.topic_ledger,'COMPLETE');
  assert.equal(r.development_producer,'RUNTIME_NOT_VERIFIED');assert.equal(r.system_capture,'RUNTIME_NOT_VERIFIED');
  assert.equal(r.groups[0].free_project_slots,9);assert.equal(r.groups[0].operational_topic_budget,50);
+ assert.equal(r.groups[0].registered_projects,1);assert.equal(r.groups[0].ledger_topic_routes,5);
  assert.deepEqual(r.system_sources,[]);assert.equal(JSON.stringify(f),before);
  assert.ok(!JSON.stringify(r).includes('topic_id'));
 });

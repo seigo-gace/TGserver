@@ -179,3 +179,15 @@ per-item acceptance/backoff and append-only receipt caching, and audited all map
 entries. Consolidated the current forwarding contract; preserved dated history,
 queue payloads/cursors/IDs, Live Topics and Source/Runtime separation. Validation
 and bounded live reflection/readback are recorded in owning Current#50.
+
+## 2026-10-29 JST — central registration and Group growth administration
+
+Master clarified that twenty was an apparent implementation limit, not a requested
+new policy. Scoped inspection found rate.maxTokens=20 and search default=20, while
+current registry uses ten projects per Group. Added explicit plan-project,
+plan-group, apply and recover; identity/capacity/SHA/locking/journal safeguards;
+coordinated registry, labels, Reader map and optional system sources. Existing
+Topic state remains untouched. Added provision pending-journal refusal and
+server-core routing documentation. New registration, full-group and interruption
+behavior is fixture-qualified; real new Groups/Projects are not invented for
+verification. Exact Source, CI and live readback results are recorded in Current#50.

@@ -31,6 +31,8 @@ tgs/
 │       └── dev-probe.yml
 ├── scripts/
 │   ├── topics-provision.ts
+│   ├── project-register.js          # explicit static registration plans/apply/recovery
+│   ├── project-register.test.js
 │   ├── tgserver-zero-bridge.js
 │   └── tgserver-zero-bridge.test.js
 ├── src/

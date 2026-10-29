@@ -91,8 +91,28 @@ docker run --rm --network none -v "$PWD:/work:ro" -w /work node:20-alpine \
 
 1. 所有Repo/stream、既存番号、Group空き、表示名、記録対象と非対象を確認。G001には追加しない。10 Project/Groupと50標準Topic/GroupはZEROの運用上限。`max_topics=1000`をTelegramの保証値や新設許可として扱わない。
 2. `storage-registry.json` / `config/topic-display-labels.json` / `.github/tgserver-zero-project-map.json`を加算同期。systemログは実在する本番コンテナだけ`collector/server-log-projects.json`へ明示登録。コンテナがない開発専用Projectには架空のsystem sourceを作らない。
-3. Live台帳・独立バックアップ・Provider作成履歴を監査。欠落はまず復旧し、真に新しいProjectのみ既存provisionerを使う。新Groupの作成や自動割当は行わない。
+3. Live台帳・独立バックアップ・Provider作成履歴を監査。欠落はまず復旧し、真に新しいProjectのみ既存provisionerを使う。下記の明示的な管理コマンドで空きGroupへの静的割当を計画する。稼働Routerの動的割当・既存Project移動・Telegram Group自動作成は行わない。
 4. RegistryとRepo mapは起動時読込。Composeのbind mount先の実ファイルとコンテナ内readbackを比較し、対象サービスだけ反映する。ディスク上で更新しただけでは`LIVE_REGISTRY_LOADED`にしない。
 5. system収集、Canonical開発イベント、Readerを別々に確認する。Gatewayの既存宛先/認証を再利用し、少量の同一eventIdで202受領→delivery→Telegram flush hash/message相関→検索まで検証。PC発のProducerはPC発の実測が必要。
 
 Provisionerはstate隣の排他lock、原子的置換、fsyncを使用する。Provider呼出し前にprivateな`*.provision-intent.json`を保存し、成功IDを記録してstateへ反映後に消す。応答不明/保存失敗では残したintentを照合してから再開する。lockやintentを理由なしに削除して再実行しない。クラッシュ後は生存processとProvider/台帳を確認する。台帳ロールバックだけでProvider Topicを消せたとは扱わない。
+
+### server-coreからの登録・増設管理（2026-10-29）
+
+入口はserver-coreの `python3 scripts/tgzero_admin.py`。実装・台帳の所有者は本Repositoryの `scripts/project-register.js` であり、server-coreへコピー台帳や独自Botを作らない。NodeがHostにない場合も既存Dockerで実行する。通常はVPS Live checkoutを読む。`--tgserver-root`は所有者が特定した実パスか隔離検証先を指定するためのもの。GitHub snapshotで本番の欠落判定をしない。
+
+1. `python3 scripts/tgzero_admin.py status` でGroup空き、台帳整合、保留中トランザクション、State SHA256を取得する。
+2. 既存番号/Repo/streamを照合し、privateなmode700ディレクトリにrequest JSONを作る。新Projectは `repo`, `stream`（省略時default）, `name`, `display_name`、必要なら実在する `containers` 配列を指定する。既存Projectにstreamだけ追加する場合は `project_id` を明示する。例：`{"repo":"owner/new-repo","name":"new-repo","display_name":"新Project"}`。この例は架空の検証用であり本番登録対象ではない。
+3. `python3 scripts/tgzero_admin.py plan-project --request <PRIVATE_DIR>/request.json --plan <PRIVATE_DIR>/plan.json`。同一Repo/streamは既存番号を再利用、異なる既存名称/割当との衝突は停止。空きのある最初のGroupへ**新規分のみ**静的割当。`group`明示時はそのGroupだけを使用する。
+4. 出力したdigestを指定して `python3 scripts/tgzero_admin.py apply --plan <PRIVATE_DIR>/plan.json --digest <PLAN_SHA256>`。計画の再計算と全入力ファイルSHA照合後、Registry・表示名・Reader map・明示したsystem manifestを同期する。State/既存Topicは書き換えず、Provider呼出しゼロ。変更なしなら書込みゼロ。
+5. `python3 scripts/tgzero_admin.py audit-topics` の後、真の新規Projectのみ `python3 scripts/tgzero_admin.py provision --project <Pxxx> --state-sha256 <LIVE_STATE_SHA256>`。既存の単一Project provisionerと稼働イメージの依存を再利用する。Bot権限・Forum・intent・バックアップ・Live Stateの確認は省略しない。完了後はComposeでの必要な反映、mount先の実ファイル照合、Producer→Telegram原本→検索を確認する。登録コマンドは自動restartしない。
+
+上限は `min(10, max_projects, floor(max_topics / 5))` Project/Groupで判定する。現在の設定ではG001=10/10、G002=5/10。実装中の20は `rate.maxTokens` / 検索default件数であり、Topic数20上限は確認できていない。`max_topics`を明示的に小さくした設定も尊重し、20 Topicという新ポリシーを勝手に設けない。
+
+「10 Topicを超えると登録不可」と説明しない。10は旧設計KB-0011に由来するProject予算で、Topic数のTelegram制限ではない。`status`はProject数と台帳Topicルート数を別フィールドで示す。現在はG001の台帳50ルート、G002の台帳25ルートであり、Providerの全Topic列挙件数とは区別する。20通/分、1メッセージ4096字、検索20件もそれぞれ別の単位。過去チャットがどの経路を見て誤説明したかは該当ログなしに断定せず、誤った上限説明だけで作業を中断しない。
+
+全Group満杯なら `GROUP_REQUIRED`。実在する新しいTelegram Forum GroupとBotの管理権限を用意し、private requestに `telegram_chat_id`（文字列）, `label`, `max_projects`（1..10）, `max_topics`（5以上）を指定して `plan-group`→`apply` で登録する。Bot APIでGroupを自動作成したり、既存Projectを移したりしない。Group登録はSource段階であり、ProviderのForum/権限確認はprovision時まで未検証。
+
+複数ファイルは一括で原子的に置換できないため、各ファイルのatomic rename前にprivate復旧journalをfsyncする。途中停止なら生存processを確認後 `recover` で未変更/計画一致ファイルのみroll-forwardし、外部変更があれば停止。journalと完了履歴にはprivateなGroup情報/元ファイルを含むのでGit・公開Issueへ載せない。既存provisionと同じ排他lockを使う。クラッシュ由来lockは所有process不在とjournal確認なしに削除しない。Topic作成は保留journalがある間拒否する。
+
+Sourceテスト合格は新Group/新Projectの実Provider追加成功を意味しない。実在する登録対象がないときに架空ProjectやTopicを作って完成証拠にしない。

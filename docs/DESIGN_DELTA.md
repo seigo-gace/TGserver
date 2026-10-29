@@ -131,3 +131,18 @@ inferred from that advancement.
 The onboarding audit checks every Repo/stream mapping so unrelated drift cannot
 hide behind a healthy selected Project. The forwarding contract is consolidated
 in SERVER_LOG_FORWARDING.md; dated history stays in WORK_REPORT/Current.
+
+## 2026-10-29 JST — explicit Project and Group administration
+
+Baseline onboarding required manual edits across registry, labels, Reader map and
+system manifest. The read-only audit did not provide registration or growth.
+Added owner-side plan/apply/recovery with input hashes, identity reuse, shared
+provision locking and a durable private journal. Capacity respects both configured
+project and topic budgets, bounded by ten projects; no new twenty-topic policy.
+server-core supplies only an argv-based Docker router to this owner implementation
+and the existing single-project provisioner. Group enrollment records a supplied
+existing Forum, not a Bot-created Group. Runtime routing stays static and existing
+IDs/state stay unchanged. Source registration does not reload containers or prove
+raw storage. Roll-forward refuses external edits; completed private journals retain
+before contents. Revert Source entry points to disable new administration; never
+revert live Topics or erase provider history as a code rollback.

@@ -10,8 +10,10 @@ function report({registry, state, labels, map, manifest, repo, stream = 'default
   }
   const groups = Object.entries(registry.groups).map(([id, group]) => ({
     group: id, registered_projects: group.projects.length,
-    free_project_slots: Math.max(0, Math.min(10, group.capacity.max_projects) - group.projects.length),
-    planned_topics: group.projects.length * 5, operational_topic_budget: Math.min(10, group.capacity.max_projects) * 5,
+    ledger_topic_routes: group.projects.reduce((count, project) => count + Object.keys(state[project] || {}).length, 0),
+    free_project_slots: Math.max(0, Math.min(10, group.capacity.max_projects, Math.floor((group.capacity.max_topics ?? 50)/5)) - group.projects.length),
+    planned_topics: group.projects.length * 5,
+    operational_topic_budget: Math.min(10, group.capacity.max_projects, Math.floor((group.capacity.max_topics ?? 50)/5)) * 5,
   }));
   // Validate the whole registry/state, even when a requested repo is not mapped.
   const ledger = audit(registry, state, [], labels);

@@ -96,6 +96,11 @@ express / dotenv / ioredis / meilisearch / node-telegram-bot-api
 GroupScheduler(2層flush) / capacity-guard / G002分散 / assignGroup
 / dead-letter-queue / topic-provisioner(provision/audit/repair)
 
+上記は稼働pipelineの自動化を指す。Master指示による既存の単一Project provisionerと、
+`scripts/project-register.js` の明示的な管理用静的登録はZERO運用として使用する。
+管理入口はserver-core `scripts/tgzero_admin.py`、正本は `docs/TGSERVER_ZERO_OPERATIONS.md`。
+動的再配置・無人Group作成・新しいBot/APIは追加しない。
+
 ## 📝 作業後の義務
 - docs/WORK_REPORT.md に追記（上書き禁止）:
   内容 / 変更ファイル / 結果 / 懸念事項 / 次回作業
