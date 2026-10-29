@@ -122,6 +122,14 @@ class ComposeBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'ENVIRONMENT_DRIFT'):
             validate_compose(config, actual)
 
+    def test_managed_file_can_overlay_a_directory_but_unrelated_additions_are_denied(self):
+        config, actual = self.fixture()
+        config['services']['tgs']['volumes'].append({'target': '/app/.github/tgserver-zero-project-map.json', 'source': '/map', 'type': 'bind', 'read_only': True})
+        validate_compose(config, actual)
+        config['services']['tgs']['volumes'].append({'target': '/unrelated', 'source': '/elsewhere', 'type': 'bind', 'read_only': True})
+        with self.assertRaisesRegex(RuntimeError, 'MOUNT_DRIFT'):
+            validate_compose(config, actual)
+
     def test_unicode_hash_matches_node_snapshot_serialization(self):
         self.assertEqual(content_hash({'name': '日本語'}), '31f61054724d90cfd30b479851489719b1daf462c1c02f28a8b50e43953f4b84')
 

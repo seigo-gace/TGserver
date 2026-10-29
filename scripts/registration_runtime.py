@@ -91,9 +91,14 @@ def validate_compose(config, actual):
                 raise RuntimeError('UNRELATED_ENVIRONMENT_DRIFT')
         old_mounts = {v['Destination']: v for v in before['Mounts']}
         new_mounts = {v['target']: v for v in after.get('volumes', [])}
-        if old_mounts.keys() != new_mounts.keys():
-            raise RuntimeError('UNRELATED_MOUNT_DRIFT')
         allowed = set(TARGETS[service].values())
+        added = new_mounts.keys() - old_mounts.keys()
+        if old_mounts.keys() - new_mounts.keys() or added - allowed:
+            raise RuntimeError('UNRELATED_MOUNT_DRIFT')
+        # A manifest may currently live inside the read-only /app directory mount.
+        # Add only its explicit managed file mount, leaving that directory intact.
+        if any(new_mounts[target].get('type') != 'bind' or not new_mounts[target].get('read_only') for target in added):
+            raise RuntimeError('UNRELATED_MOUNT_DRIFT')
         for target, old in old_mounts.items():
             new = new_mounts[target]
             if (new.get('type') != old['Type'] or bool(new.get('read_only', False)) != (not old['RW']) or
