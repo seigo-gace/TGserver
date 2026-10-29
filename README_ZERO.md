@@ -49,7 +49,7 @@ TGserver ZEROを理解・利用するときは次を参照します。
 | dedup窓 | 24時間 |
 | Topic形式 | `P001_error` / `P001_warn` / ... / `P001_trace` |
 
-G001は`P001-P010`で10/10、G002は`P011-P015`で5/10です。2026-10-29 JSTにLive台帳75/75とP015既存canaryの検索/message相関を再照合しました。PC発Producerや全履歴coverageは別途検証です。新規登録・Group増設管理の入口はserver-core `python3 scripts/tgzero_admin.py status`、実装は本Repository `npm run topics:register`。手順の正本は [`docs/TGSERVER_ZERO_OPERATIONS.md`](docs/TGSERVER_ZERO_OPERATIONS.md)。11件目をG001へ追加しません。
+G001は`P001-P010`で10/10、G002は`P011-P015`で5/10です。2026-10-29 JSTにLive台帳75/75とP015既存canaryの検索/message相関を再照合しました。PC発Producerや全履歴coverageは別途検証です。登録管理の入口はserver-core `python3 /home/admin1/server-core/scripts/tgzero_admin.py lookup --repo OWNER/REPO`。追加は `register --request /private/request.json` でTopic作成から既存Compose反映・実プロセス読込SHA照合まで進め、`runtime-status` で確認します。実装と正本5ファイルは本Repositoryが所有し、server-coreの発見契約へID台帳を複製しません。手順の正本は [`docs/TGSERVER_ZERO_OPERATIONS.md`](docs/TGSERVER_ZERO_OPERATIONS.md)。11件目をG001へ追加しません。
 
 ## TGserver ZEROで再利用する既存機能
 

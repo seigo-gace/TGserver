@@ -206,3 +206,15 @@ owner files; operation records and runtime backups are evidence only. Focused
 fault tests cover repeated execution, interruption after Source apply, retry after
 reflection failure, missing historical routes and unrelated env/mount drift.
 Final CI, image and real Host acceptance are recorded in Current#50.
+
+Live acceptance: health now reports matching hashes of the actual loaded Registry,
+Topics and Reader map. Collector's loaded manifest also matches. Fifteen Projects
+and seventy-five Topic routes resolve through server-core lookup with existing
+authority files. Repeating P015 register twice and registering existing G001/G002
+through the unified path returns verified/no recreation; Group checks use real
+read-only Forum/Bot permission calls. All identity-file hashes and the staged
+Topics blob remain unchanged. Only tgs was recreated for the health enhancement;
+collector/Redis/Meili remained resident. New physical Project/Group creation is
+fixture-qualified, not invented in production. Producer E2E and catch-up remain
+separate. Implementation CI at484b874: Node105 + existing Python30 + admin Python14
+=149 PASS; server-core owner-router tests4 and all four CI workflows PASS.
