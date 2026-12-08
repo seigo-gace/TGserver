@@ -122,3 +122,16 @@ test("credential errors map to 401/403", async () => {
   ).search(request());
   assert.equal(forbidden.statusCode, 403);
 });
+
+test("API never returns out-of-scope hits even from a faulty reader", async () => {
+  const reader: VNextEventSearchReader = { async search(criteria) {
+    const result = await new FakeReader().search(criteria);
+    result.hits[0].tenant_id = "other-tenant";
+    return result;
+  } };
+  const result = await new V1EventSearchApi(new FakeCredentials(), reader, 100).search(request());
+  assert.equal(result.statusCode, 503);
+  assert.equal(result.body.code, "SEARCH_SCOPE_MISMATCH");
+  assert.equal("hits" in result.body, false);
+  assert.equal("estimated_total_hits" in result.body, false);
+});
