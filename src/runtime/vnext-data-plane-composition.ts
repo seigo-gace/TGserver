@@ -22,6 +22,7 @@ import {
   VNextObjectWriteCoordinator,
   VNextObjectWritePolicy,
 } from "./vnext-object-write-coordinator";
+import { VNextReplicaObjectReader, VNextResilientObjectReader } from "./vnext-resilient-object-reader";
 import { VNextPostgresDatabaseBundle } from "./vnext-postgres-database-bundle";
 
 export type VNextDataPlaneCompositionInput = {
@@ -42,6 +43,7 @@ export type VNextDataPlaneComposition = {
   ingest: VNextIngestCoordinator;
   objectWriter: VNextObjectWriteCoordinator;
   objectReader: VNextObjectReadCoordinator;
+  resilientObjectReader: VNextResilientObjectReader;
   objectDeleter: VNextObjectDeleteCoordinator;
   objects: VNextNativeObjectRuntime;
 };
@@ -80,6 +82,16 @@ export function composeVNextDataPlane(
     input.objectReadConcurrency,
     input.objectCache,
   );
+  const resilientObjectReader = new VNextResilientObjectReader(
+    objectReader,
+    new VNextReplicaObjectReader(
+      input.database.objects,
+      input.database.replicaReads,
+      input.objectReadTransports,
+      input.objectReadConcurrency,
+      input.database.replicas,
+    ),
+  );
   const objectDeleter = new VNextObjectDeleteCoordinator(
     input.database.control.operationLedger,
     input.database.objectDeleteLifecycle,
@@ -92,7 +104,7 @@ export function composeVNextDataPlane(
     input.objectRouteKeys,
     input.database.objectRoutes,
     objectWriter,
-    objectReader,
+    resilientObjectReader,
     objectDeleter,
   );
 
@@ -101,6 +113,7 @@ export function composeVNextDataPlane(
     ingest,
     objectWriter,
     objectReader,
+    resilientObjectReader,
     objectDeleter,
     objects,
   };
