@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { VNextRuntimeGateError } from "../runtime/vnext-runtime";
+import { VNextObjectReadCoordinatorError } from "../runtime/vnext-object-read-coordinator";
+import { VNextReplicaReadError } from "../runtime/vnext-resilient-object-reader";
 import { ApiCredentialError, ApiCredentialPrincipal } from "../providers/api-credential-service";
 import {
   V1ObjectApi,
@@ -232,4 +235,21 @@ test("authorization failures and runtime backpressure map without secret leakage
   assert.equal(retry.statusCode, 429);
   assert.equal(retry.headers?.["retry-after"], "3");
   assert.equal((retry.body as Record<string, unknown>).retry_after_ms, 2500);
+});
+
+ test("actual runtime errors preserve HTTP contract and hide physical failure details", async () => {
+  const runtime = new FakeRuntime();
+  const api = new V1ObjectApi(new FakeCredentials(), runtime, 1024);
+  const cases: Array<[Error, number, string]> = [
+    [new VNextRuntimeGateError("VNEXT_RUNTIME_DISABLED"), 503, "VNEXT_RUNTIME_DISABLED"],
+    [new VNextObjectReadCoordinatorError("OBJECT_NOT_FOUND"), 404, "OBJECT_NOT_FOUND"],
+    [new VNextObjectReadCoordinatorError("OBJECT_RANGE_NOT_SATISFIABLE"), 416, "OBJECT_RANGE_NOT_SATISFIABLE"],
+    [new VNextReplicaReadError("OBJECT_REPLICA_UNAVAILABLE"), 503, "OBJECT_READ_UNAVAILABLE"],
+  ];
+  for (const [error, status, code] of cases) {
+    runtime.error = error;
+    const response = await api.read({ authorization: auth(), objectId });
+    assert.equal(response.statusCode, status);
+    assert.equal((response.body as Record<string, unknown>).code, code);
+  }
 });
