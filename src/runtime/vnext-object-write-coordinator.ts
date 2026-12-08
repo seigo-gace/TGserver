@@ -65,7 +65,7 @@ export class VNextObjectWriteCoordinatorError extends Error {
 
 type RouteBindings = Pick<PostgresObjectRouteBindingStore, "get">;
 type ObjectStore = Pick<PostgresVNextObjectStore, "getCurrentManifest" | "stageVersion" | "commitVersion">;
-type ObjectIntents = Pick<PostgresObjectOperationIntentStore, "reservePut">;
+type ObjectIntents = Pick<PostgresObjectOperationIntentStore, "reservePut" | "get">;
 type UploadDispatcher = Pick<ProviderPoolObjectUploadDispatcher, "resolve">;
 type ChunkJournal = Pick<
   PostgresObjectChunkJournal,
@@ -381,16 +381,22 @@ export class VNextObjectWriteCoordinator {
     duplicate: boolean,
   ): Promise<VNextObjectWriteResult | null> {
     if (!duplicate) return null;
-    if (record.state === "COMPLETED") {
-      return { status: "committed", objectId, duplicate: true };
-    }
-    if (record.state === "TELEGRAM_COMMITTED" || record.state === "INDEX_PENDING") {
-      await this.ledger.transition({
-        operationId: record.operationId,
-        expected: record.state,
-        to: "COMPLETED",
-      });
-      return { status: "committed", objectId, duplicate: true };
+    if (record.state === "COMPLETED" || record.state === "TELEGRAM_COMMITTED" || record.state === "INDEX_PENDING") {
+      const intent = await this.intents.get(record.operationId);
+      if (!intent || intent.kind !== "OBJECT_PUT" || intent.objectId !== objectId) {
+        return { status: "reconciliation_required", objectId, code: "OBJECT_COMMIT_EVIDENCE_MISSING" };
+      }
+      if (record.state !== "COMPLETED") {
+        await this.ledger.transition({
+          operationId: record.operationId,
+          expected: record.state,
+          to: "COMPLETED",
+        });
+      }
+      return {
+        status: "committed", objectId, duplicate: true,
+        version: intent.version, logicalBytes: intent.logicalBytes, sha256: intent.sha256,
+      };
     }
     if (record.state === "DELIVERING" || record.state === "AMBIGUOUS_PROVIDER_ACK") {
       return { status: "reconciliation_required", objectId, code: "OBJECT_DELIVERY_STATE_UNRESOLVED" };
