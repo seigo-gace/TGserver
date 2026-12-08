@@ -15,7 +15,7 @@ class FakeSql implements SqlExecutor {
     this.queryText = text;
     this.params = params;
     return {
-      rows: this.ids.map((operation_id) => ({ operation_id })) as T[],
+      rows: this.ids.map((operation_id) => ({ operation_id })) as unknown as T[],
     };
   }
 }
