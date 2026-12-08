@@ -67,6 +67,11 @@ class FakePutIntentStore {
     layout: "direct" | "chunked";
   }> = [];
 
+  async get(operationId: string) {
+    const row = this.reservations.find(item => item.operationId === operationId);
+    return row ? { ...row, kind: "OBJECT_PUT" as const, encryption: { profile: "none" }, createdAt: "2026-10-03T00:00:00.000Z" } : null;
+  }
+
   async reservePut(input: {
     operationId: string;
     objectId: string;
@@ -269,6 +274,7 @@ test("completed idempotency replay never sends Telegram data twice", async () =>
   assert.equal(first.status, "committed");
   assert.equal(second.status, "committed");
   assert.equal(second.duplicate, true);
+  assert.deepEqual(second, { ...first, duplicate: true });
   assert.equal(uploadCount, 2);
   assert.equal(intents.reservations.length, 1);
 });
@@ -341,4 +347,16 @@ test("dispatcher failure is retryable because Telegram provider I/O has not star
   const result = await coordinator.write(request);
   assert.equal(result.status, "retryable_failure");
   if (result.status === "retryable_failure") assert.equal(result.code, "OBJECT_UPLOAD_OUTCOME_UNKNOWN");
+});
+
+test("completed replay with missing durable intent never invents commit evidence", async () => {
+  const { coordinator, intents, uploads } = makeCoordinator(baseTransport(async input => ({
+    providerId: "hosted", botSlotId: "bot-a", chatId: input.chatId,
+    messageThreadId: input.topicId, messageId: 1, fileId: "file-1",
+  })));
+  assert.equal((await coordinator.write({ ...request, bytes: Buffer.from("abc") })).status, "committed");
+  intents.reservations.length = 0;
+  const replay = await coordinator.write({ ...request, bytes: Buffer.from("abc") });
+  assert.deepEqual(replay, { status: "reconciliation_required", objectId, code: "OBJECT_COMMIT_EVIDENCE_MISSING" });
+  assert.equal(uploads.length, 1);
 });
