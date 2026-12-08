@@ -11,14 +11,17 @@ import { PostgresVNextObjectReplicaStore } from "../storage/postgres-object-repl
 import { PostgresReplicaRepairAttemptJournal } from "../storage/postgres-replica-repair-attempt-journal";
 import { composeVNextPostgresDatabaseBundle } from "./vnext-postgres-database-bundle";
 import { VNextPostgresRuntime } from "./vnext-postgres-runtime";
+import { loadVNextMigrations } from "../control/vnext-migration-source";
+import { migrationChecksum } from "../control/vnext-migration-runner";
 
 class FakePool implements PgPoolLike {
   queries: string[] = [];
   closes = 0;
+  migrationRows: Record<string, unknown>[] = [];
 
   async query(text: string) {
     this.queries.push(text);
-    return { rows: [] };
+    return { rows: this.migrationRows };
   }
 
   async connect() {
@@ -39,7 +42,7 @@ class FakePool implements PgPoolLike {
 test("database bundle reuses one SQL adapter across existing control plane and data stores without I/O", async () => {
   const pool = new FakePool();
   const sql = new PostgresPoolAdapter(pool);
-  const runtime = new VNextPostgresRuntime(sql, "/not-used/migrations");
+  const runtime = new VNextPostgresRuntime(sql, "migrations");
   const bundle = composeVNextPostgresDatabaseBundle(sql, { credentialPepper: "test-pepper" });
 
   assert.equal(bundle.sql, runtime.sql);
@@ -54,6 +57,9 @@ test("database bundle reuses one SQL adapter across existing control plane and d
   assert.ok(bundle.replicas instanceof PostgresVNextObjectReplicaStore);
   assert.ok(bundle.replicaRepairAttempts instanceof PostgresReplicaRepairAttemptJournal);
 
+  pool.migrationRows = (await loadVNextMigrations("migrations")).map(migration => ({
+    migration_id: migration.id, checksum_sha256: migrationChecksum(migration.sql),
+  }));
   const readiness = await runtime.readiness();
   assert.deepEqual(readiness, { ready: true });
   assert.equal(pool.queries.length, 1);
