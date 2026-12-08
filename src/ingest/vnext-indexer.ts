@@ -17,6 +17,7 @@ export interface VNextMeiliIndex {
 export interface VNextMeiliClient {
   createIndex(uid: string, options: { primaryKey: "id" }): Promise<VNextMeiliTask>;
   index(uid: string): VNextMeiliIndex;
+  waitForTask(taskUid: number): Promise<{ status: string; error?: { code?: string } | null }>;
 }
 
 export class VNextMeiliIndexerError extends Error {
@@ -55,24 +56,34 @@ export class VNextMeiliEventIndexWriter implements EventIndexWriter {
     this.indexName = required(indexName, "VNEXT_MEILI_INDEX_REQUIRED");
   }
 
+  private async confirm(task: VNextMeiliTask, allowExisting = false): Promise<void> {
+    if (typeof task.taskUid !== "number" || !Number.isSafeInteger(task.taskUid) || task.taskUid < 0) {
+      throw new VNextMeiliIndexerError("VNEXT_MEILI_TASK_UID_INVALID");
+    }
+    const completed = await this.client.waitForTask(task.taskUid);
+    if (completed.status === "succeeded") return;
+    if (allowExisting && completed.status === "failed" && alreadyExists(completed.error)) return;
+    throw new VNextMeiliIndexerError("VNEXT_MEILI_TASK_NOT_SUCCEEDED");
+  }
+
   async init(): Promise<void> {
     try {
-      await this.client.createIndex(this.indexName, { primaryKey: "id" });
+      await this.confirm(await this.client.createIndex(this.indexName, { primaryKey: "id" }), true);
     } catch (error) {
       if (!alreadyExists(error)) throw error;
     }
     const index = this.client.index(this.indexName);
-    await index.updateFilterableAttributes([
+    await this.confirm(await index.updateFilterableAttributes([
       "tenant_id",
       "namespace_id",
       "route_key",
       "severity",
       "timestamp",
-    ]);
-    await index.updateSortableAttributes(["timestamp"]);
+    ]));
+    await this.confirm(await index.updateSortableAttributes(["timestamp"]));
   }
 
   async add(document: VNextEventDocument): Promise<void> {
-    await this.client.index(this.indexName).addDocuments([document], { primaryKey: "id" });
+    await this.confirm(await this.client.index(this.indexName).addDocuments([document], { primaryKey: "id" }));
   }
 }
