@@ -1,4 +1,7 @@
 import { Router, raw } from "express";
+import { VNextRuntimeGateError } from "../runtime/vnext-runtime";
+import { VNextObjectReadCoordinatorError } from "../runtime/vnext-object-read-coordinator";
+import { VNextReplicaReadError } from "../runtime/vnext-resilient-object-reader";
 import {
   ApiCredentialError,
   ApiCredentialPrincipal,
@@ -176,6 +179,18 @@ function errorResponse(error: unknown): V1ObjectResponse {
       return { statusCode: 403, body: { status: "rejected", code: error.code } };
     }
     return { statusCode: 401, body: { status: "rejected", code: "API_CREDENTIAL_UNAUTHORIZED" } };
+  }
+  if (error instanceof VNextRuntimeGateError) {
+    return { statusCode: 503, body: { status: "unavailable", code: error.code } };
+  }
+  if (error instanceof VNextObjectReadCoordinatorError || error instanceof VNextReplicaReadError) {
+    if (error.code === "OBJECT_NOT_FOUND") {
+      return { statusCode: 404, body: { status: "rejected", code: error.code } };
+    }
+    if (error.code === "OBJECT_RANGE_INVALID" || error.code === "OBJECT_RANGE_NOT_SATISFIABLE") {
+      return { statusCode: 416, body: { status: "rejected", code: error.code } };
+    }
+    return { statusCode: 503, body: { status: "unavailable", code: "OBJECT_READ_UNAVAILABLE" } };
   }
   if (error instanceof V1ObjectApiError) {
     return {
