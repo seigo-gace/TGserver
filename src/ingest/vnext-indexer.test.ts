@@ -29,6 +29,9 @@ class FakeClient implements VNextMeiliClient {
   readonly idx = new FakeIndex();
   created: string[] = [];
   createError?: unknown;
+  waited: number[] = [];
+  taskResult: { status: string; error?: { code: string } } = { status: "succeeded" };
+  async waitForTask(uid: number) { this.waited.push(uid); return this.taskResult; }
   async createIndex(uid: string) {
     this.created.push(uid);
     if (this.createError) throw this.createError;
@@ -53,6 +56,7 @@ test("vNext index settings use generic tenant namespace route dimensions", async
   const writer = new VNextMeiliEventIndexWriter(client, "vnext-events");
   await writer.init();
   assert.deepEqual(client.created, ["vnext-events"]);
+  assert.deepEqual(client.waited, [1, 2, 3]);
   assert.deepEqual(client.idx.filterable, [
     "tenant_id",
     "namespace_id",
@@ -85,4 +89,24 @@ test("existing index is tolerated but unrelated initialization errors fail close
     () => new VNextMeiliEventIndexWriter(unavailable, "vnext-events").init(),
     /MEILI_UNAVAILABLE/,
   );
+});
+
+test("accepted indexing task is not completion; failed or pending tasks reject", async () => {
+  const client = new FakeClient();
+  const writer = new VNextMeiliEventIndexWriter(client, "vnext-events");
+  for (const status of ["failed", "enqueued", "processing", "canceled"]) {
+    client.taskResult = { status };
+    await assert.rejects(() => writer.add(document), /VNEXT_MEILI_TASK_NOT_SUCCEEDED/);
+  }
+  assert.deepEqual(client.waited, [1, 1, 1, 1]);
+});
+
+test("asynchronous existing-index response alone is tolerated", async () => {
+  const client = new FakeClient();
+  client.waitForTask = async (uid) => {
+    client.waited.push(uid);
+    return uid === 1 ? { status: "failed", error: { code: "index_already_exists" } } : { status: "succeeded" };
+  };
+  await new VNextMeiliEventIndexWriter(client, "vnext-events").init();
+  assert.deepEqual(client.waited, [1, 2, 3]);
 });
