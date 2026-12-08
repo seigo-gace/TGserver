@@ -1,4 +1,5 @@
 import test from "node:test";
+import { IdempotencyConflictError } from "../control/operation-ledger";
 import assert from "node:assert/strict";
 import { VNextRuntimeGateError } from "../runtime/vnext-runtime";
 import { VNextObjectReadCoordinatorError } from "../runtime/vnext-object-read-coordinator";
@@ -252,4 +253,14 @@ test("authorization failures and runtime backpressure map without secret leakage
     assert.equal(response.statusCode, status);
     assert.equal((response.body as Record<string, unknown>).code, code);
   }
+});
+
+test("write idempotency payload conflicts are explicit 409 rather than internal failure", async () => {
+  const runtime = new FakeRuntime();
+  runtime.error = new IdempotencyConflictError();
+  const response = await new V1ObjectApi(new FakeCredentials(), runtime, 1024).write({
+    authorization: auth(), objectId, idempotencyKey: "idem-write", body: Buffer.from("abc"),
+  });
+  assert.equal(response.statusCode, 409);
+  assert.equal((response.body as Record<string, unknown>).code, "IDEMPOTENCY_CONFLICT");
 });
