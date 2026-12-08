@@ -7,6 +7,7 @@ import {
   VNextEventSearchCriteria,
   VNextEventSearchError,
   VNextEventSearchReader,
+  assertSearchScope,
 } from "../ingest/vnext-search";
 import { SEVERITIES, Severity } from "../types";
 
@@ -88,6 +89,9 @@ function errorResponse(error: unknown): V1SearchResponse {
     return { statusCode: 401, body: { status: "rejected", code: "API_CREDENTIAL_UNAUTHORIZED" } };
   }
   if (error instanceof VNextEventSearchError) {
+    if (error.code === "SEARCH_SCOPE_MISMATCH") {
+      return { statusCode: 503, body: { status: "failed", code: "SEARCH_SCOPE_MISMATCH" } };
+    }
     return { statusCode: 422, body: { status: "rejected", code: error.code } };
   }
   return { statusCode: 500, body: { status: "failed", code: "INTERNAL_ERROR" } };
@@ -131,6 +135,7 @@ export class V1EventSearchApi {
         throw new VNextEventSearchError("SEARCH_TIME_RANGE_INVALID");
       }
       const result = await this.reader.search(criteria);
+      assertSearchScope(result.hits, criteria);
       return {
         statusCode: 200,
         body: {
