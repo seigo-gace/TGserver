@@ -1,4 +1,6 @@
 import { Router, raw } from "express";
+import { IdempotencyConflictError } from "../control/operation-ledger";
+import { ObjectOperationIntentConflictError } from "../storage/postgres-object-operation-intent-store";
 import { VNextRuntimeGateError } from "../runtime/vnext-runtime";
 import { VNextObjectReadCoordinatorError } from "../runtime/vnext-object-read-coordinator";
 import { VNextReplicaReadError } from "../runtime/vnext-resilient-object-reader";
@@ -179,6 +181,12 @@ function errorResponse(error: unknown): V1ObjectResponse {
       return { statusCode: 403, body: { status: "rejected", code: error.code } };
     }
     return { statusCode: 401, body: { status: "rejected", code: "API_CREDENTIAL_UNAUTHORIZED" } };
+  }
+  if (error instanceof IdempotencyConflictError) {
+    return { statusCode: 409, body: { status: "rejected", code: "IDEMPOTENCY_CONFLICT" } };
+  }
+  if (error instanceof ObjectOperationIntentConflictError) {
+    return { statusCode: 409, body: { status: "rejected", code: "OBJECT_OPERATION_CONFLICT" } };
   }
   if (error instanceof VNextRuntimeGateError) {
     return { statusCode: 503, body: { status: "unavailable", code: error.code } };
