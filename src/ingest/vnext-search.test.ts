@@ -116,3 +116,13 @@ test("invalid limits and inverted time range fail before provider search", async
   );
   assert.equal(client.idx.query, undefined);
 });
+
+test("search rejects cross-tenant, cross-namespace and cross-route index hits", async () => {
+  const client = new FakeClient();
+  const reader = new VNextMeiliEventSearchReader(client, "vnext-events");
+  const doc = { id: "id", tenant_id: "tenant-a", namespace_id: "events", route_key: "route-x", severity: "info", message: "hello", timestamp: "2026-10-03T00:00:00Z", hash: "hash" };
+  for (const patch of [{ tenant_id: "other" }, { namespace_id: "other" }, { route_key: "other" }]) {
+    client.idx.result = { hits: [{ ...doc, ...patch }], estimatedTotalHits: 1 };
+    await assert.rejects(() => reader.search({ tenantId: "tenant-a", namespaceId: "events", routeKey: "route-x", query: "", limit: 10, offset: 0 }), /SEARCH_SCOPE_MISMATCH/);
+  }
+});
