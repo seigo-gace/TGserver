@@ -2,7 +2,7 @@ name: TGS CI
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, feat/tgserver-vnext-capability-20261002 ]
   pull_request:
     branches: [ main, master ]
 
