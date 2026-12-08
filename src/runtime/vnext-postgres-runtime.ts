@@ -1,6 +1,6 @@
 import { PostgresPoolAdapter, PgPoolLike } from "../control/postgres-pool-adapter";
 import { loadVNextMigrations } from "../control/vnext-migration-source";
-import { PostgresVNextMigrationRunner, VNextMigrationRunResult } from "../control/vnext-migration-runner";
+import { PostgresVNextMigrationRunner, VNextMigrationRunResult, migrationChecksum } from "../control/vnext-migration-runner";
 
 export type VNextPostgresRuntimeConfig = {
   connectionString: string;
@@ -131,7 +131,16 @@ export class VNextPostgresRuntime {
   async readiness(): Promise<VNextPostgresReadiness> {
     if (this.closed) return { ready: false, code: "VNEXT_POSTGRES_NOT_READY" };
     try {
-      await this.sql.query<Record<string, unknown>>("SELECT 1 AS tgs_vnext_ready");
+      // Connectivity alone is not readiness. Verify the exact migration ledger
+      // read-only; startup must never apply schema changes implicitly.
+      const migrations = await loadVNextMigrations(this.migrationsDirectory);
+      const applied = await this.sql.query<Record<string, unknown>>(
+        "SELECT migration_id, checksum_sha256 FROM tgs_schema_migrations ORDER BY migration_id ASC",
+      );
+      if (applied.rows.length !== migrations.length || migrations.some((migration, index) =>
+        applied.rows[index]?.migration_id !== migration.id
+        || applied.rows[index]?.checksum_sha256 !== migrationChecksum(migration.sql)
+      )) return { ready: false, code: "VNEXT_POSTGRES_NOT_READY" };
       return { ready: true };
     } catch {
       return { ready: false, code: "VNEXT_POSTGRES_NOT_READY" };
