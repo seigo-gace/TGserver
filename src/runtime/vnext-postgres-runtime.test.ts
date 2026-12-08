@@ -10,6 +10,7 @@ import {
   VNextPostgresRuntimeError,
 } from "./vnext-postgres-runtime";
 import { PgClientLike, PgPoolLike, PgQueryResultLike } from "../control/postgres-pool-adapter";
+import { migrationChecksum } from "../control/vnext-migration-runner";
 
 const env = {
   TGS_VNEXT_POSTGRES_URL: "postgresql://tgs:secret@127.0.0.1:5432/tgs",
@@ -39,6 +40,7 @@ class FakePool implements PgPoolLike {
   readonly directCalls: string[] = [];
   readonly client = new FakeClient();
   ended = 0;
+  migrationRows: Record<string, unknown>[] = [];
 
   constructor(options: unknown) {
     FakePool.lastOptions = options;
@@ -46,8 +48,8 @@ class FakePool implements PgPoolLike {
 
   async query(text: string): Promise<PgQueryResultLike> {
     this.directCalls.push(text);
-    if (text === "SELECT 1 AS tgs_vnext_ready") {
-      return { rows: [{ tgs_vnext_ready: 1 }], rowCount: 1 };
+    if (text.includes("SELECT migration_id, checksum_sha256")) {
+      return { rows: this.migrationRows, rowCount: this.migrationRows.length };
     }
     return { rows: [], rowCount: 0 };
   }
@@ -117,7 +119,19 @@ test("runtime readiness never auto-migrates and migration remains an explicit de
     });
     const pool = (runtime.sql as unknown as { pool?: FakePool }).pool;
 
+    assert.deepEqual(await runtime.readiness(), { ready: false, code: "VNEXT_POSTGRES_NOT_READY" });
+    assert.equal(pool?.client.calls.length, 0);
+    if (!pool) throw new Error("TEST_POOL_MISSING");
+    const correct = { migration_id: "0001_test", checksum_sha256: migrationChecksum("CREATE TABLE tgs_test_only(id integer);") };
+    pool.migrationRows = [{ ...correct, checksum_sha256: "0".repeat(64) }];
+    assert.deepEqual(await runtime.readiness(), { ready: false, code: "VNEXT_POSTGRES_NOT_READY" });
+    pool.migrationRows = [correct, { migration_id: "0002_unknown", checksum_sha256: "0".repeat(64) }];
+    assert.deepEqual(await runtime.readiness(), { ready: false, code: "VNEXT_POSTGRES_NOT_READY" });
+    pool.migrationRows = [correct];
     assert.deepEqual(await runtime.readiness(), { ready: true });
+    assert.equal(pool.client.calls.length, 0);
+    assert.equal(pool.directCalls.every(sql => sql.startsWith("SELECT migration_id")), true);
+    pool.migrationRows = [];
     const migrated = await runtime.migrate();
     assert.deepEqual(migrated, { applied: ["0001_test"], skipped: [] });
 
