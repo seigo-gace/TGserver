@@ -159,10 +159,20 @@ export class VNextMeiliEventSearchReader implements VNextEventSearchReader {
       offset: criteria.offset,
     });
     const hits = Array.isArray(result.hits) ? result.hits.map(documentFromHit) : [];
+    assertSearchScope(hits, criteria);
     const estimated = Number(result.estimatedTotalHits);
     return {
       hits,
       estimatedTotalHits: Number.isSafeInteger(estimated) && estimated >= 0 ? estimated : hits.length,
     };
+  }
+}
+
+/** Derived search state is not an authorization boundary. Reject contaminated results. */
+export function assertSearchScope(hits: readonly VNextEventDocument[], criteria: VNextEventSearchCriteria): void {
+  if (hits.some(hit => hit.tenant_id !== criteria.tenantId
+    || hit.namespace_id !== criteria.namespaceId
+    || (criteria.routeKey !== undefined && hit.route_key !== criteria.routeKey))) {
+    throw new VNextEventSearchError("SEARCH_SCOPE_MISMATCH");
   }
 }
