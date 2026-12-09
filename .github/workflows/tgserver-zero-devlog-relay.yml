@@ -70,7 +70,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 collector/devlog_producer.py             --outbox "$RUNNER_TEMP/chat-devlog-outbox.sqlite"             --input chat-development-event.json
+          python3 collector/devlog_producer.py             --outbox "$RUNNER_TEMP/chat-devlog-outbox.sqlite"             --input chat-development-event.json --receipt-meta chat-development-event-meta.json
           rm -f chat-development-event.json
 
       - name: Upload bounded relay evidence
@@ -92,6 +92,9 @@ jobs:
               'TGserver CHAT Canonical Development Event accepted by the durable Gateway.',
               '',
               `- event_id: ${meta.event_id}`,
+              `- gateway_event_id: ${meta.gateway_receipt.gateway_event_id}`,
+              `- source_id: ${meta.gateway_receipt.source_id}`,
+              `- gateway_deliveries: ${meta.gateway_receipt.deliveries}`,
               `- repository: ${meta.repository}`,
               `- stream: ${meta.stream}`,
               `- session_id: ${meta.session_id}`,
