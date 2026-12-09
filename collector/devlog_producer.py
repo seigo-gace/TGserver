@@ -23,6 +23,7 @@ GATEWAY_DESTINATION_ID = "tgserver-development-events"
 GATEWAY_EVENT_TYPE = SCHEMA
 GATEWAY_USER_AGENT = "G-ACE-DevLog-Relay/1.0"
 
+GATEWAY_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 EVENT_ID = re.compile(r"^[a-f0-9]{64}$")
 IDENTIFIER = re.compile(r"^[A-Za-z0-9._:/-]{1,160}$")
 REPOSITORY = re.compile(r"^[^/\s]+/[^/\s]+$")
@@ -154,7 +155,11 @@ def open_outbox(path: Path):
     database.execute("PRAGMA journal_mode=WAL")
     database.execute("PRAGMA synchronous=FULL")
     database.execute("CREATE TABLE IF NOT EXISTS devlog_outbox (identity TEXT PRIMARY KEY, event_id TEXT NOT NULL, payload TEXT NOT NULL, gateway_accepted INTEGER NOT NULL DEFAULT 0)")
-    database.commit()
+    with database:
+        database.execute("BEGIN IMMEDIATE")
+        columns = {row[1] for row in database.execute("PRAGMA table_info(devlog_outbox)")}
+        if "gateway_receipt" not in columns:
+            database.execute("ALTER TABLE devlog_outbox ADD COLUMN gateway_receipt TEXT")
     return database
 
 
@@ -237,19 +242,40 @@ def flush(database, url, token, source_id, limit=100, opener=None):
             result = json.loads(response_body)
             duplicate = result.get("duplicate")
             deliveries = result.get("deliveries")
+            gateway_id = result.get("eventId")
             if (
                 response.status != 202
                 or result.get("ok") is not True
                 or not isinstance(duplicate, bool)
-                or not isinstance(deliveries, int)
+                or type(deliveries) is not int
+                or not isinstance(gateway_id, str)
+                or not GATEWAY_UUID.fullmatch(gateway_id)
                 or deliveries < 0
                 or (not duplicate and deliveries < 1)
             ):
                 raise RuntimeError("INVALID_GATEWAY_DURABLE_RECEIPT")
         with database:
-            database.execute("UPDATE devlog_outbox SET gateway_accepted=1 WHERE identity=?", (identity,))
+            receipt = canonical({"event_id": event_id, "gateway_event_id": gateway_id,
+                                 "source_id": source_id, "deliveries": deliveries, "duplicate": duplicate})
+            database.execute("UPDATE devlog_outbox SET gateway_accepted=1,gateway_receipt=? WHERE identity=?", (receipt, identity))
         count += 1
     return count
+
+
+def attach_receipt_meta(database, identity, path):
+    """Retain only the validated same-event receipt in the existing private relay artifact."""
+    row = database.execute(
+        "SELECT event_id,gateway_receipt FROM devlog_outbox WHERE identity=? AND gateway_accepted=1",
+        (identity,),
+    ).fetchone()
+    if not row or row[1] is None:
+        raise RuntimeError("GATEWAY_RECEIPT_UNAVAILABLE")
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    receipt = json.loads(row[1])
+    if meta.get("event_id") != row[0] or receipt.get("event_id") != row[0]:
+        raise RuntimeError("GATEWAY_RECEIPT_EVENT_MISMATCH")
+    meta["gateway_receipt"] = receipt
+    path.write_text(canonical(meta) + "\n", encoding="utf-8")
 
 
 def producer_failure_line(error):
@@ -272,11 +298,15 @@ def main():
     parser.add_argument("--outbox", type=Path, required=True)
     parser.add_argument("--input", type=Path, help="canonical JSON event; omit to retry only")
     parser.add_argument("--enqueue-only", action="store_true")
+    parser.add_argument("--receipt-meta", type=Path, help="existing private relay metadata file for this input")
     args = parser.parse_args()
+    if args.receipt_meta and (not args.input or args.enqueue_only):
+        parser.error("--receipt-meta requires a flushed --input event")
     database = open_outbox(args.outbox)
     try:
+        identity = None
         if args.input:
-            enqueue(database, json.loads(args.input.read_text(encoding="utf-8")))
+            identity = enqueue(database, json.loads(args.input.read_text(encoding="utf-8")))
         if not args.enqueue_only:
             count = flush(
                 database,
@@ -284,6 +314,8 @@ def main():
                 os.environ["DEVLOG_GATEWAY_TOKEN"],
                 os.environ["DEVLOG_GATEWAY_SOURCE_ID"],
             )
+            if args.receipt_meta:
+                attach_receipt_meta(database, identity, args.receipt_meta)
             print(f"GATEWAY_DURABLE_ACCEPTED={count}")
     finally:
         database.close()

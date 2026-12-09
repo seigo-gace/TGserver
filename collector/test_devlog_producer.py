@@ -119,7 +119,7 @@ class ProducerTests(unittest.TestCase):
                 opener = FakeOpener(FakeResponse({
                     "ok": True,
                     "duplicate": False,
-                    "eventId": "gateway-event-id",
+                    "eventId": "11111111-2222-4333-8444-555555555555",
                     "deliveries": 1,
                     "enqueueMode": "deferred+outbox",
                 }))
@@ -156,7 +156,7 @@ class ProducerTests(unittest.TestCase):
                 value = event()
                 identity = p.enqueue(db, value)
                 duplicate = FakeOpener(FakeResponse({
-                    "ok": True, "duplicate": True, "eventId": "existing", "deliveries": 0
+                    "ok": True, "duplicate": True, "eventId": "11111111-2222-4333-8444-555555555555", "deliveries": 0
                 }))
                 self.assertEqual(
                     p.flush(db, "https://gateway.example.test/internal/events", "token", "gace-devlog-relay", opener=duplicate),
@@ -178,6 +178,48 @@ class ProducerTests(unittest.TestCase):
                     db.execute("SELECT gateway_accepted FROM devlog_outbox WHERE identity=?", (identity2,)).fetchone()[0],
                     0,
                 )
+            finally:
+                db.close()
+
+    def test_exact_gateway_uuid_retained_and_attached_without_resending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "outbox.sqlite"
+            db = p.open_outbox(path)
+            try:
+                value = event()
+                identity = p.enqueue(db, value)
+                uuid = "11111111-2222-4333-8444-555555555555"
+                opener = FakeOpener(FakeResponse({"ok": True, "duplicate": False,
+                                                   "eventId": uuid, "deliveries": 1}))
+                self.assertEqual(p.flush(db, "https://gateway.example.test/internal/events",
+                                         "token", "gace-devlog-relay", opener=opener), 1)
+                meta = pathlib.Path(tmp) / "meta.json"
+                meta.write_text(json.dumps({"event_id": value["event_id"]}))
+                p.attach_receipt_meta(db, identity, meta)
+                self.assertEqual(json.loads(meta.read_text())["gateway_receipt"], {
+                    "event_id": value["event_id"], "gateway_event_id": uuid,
+                    "source_id": "gace-devlog-relay", "deliveries": 1, "duplicate": False})
+                self.assertEqual(p.flush(db, "https://gateway.example.test/internal/events",
+                                         "token", "gace-devlog-relay", opener=FakeOpener(None)), 0)
+                meta.write_text(json.dumps({"event_id": "f" * 64}))
+                with self.assertRaisesRegex(RuntimeError, "EVENT_MISMATCH"):
+                    p.attach_receipt_meta(db, identity, meta)
+            finally:
+                db.close()
+
+    def test_existing_accepted_row_without_uuid_is_not_replayed(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "old.sqlite"
+            with sqlite3.connect(path) as old:
+                old.execute("CREATE TABLE devlog_outbox (identity TEXT PRIMARY KEY, event_id TEXT NOT NULL, payload TEXT NOT NULL, gateway_accepted INTEGER NOT NULL DEFAULT 0)")
+                old.execute("INSERT INTO devlog_outbox VALUES(?,?,?,1)", ("old", "a"*64, "{}"))
+            db = p.open_outbox(path)
+            try:
+                self.assertEqual(p.flush(db, "https://gateway.example.test/internal/events",
+                                         "token", "gace-devlog-relay", opener=FakeOpener(None)), 0)
+                with self.assertRaisesRegex(RuntimeError, "RECEIPT_UNAVAILABLE"):
+                    p.attach_receipt_meta(db, "old", pathlib.Path(tmp)/"meta.json")
             finally:
                 db.close()
 
