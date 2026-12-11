@@ -1,6 +1,7 @@
 import type { IngestResult, LogDocument } from "../types";
 import { sanitize } from "./sanitizer";
 import { computeHash } from "./hash";
+import { searchIdentity } from "./search-identity";
 import type { ReceiptStore } from "./receipts";
 import { classify, containsAuditFailure } from "./classifier";
 import { RouterError } from "./router";
@@ -57,6 +58,7 @@ export class IngestPipeline {
       ingested_at: entry.ingested_at,
       audit_failure: containsAuditFailure(entry.message),
       hash,
+      ...searchIdentity(entry),
     };
     await this.indexer.add(doc).catch((err) => {
       console.warn(`[indexer] failed (recoverable): ${err}`);
