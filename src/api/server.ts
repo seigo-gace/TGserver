@@ -168,6 +168,7 @@ async function main() {
     res.json({
       status: "ok",
       search_identity_filters: true,
+      search_numeric_time_filters: indexer.searchMetadataReady,
       uptime: process.uptime(),
       version: "1.5.0-phase2a-user-storage-bot-chunk",
       user_storage: storage ? "configured" : "not_configured",
