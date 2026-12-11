@@ -2,6 +2,7 @@ import { LogEntry, RoutingDestination } from "../types";
 import { TelegramRateLimiter } from "../telegram/ratelimiter";
 import { sendToTopic } from "../telegram/client";
 import { config } from "../config";
+import { canonicalTelegramMarker } from "./search-identity";
 
 interface PendingEntry {
   entry: LogEntry;
@@ -44,8 +45,10 @@ export function extractTelegramText(message: string): string {
   return payload;
 }
 
-function telegramLine(entry: LogEntry): string {
-  return extractTelegramText(entry.message);
+export function telegramLine(entry: LogEntry): string {
+  const text = extractTelegramText(entry.message);
+  const marker = canonicalTelegramMarker(entry);
+  return marker ? marker + "\n" + text : text;
 }
 
 export class LogBatcher {
