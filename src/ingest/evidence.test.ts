@@ -112,3 +112,23 @@ test("index recovery survives restart and waits for the same task without repost
     assert.equal(submissions, 1);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test("raw-confirmed pending identity remains available during index outage without crossing projects", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zero-index-lookup-"));
+  const requestId = "req_" + "a".repeat(24);
+  const doc: LogDocument = {
+    id:"1234567890abcdef", hash:"1234567890abcdef", project_id:"P008",
+    severity:"info", message:"observed", timestamp:"2026-12-11T00:00:00.000Z",
+    event_timestamp:"2026-12-11T00:00:00.000Z", ingested_at:"2026-12-11T00:00:01.000Z",
+    audit_failure:false, request_ids:[requestId], telegram_message_id:123,
+  };
+  const queue = new PendingIndexQueue(dir, {submit:async()=>{throw Error("offline");}, wait:async()=>({status:"failed"})},()=>{});
+  try {
+    await queue.enqueue([doc,{...doc,id:"1234567890abcdee",hash:"1234567890abcdee",project_id:"P009"}, {...doc,id:"1234567890abcded",hash:"1234567890abcded",telegram_message_id:undefined}]);
+    const result = await queue.lookup(d=>d.project_id==="P008" && d.request_ids?.includes(requestId)===true,100);
+    assert.deepEqual(result.hits,[doc]);
+    assert.equal(result.complete,true);
+    await queue.drain();
+    assert.equal((await queue.lookup(d=>d.project_id==="P008",100)).hits.length,1);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});
