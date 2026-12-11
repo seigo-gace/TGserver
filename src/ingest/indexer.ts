@@ -9,6 +9,7 @@ import { assertIndexTaskSucceeded, searchIdentity } from "./search-identity";
 import { PendingIndexQueue } from "./pending-index";
 
 export class LogIndexer {
+  private indexMaxTotalHits: number | null = null;
   private client = new MeiliSearch({ host: config.meili.host, apiKey: config.meili.masterKey });
   private pending = new PendingIndexQueue(".tgs-state/index-pending", {
     submit: async documents => (await this.client.index("logs").updateDocuments(documents)).taskUid,
@@ -39,6 +40,8 @@ export class LogIndexer {
       "event_id",
       "request_ids",
     ];
+    const pagination = await idx.getPagination();
+    if (Number.isSafeInteger(pagination.maxTotalHits) && pagination.maxTotalHits > 0) this.indexMaxTotalHits = pagination.maxTotalHits;
     const currentFilters = await idx.getFilterableAttributes();
     const missingFilters = requiredFilters.filter(field => !currentFilters.includes(field));
     if (missingFilters.length) {
@@ -117,6 +120,7 @@ export class LogIndexer {
       // Legacy timestamp remains the event-time compatibility alias for new documents,
       // so old and new records keep one chronological ordering contract.
       sort: ["timestamp:desc"],
+      matchingStrategy: "all",
       offset,
       limit,
     });
@@ -156,6 +160,7 @@ export class LogIndexer {
         result_source: pendingFallback ? "RAW_CONFIRMED_PENDING_INDEX" : "MEILISEARCH",
         pending_lookup_complete: pendingComplete,
         identity_filters_supported: true,
+        index_max_total_hits: this.indexMaxTotalHits,
         pending_index_batches: await this.pending.pendingCount(),
         index_health: indexHealth,
         latest_ingested_at: latestIngestedAt,
