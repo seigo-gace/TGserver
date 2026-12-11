@@ -39,7 +39,7 @@ SEVERITIES = frozenset(("error", "warn", "info", "debug", "trace"))
 ALLOWED_TOP_LEVEL = frozenset((
     "schema", "event_id", "occurred_at", "source_surface", "session_id", "sequence", "project", "log_domain",
     "event_type", "severity", "summary", "outcome", "privacy", "parent_event_id", "source_instance", "task_issue",
-    "branch", "commit_sha", "pr_number", "workflow_run_id", "artifact_id", "environment", "evidence", "policy",
+    "branch", "commit_sha", "pr_number", "workflow_run_id", "artifact_id", "environment", "evidence", "policy", "request_id",
 ))
 
 SENSITIVE_KEY = re.compile(r"authorization|cookie|password|passwd|secret|token|api[_-]?key|private[_-]?key|credential", re.I)
@@ -134,6 +134,8 @@ def validate_event(event):
     privacy = event.get("privacy")
     if not isinstance(privacy, dict) or set(privacy) != {"redacted"} or not isinstance(privacy.get("redacted"), bool):
         raise ValueError("INVALID_PRIVACY")
+    if "request_id" in event and (not isinstance(event["request_id"], str) or not re.fullmatch(r"req_[a-f0-9]{24}", event["request_id"])):
+        raise ValueError("INVALID_REQUEST_ID")
     parent = event.get("parent_event_id")
     if parent is not None and (not isinstance(parent, str) or not EVENT_ID.fullmatch(parent)):
         raise ValueError("INVALID_PARENT_EVENT_ID")
