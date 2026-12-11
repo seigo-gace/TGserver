@@ -268,6 +268,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
   const identities = Object.fromEntries(identityKeys.filter(k => typeof request[k] === 'string').map(k => [k, request[k]]));
   const typedIdentity = Object.keys(identities).length > 0;
   const structuredSupported = health.body?.search_identity_filters === true;
+  const numericTimeSupported = health.body?.search_numeric_time_filters === true;
   // Older runtimes silently ignore unknown fields; use their keyword route, then verify the identity locally.
   let legacyIdentity = typedIdentity && (!structuredSupported || meta.legacy_identity_cursor === true);
   const searchRequest = {...request};
@@ -351,8 +352,8 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       baseRequest: {
         ...(fallback ? legacyRequest : searchRequest),
         ...(mode === 'audit_failures' ? { severity: undefined } : {}),
-        from: undefined,
-        to: undefined,
+        from: numericTimeSupported ? request.from : undefined,
+        to: numericTimeSupported ? request.to : undefined,
       },
       query: scan.query,
       failureOnly: scan.failureOnly,
@@ -467,6 +468,8 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
     IDENTITY_FILTERS_SUPPORTED: apiMeta?.identity_filters_supported === true,
     RESULT_SOURCE: apiMeta?.result_source || "UNKNOWN",
     PENDING_LOOKUP_COMPLETE: typeof apiMeta?.pending_lookup_complete === "boolean" ? apiMeta.pending_lookup_complete : null,
+    TIME_LOOKUP_MODE: hasTimeWindow ? (numericTimeSupported ? 'INDEX_NUMERIC_RANGE_AND_LOCAL_VERIFICATION' : 'LEGACY_LOCAL_RANGE_VERIFICATION') : 'NOT_APPLICABLE',
+    IDENTITY_METADATA_READY: apiMeta?.identity_metadata_ready === true,
     KEYWORD_MATCH_MODE: locallyFiltered ? 'ALL_TERMS_VERIFIED' : 'NOT_APPLICABLE',
     IDENTITY_LOOKUP_MODE: typedIdentity ? (legacyIdentity ? 'LEGACY_KEYWORD_EXACT_VERIFICATION' : 'STRUCTURED_EXACT_VERIFICATION') : 'KEYWORD',
     INDEX_SEARCH_VERIFIED: indexSearchVerified,
