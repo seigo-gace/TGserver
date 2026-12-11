@@ -163,3 +163,6 @@ DOCS_SYNC=PASS
 ```
 
 Source/Unit/CIだけではRuntime PASSにしない。最後に20件を超える実対象で複数Page取得、Complete/Partial判定、Artifact Readbackまで行う。
+
+## Identity and pending recovery extension (candidate 2026-12-11)
+An exact Host request_id or Canonical event_id supplied as the whole query automatically becomes a scoped identity lookup. Structured lookup falls back to legacy keyword candidates when the first exact scan is complete and empty; candidate identity and project are verified locally. Existing v1:<offset> cursor remains valid; v1:legacy:<offset> binds the continuation to the legacy scan. No full historical coverage is asserted. Raw-confirmed pending-index documents can be returned for an exact identity on index miss/outage under bounded lookup (128 batches, 16 MiB, project required). Such results are identified by RESULT_SOURCE=RAW_CONFIRMED_PENDING_INDEX and COMPLETE=false, not an indexed or complete query. Optional request_id is validated through relay, producer, ingress, and indexing; callers must supply only actual observed IDs. This does not backfill missing producer events.
