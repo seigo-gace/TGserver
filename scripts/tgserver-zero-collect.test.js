@@ -308,10 +308,10 @@ test("bare SHA256 still finds legacy digest while explicit event_id remains stri
   const fetchImpl=async(url,options={})=>{
     if(url.endsWith("/health"))return response({status:"ok",search_identity_filters:true});
     const req=JSON.parse(options.body);
-    return response({hits:req.event_id?[]:[{id:"digest",project_id:"P004",message:"artifact SHA256="+event_id}],estimatedTotalHits:req.event_id?0:1,tgserver_zero:healthyMeta});
+    return response({hits:(req.event_id||req.sha256)?[]:[{id:"digest",project_id:"P004",message:"artifact SHA256="+event_id}],estimatedTotalHits:(req.event_id||req.sha256)?0:1,tgserver_zero:healthyMeta});
   };
   const strict=await collectEvidence({...base,request:{...base.request,event_id},fetchImpl});
-  const inferred=await collectEvidence({...base,meta:{...base.meta,inferred_identity_query:"event_id"},request:{...base.request,event_id},fetchImpl});
+  const inferred=await collectEvidence({...base,meta:{...base.meta,inferred_identity_query:"sha256"},request:{...base.request,sha256:event_id},fetchImpl});
   assert.equal(strict.RETURNED_COUNT,0);
   assert.equal(inferred.RETURNED_COUNT,1);
 });
