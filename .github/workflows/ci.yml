@@ -71,6 +71,7 @@ jobs:
           16523791919 c4e9c87edadb0100e9f830cf35cbde7032bb46caf0ac9c7f2d1cae971b3aedf5
           16524416998 94ae0f46612e8ccb2daf24fe5083db2803d2a92a0f45a9c098751f94a0f03ed0
           16524095596 66f27a42474c0d14f0a41b84cc44dfab698f3f7d6e7758ba89017ae13115cc10
+          16531457546 38c29f74a1598b98f49efb3650767c001ea84e5fe88ef62d6ce9b18b1a341a0d
           IDS
           fi
           node scripts/tgserver-zero-index-integration.js "${corpus[@]}"
