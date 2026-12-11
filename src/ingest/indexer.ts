@@ -41,7 +41,7 @@ export class LogIndexer {
       "request_ids",
     ];
     const pagination = await idx.getPagination();
-    if (Number.isSafeInteger(pagination.maxTotalHits) && pagination.maxTotalHits > 0) this.indexMaxTotalHits = pagination.maxTotalHits;
+    if (typeof pagination.maxTotalHits === 'number' && Number.isSafeInteger(pagination.maxTotalHits) && pagination.maxTotalHits > 0) this.indexMaxTotalHits = pagination.maxTotalHits;
     const currentFilters = await idx.getFilterableAttributes();
     const missingFilters = requiredFilters.filter(field => !currentFilters.includes(field));
     if (missingFilters.length) {
