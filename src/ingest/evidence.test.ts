@@ -132,3 +132,14 @@ test("raw-confirmed pending identity remains available during index outage witho
     assert.equal((await queue.lookup(d=>d.project_id==="P008",100)).hits.length,1);
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
+
+import { telegramSearchMarker } from "./search-identity";
+test("legacy JSON operational record retains hidden request identity and time",()=>{
+  const requestId="req_"+"b".repeat(24);
+  const entry=sanitize({project_id:"P008",severity:"info",message:JSON.stringify({text:"operation result",request_id:requestId}),timestamp:"2026-12-11T00:00:00.000Z"});
+  assert.equal(entry.ok,true);
+  if(!entry.ok)return;
+  assert.match(telegramSearchMarker(entry.entry) ?? "",new RegExp(requestId));
+  assert.match(telegramSearchMarker(entry.entry) ?? "",/occurred_at=2026-12-11T00:00:00.000Z/);
+  assert.equal(telegramSearchMarker({...entry.entry,message:"ordinary log"}),null);
+});
