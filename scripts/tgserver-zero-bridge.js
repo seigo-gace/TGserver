@@ -7,6 +7,9 @@ const ALLOWED_REQUEST_KEYS = new Set([
   'repo',
   'stream',
   'query',
+  'event_id',
+  'hash',
+  'request_id',
   'severity',
   'from',
   'to',
@@ -94,6 +97,16 @@ function parseIssueRequest(issueBody, projectMap) {
     query: raw.query || '',
     project_id: projectId,
   };
+  for (const [key, pattern] of [
+    ['event_id', /^[a-f0-9]{64}$/],
+    ['hash', /^[a-f0-9]{16}$/],
+    ['request_id', /^req_[a-f0-9]{24}$/],
+  ]) {
+    if (raw[key] !== undefined) {
+      if (typeof raw[key] !== 'string' || !pattern.test(raw[key])) fail('INVALID_SEARCH_IDENTITY:' + key);
+      search[key] = raw[key];
+    }
+  }
   for (const key of ['severity', 'from', 'to']) {
     const value = raw[key];
     if (value !== undefined && value !== null && value !== '') search[key] = value;
