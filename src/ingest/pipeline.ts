@@ -29,9 +29,9 @@ export class IngestPipeline {
 
     // Telegram flush succeeds before raw-authority receipt is marked.
     this.batcher.onFlushed = async (entries, telegramMessageIds) => {
+      await this.indexer.attachTelegramCorrelation(entries, telegramMessageIds).catch(() =>
+        console.warn("[indexer] raw saved but index persistence failed; recovery not confirmed"));
       for (const e of entries) this.receipts.markSeen(computeHash(e));
-      await this.indexer.attachTelegramCorrelation(entries, telegramMessageIds).catch((err) =>
-        console.warn(`[indexer] telegram correlation update failed (recoverable): ${err}`));
     };
   }
 
