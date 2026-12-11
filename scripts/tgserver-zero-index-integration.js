@@ -65,7 +65,7 @@ async function main(){
   // so the actual Reader exercises its backwards-compatible lookup.
   await write([...historical,...synthetic]);
   const fetchImpl=async(url,options={})=>{
-    if(url.endsWith('/health'))return {ok:true,status:200,text:async()=>JSON.stringify({status:'ok',search_identity_filters:true})};
+    if(url.endsWith('/health'))return {ok:true,status:200,text:async()=>JSON.stringify({status:'ok',search_identity_filters:true,search_numeric_time_filters:indexer.searchMetadataReady})};
     const request=JSON.parse(options.body);
     const {query,...opts}=request;
     const body=await indexer.search(query,opts);
@@ -99,6 +99,35 @@ async function main(){
     console.log('REAL_CORPUS_KEYWORD_PRECISION=1/1');
     console.log('REAL_CORPUS_P008_LOOKUP=PASS');
   }
+  // Recover existing documents in-place, including those beyond the 1000-hit window.
+  let migrated=0;
+  for(let i=0;i<30;i++){
+    const count=await indexer.migrateLegacyMetadataBatch();
+    migrated+=count;
+    if(!count)break;
+  }
+  assert.equal(indexer.searchMetadataReady,true);
+  assert.equal(migrated,docs.size+synthetic.length);
+  const oldTime=synthetic[1].timestamp;
+  const dated=await collect('P998',{from:oldTime,to:oldTime});
+  assert.equal(dated.RETURNED_COUNT,1);
+  assert.equal(dated.hits[0].id,synthetic[1].id);
+  assert.equal(dated.COMPLETE,true);
+  assert.equal(dated.TIME_LOOKUP_MODE,'INDEX_NUMERIC_RANGE_AND_LOCAL_VERIFICATION');
+  const unchanged=await index.getDocument(synthetic[1].id);
+  assert.equal(unchanged.telegram_message_id,synthetic[1].telegram_message_id);
+  assert.equal(unchanged.message,synthetic[1].message);
+  if(corpus.length){
+    const p8=historical.find(h=>h.project_id==='P008');
+    const exact=searchIdentity(p8);
+    assert.ok(exact.event_id);
+    const recovered=await collect('P008',{event_id:exact.event_id});
+    assert.equal(recovered.RETURNED_COUNT,1);
+    assert.equal(recovered.hits[0].id,p8.id);
+    console.log('REAL_CORPUS_LEGACY_EVENT_RECOVERY=PASS');
+  }
+  console.log('INDEX_METADATA_MIGRATED='+migrated);
+  console.log('OLD_TIME_RANGE_BEYOND_1000=PASS');
   console.log('MEILI_V1_7_REAL_INDEX_INTEGRATION=PASS');
   fs.rmSync(work,{recursive:true,force:true});
 }
