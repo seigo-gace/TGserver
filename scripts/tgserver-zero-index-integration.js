@@ -98,6 +98,14 @@ async function main(){
     console.log('REAL_CORPUS_HASH_LOOKUPS=40/40');
     console.log('REAL_CORPUS_KEYWORD_PRECISION=1/1');
     console.log('REAL_CORPUS_P008_LOOKUP=PASS');
+    for(const request_id of ['req_83c26a47e27b31655d5460f9','req_007204837e87dece01d880ed']){
+      const wanted=historical.filter(h=>h.project_id==='P008' && h.message.includes(request_id));
+      assert.equal(wanted.length,1);
+      const old=await collect('P008',{request_id});
+      assert.equal(old.RETURNED_COUNT,1);
+      assert.equal(old.hits[0].id,wanted[0].id);
+    }
+    console.log('REAL_PRE_MIGRATION_REQUEST_RECOVERY=2/2');
   }
   // Recover existing documents in-place, including those beyond the 1000-hit window.
   let migrated=0;
