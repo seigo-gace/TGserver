@@ -237,6 +237,26 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
   const health = await requestJson(`${normalizedBase}/health`, { method: 'GET', headers }, fetchImpl);
 
   const mode = meta.mode || 'search';
+  const identityKeys = ['event_id', 'hash', 'request_id'];
+  const identities = Object.fromEntries(identityKeys.filter(k => typeof request[k] === 'string').map(k => [k, request[k]]));
+  const typedIdentity = Object.keys(identities).length > 0;
+  const structuredSupported = health.body?.search_identity_filters === true;
+  // Older runtimes silently ignore unknown fields; use their keyword route, then verify the identity locally.
+  const legacyIdentity = typedIdentity && !structuredSupported;
+  const searchRequest = {...request};
+  if (legacyIdentity) {
+    for (const key of identityKeys) delete searchRequest[key];
+    searchRequest.query = [request.query || '', Object.values(identities)[0]].filter(Boolean).join(' ');
+  }
+  const matchesIdentity = (hit) => Object.entries(identities).every(([key,value]) => {
+    if (key === 'hash') return hit.hash === value || hit.id === value;
+    if (key === 'event_id') {
+      if (hit.event_id === value) return true;
+      try { return JSON.parse(hit.message)?.gace_development_event?.event_id === value; } catch { return false; }
+    }
+    if (Array.isArray(hit.request_ids) && hit.request_ids.includes(value)) return true;
+    return typeof hit.message === 'string' && (hit.message.match(/\\breq_[a-f0-9]{24}\\b/g) || []).includes(value);
+  });
   const startOffset = Number.isSafeInteger(meta.start_offset) ? meta.start_offset : 0;
   // Legacy Meilisearch v1.7 indexes ISO timestamps as strings. Its range
   // filtering is unsupported: sending from/to caused real upstream HTTP 502.
@@ -255,15 +275,15 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
 
   const scans = mode === 'audit_failures'
     ? [
-        { label: 'indexed_failure_flag', query: request.query || '', failureOnly: true, postFilter: null },
+        { label: 'indexed_failure_flag', query: searchRequest.query || '', failureOnly: true, postFilter: null },
         ...FAILURE_TERMS.map((term) => ({
           label: `legacy_keyword_${term.toLowerCase()}`,
-          query: [request.query || '', term].filter(Boolean).join(' '),
+          query: [searchRequest.query || '', term].filter(Boolean).join(' '),
           failureOnly: false,
           postFilter: failureLike,
         })),
       ]
-    : [{ label: 'search', query: request.query || '', failureOnly: false, postFilter: null }];
+    : [{ label: legacyIdentity ? 'legacy_exact_identity' : 'search', query: searchRequest.query || '', failureOnly: false, postFilter: null }];
 
   if (mode === 'audit_failures' && startOffset !== 0) throw new Error('AUDIT_FAILURE_CURSOR_UNSUPPORTED');
 
@@ -293,7 +313,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       baseUrl: normalizedBase,
       headers,
       baseRequest: {
-        ...request,
+        ...searchRequest,
         ...(mode === 'audit_failures' ? { severity: undefined } : {}),
         from: undefined,
         to: undefined,
@@ -305,7 +325,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       remainingRecords: MAX_RECORDS - allHits.length,
       remainingBytes: MAX_HIT_PAYLOAD_BYTES - currentBytes,
       fetchImpl,
-      postFilter: (hit) => inTimeWindow(hit) && (!scan.postFilter || scan.postFilter(hit)),
+      postFilter: (hit) => inTimeWindow(hit) && matchesIdentity(hit) && (!scan.postFilter || scan.postFilter(hit)),
     });
     pagesUsed += result.pages;
     indexChanged ||= result.indexChanged;
@@ -337,13 +357,13 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
 
   const allScansComplete = scanEvidence.length === scans.length && scanEvidence.every((s) => s.complete);
   const complete = allScansComplete && !stoppedByBound && !indexChanged && !duplicateShift;
-  const estimatedKind = hasTimeWindow
-    ? 'INDEX_QUERY_UPPER_BOUND_TIME_FILTERED_LOCALLY'
+  const estimatedKind = hasTimeWindow || typedIdentity
+    ? (typedIdentity ? 'INDEX_QUERY_UPPER_BOUND_IDENTITY_VERIFIED_LOCALLY' : 'INDEX_QUERY_UPPER_BOUND_TIME_FILTERED_LOCALLY')
     : mode === 'search' ? 'EXACT_QUERY_ESTIMATE' : 'UPPER_BOUND_WITH_OVERLAP';
-  const estimated = hasTimeWindow
+  const estimated = hasTimeWindow || typedIdentity
     ? (complete ? allHits.length : null)
     : estimatedKnown ? estimatedTotal : null;
-  const remainingEstimate = hasTimeWindow
+  const remainingEstimate = hasTimeWindow || typedIdentity
     ? (complete ? 0 : null)
     : mode === 'search' && estimated !== null
     ? Math.max(0, estimated - startOffset - allHits.length)
@@ -402,6 +422,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
     INDEX_HEALTH: indexHealth,
     INDEX_PENDING_BATCHES: Number.isSafeInteger(apiMeta?.pending_index_batches) ? apiMeta.pending_index_batches : null,
     IDENTITY_FILTERS_SUPPORTED: apiMeta?.identity_filters_supported === true,
+    IDENTITY_LOOKUP_MODE: typedIdentity ? (legacyIdentity ? 'LEGACY_KEYWORD_EXACT_VERIFICATION' : 'STRUCTURED_EXACT_VERIFICATION') : 'KEYWORD',
     INDEX_SEARCH_VERIFIED: indexSearchVerified,
     PRODUCER_VERIFIED: producerVerified,
     PRODUCER_VERIFICATION_BASIS: producerVerificationBasis,
