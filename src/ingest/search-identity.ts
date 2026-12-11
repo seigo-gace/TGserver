@@ -1,0 +1,30 @@
+import type { LogEntry } from "../types";
+import { computeHash } from "./hash";
+import { validateDevelopmentEvent } from "./development-event";
+
+// Extract only bounded, validated identifiers; never manufacture a missing request ID.
+export function searchIdentity(entry: Pick<LogEntry, "message" | "project_id" | "timestamp">): { event_id?: string; request_ids: string[] } {
+  const request_ids = [...new Set(entry.message.match(/\breq_[a-f0-9]{24}\b/g) ?? [])].slice(0, 100);
+  try {
+    const parsed = JSON.parse(entry.message) as Record<string, unknown>;
+    const event = validateDevelopmentEvent(parsed.gace_development_event);
+    return { event_id: event.event_id, request_ids };
+  } catch {
+    return { request_ids };
+  }
+}
+
+export function canonicalTelegramMarker(entry: LogEntry): string | null {
+  if (entry.hint !== "gace-development-event") return null;
+  const ids = searchIdentity(entry);
+  if (!ids.event_id) return null;
+  return [
+    "TGS-EVENT", "project=" + entry.project_id, "event_id=" + ids.event_id,
+    "log_hash=" + computeHash(entry), "occurred_at=" + entry.event_timestamp,
+    ...(ids.request_ids.length ? ["request_ids=" + ids.request_ids.join(",")] : []),
+  ].join(" ");
+}
+
+export function assertIndexTaskSucceeded(task: { status: string }): void {
+  if (task.status !== "succeeded") throw new Error("MEILI_INDEX_TASK_" + task.status.toUpperCase());
+}
