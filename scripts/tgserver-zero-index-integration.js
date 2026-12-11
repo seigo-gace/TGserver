@@ -125,6 +125,25 @@ async function main(){
     assert.equal(recovered.RETURNED_COUNT,1);
     assert.equal(recovered.hits[0].id,p8.id);
     console.log('REAL_CORPUS_LEGACY_EVENT_RECOVERY=PASS');
+    const originalRequests=[
+      ['req_83c26a47e27b31655d5460f9','800389cd532a876d399ce45db673e585d4bef27d430e87c681fffce3e4dc2e6b','7583275944'],
+      ['req_007204837e87dece01d880ed','18916f2fa153a96faf5cbb8403c2f5783efbc69e858cb75def831c22317ec4a2','7597277784'],
+    ];
+    for(const [request_id,sha256,receipt] of originalRequests){
+      const actual=historical.filter(h=>h.project_id==='P008' && h.message.includes(request_id) && h.message.includes(receipt));
+      assert.equal(actual.length,1,'RECOVERED_REAL_REQUEST_NOT_IN_CORPUS');
+      const byRequest=await collect('P008',{request_id});
+      assert.equal(byRequest.RETURNED_COUNT,1);
+      assert.equal(byRequest.hits[0].id,actual[0].id);
+      assert.equal(byRequest.COMPLETE,true);
+      const byDigest=await collect('P008',{sha256});
+      assert.equal(byDigest.RETURNED_COUNT,1);
+      assert.equal(byDigest.hits[0].id,actual[0].id);
+      assert.equal((await collect('P001',{request_id})).RETURNED_COUNT,0);
+    }
+    console.log('REAL_RECOVERED_HOST_REQUEST_LOOKUPS=2/2');
+    console.log('REAL_RECOVERED_HOST_SHA256_LOOKUPS=2/2');
+    console.log('REAL_RECOVERED_HOST_WRONG_PROJECT_REJECTED=2/2');
   }
   console.log('INDEX_METADATA_MIGRATED='+migrated);
   console.log('OLD_TIME_RANGE_BEYOND_1000=PASS');
