@@ -108,11 +108,12 @@ function parseIssueRequest(issueBody, projectMap) {
       search[key] = raw[key];
     }
   }
+  let inferredIdentity = null;
   // Existing callers pass an entire request/event ID as query; promote it without requiring caller changes.
   if (mode === 'search' && !search.event_id && !search.hash && !search.request_id) {
     const q = search.query.trim();
     const key = /^req_[a-f0-9]{24}$/.test(q) ? 'request_id' : /^[a-f0-9]{64}$/.test(q) ? 'event_id' : null;
-    if (key) { search[key] = q; search.query = ''; }
+    if (key) { search[key] = q; search.query = ''; inferredIdentity = key; }
   }
   if (legacyCursor && (mode !== 'search' || !['event_id','hash','request_id'].some(k => search[k]))) fail('INVALID_LEGACY_CURSOR');
   for (const key of ['severity', 'from', 'to']) {
@@ -130,6 +131,7 @@ function parseIssueRequest(issueBody, projectMap) {
     start_offset: startOffset,
     cursor: startOffset === 0 ? null : `v1:${legacyCursor?'legacy:':''}${startOffset}`,
     legacy_identity_cursor: legacyCursor,
+    inferred_identity_query: inferredIdentity,
   };
   return { search, meta };
 }
