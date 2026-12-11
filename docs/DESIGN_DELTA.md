@@ -164,3 +164,7 @@ manual phase instructions. Exact authority paths are returned by lookup; the
 server-core machine contract is a discovery router only. Existing Source/Provider
 locks, intent reconciliation and rate/message budgets remain. Rollback retains
 new Topic IDs; registration completion does not claim Producer raw/search E2E.
+
+## 2026-12-11 — ZERO search correlation candidate
+
+Master requested searchable posting and reliable search. Canonical redacted development logs gain a compact event ID, log hash and event time marker in Telegram, while ordinary legacy log display and existing routing remain unchanged. The index stores validated event_id and observed request IDs as fields, with optional exact filters in the existing /search and central Reader. The legacy free-text query remains available for old unstructured records. Meili document writes and filter settings must reach succeeded task status rather than only enqueue. This candidate does not certify historical index coverage, recover missing producer events, or alter the existing raw-delivery and dedup contract. No provider, secret, topic or deployment change. Historical backfill and durable failed-index recovery require separate verified work before full acceptance.
