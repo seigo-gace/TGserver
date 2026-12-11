@@ -261,7 +261,10 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
     if (key === 'hash') return hit.hash === value || hit.id === value;
     if (key === 'event_id') {
       if (hit.event_id === value) return true;
-      try { return JSON.parse(hit.message)?.gace_development_event?.event_id === value; } catch { return false; }
+      try { if (JSON.parse(hit.message)?.gace_development_event?.event_id === value) return true; } catch { /* legacy non-JSON */ }
+      // Bare SHA-256 keyword can be an Artifact digest, not necessarily a Canonical event ID.
+      return meta.inferred_identity_query === 'event_id' && typeof hit.message === 'string' &&
+        (hit.message.match(/\b[a-f0-9]{64}\b/g) || []).includes(value);
     }
     if (Array.isArray(hit.request_ids) && hit.request_ids.includes(value)) return true;
     return typeof hit.message === 'string' && (hit.message.match(/\breq_[a-f0-9]{24}\b/g) || []).includes(value);
