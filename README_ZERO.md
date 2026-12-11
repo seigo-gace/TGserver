@@ -269,3 +269,6 @@ TGserver vNextは新規開発Lineです。
 - ZEROのlegacy `/search`、既存Cloudflare routeをvNext契約へ読み替えない。
 - vNextの`/v1/*`、PostgreSQL、Routing Registry、Group Pool等をZERO中央Readerで使用しない。
 - ZERO改修のためにvNext Runtime / Group / Bot / Routeを変更しない。
+
+## Search correlation (candidate 2026-12-11)
+The existing Reader accepts optional validated exact `event_id` (64 lowercase hex), `hash` (16 lowercase hex), and `request_id` (req_ plus 24 lowercase hex) fields, scoped by the existing repo/stream mapping. Keep the old `query` keyword route for historical documents that lack structured identity. Do not infer an event was produced from a Host request ID alone. Canonical Telegram posts retain compact identity/time markers; new raw-confirmed batches use the private pending-index recovery in the existing state volume. Meili task enqueue is not success. Pending batch count is global and is not historical coverage. Source candidate only until authorized activation and real readback.
