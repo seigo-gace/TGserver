@@ -255,7 +255,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       try { return JSON.parse(hit.message)?.gace_development_event?.event_id === value; } catch { return false; }
     }
     if (Array.isArray(hit.request_ids) && hit.request_ids.includes(value)) return true;
-    return typeof hit.message === 'string' && (hit.message.match(/\\breq_[a-f0-9]{24}\\b/g) || []).includes(value);
+    return typeof hit.message === 'string' && (hit.message.match(/\breq_[a-f0-9]{24}\b/g) || []).includes(value);
   });
   const startOffset = Number.isSafeInteger(meta.start_offset) ? meta.start_offset : 0;
   // Legacy Meilisearch v1.7 indexes ISO timestamps as strings. Its range
