@@ -28,3 +28,14 @@ export function canonicalTelegramMarker(entry: LogEntry): string | null {
 export function assertIndexTaskSucceeded(task: { status: string }): void {
   if (task.status !== "succeeded") throw new Error("MEILI_INDEX_TASK_" + task.status.toUpperCase());
 }
+
+/** Legacy operational records also retain observed Host IDs hidden by JSON text rendering. */
+export function telegramSearchMarker(entry: LogEntry): string | null {
+  const canonical = canonicalTelegramMarker(entry);
+  if (canonical) return canonical;
+  const ids = searchIdentity(entry).request_ids;
+  if (!ids.length) return null;
+  return ["TGS-REQUEST", "project=" + entry.project_id,
+    "log_hash=" + computeHash(entry), "occurred_at=" + entry.event_timestamp,
+    "request_ids=" + ids.join(",")].join(" ");
+}
