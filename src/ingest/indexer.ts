@@ -20,7 +20,13 @@ export class LogIndexer {
   });
 
   async init(): Promise<void> {
-    await this.client.createIndex("logs", { primaryKey: "id" }).catch(() => {});
+    try {
+      await this.client.getIndex("logs");
+    } catch (error) {
+      if ((error as { code?: string })?.code !== "index_not_found") throw error;
+      const task = await this.client.createIndex("logs", { primaryKey: "id" });
+      assertIndexTaskSucceeded(await this.client.waitForTask(task.taskUid, { timeOutMs: 120_000 }));
+    }
     const idx = this.client.index("logs");
     const requiredFilters = [
       "project_id",
@@ -81,8 +87,15 @@ export class LogIndexer {
     });
     // Preserve correlation before attempting Meili; index outage must not
     // require a Telegram resend or lose the original document metadata.
-    await this.pending.enqueue(documents);
-    void this.pending.drain();
+    try {
+      await this.pending.enqueue(documents);
+      void this.pending.drain();
+    } catch {
+      // Disk admission failed; attempt confirmed index delivery directly.
+      // If both fail the pipeline must expose failure, not promise recovery.
+      const task = await this.client.index("logs").updateDocuments(documents);
+      assertIndexTaskSucceeded(await this.client.waitForTask(task.taskUid));
+    }
   }
 
   async healthStatus(): Promise<"HEALTHY" | "UNHEALTHY"> {
