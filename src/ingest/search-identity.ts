@@ -40,3 +40,11 @@ export function telegramSearchMarker(entry: LogEntry): string | null {
     "ingested_at=" + entry.ingested_at, "severity=" + entry.severity,
     ...(ids.length ? ["request_ids=" + ids.join(",")] : [])].join(" ");
 }
+
+/** SDK v0.49 nests API error code in cause; older wrappers used top-level code. */
+export function meiliErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const value=error as {code?:unknown;cause?:{code?:unknown}};
+  return typeof value.cause?.code === "string" ? value.cause.code :
+    typeof value.code === "string" ? value.code : undefined;
+}
