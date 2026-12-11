@@ -144,3 +144,11 @@ test("legacy JSON operational record retains hidden request identity and time",(
   assert.match(telegramSearchMarker({...entry.entry,message:"ordinary log"}) ?? "",/^TGS-LOG project=P008 log_hash=[a-f0-9]{16} occurred_at=/);
   assert.match(telegramSearchMarker({...entry.entry,message:"ordinary log"}) ?? "",/ingested_at=.* severity=info/);
 });
+
+import { meiliErrorCode } from "./search-identity";
+test("Meili v0.49 actual nested API errors are recognized without masking unrelated failures",()=>{
+  assert.equal(meiliErrorCode({cause:{code:"index_not_found"}}),"index_not_found");
+  assert.equal(meiliErrorCode({cause:{code:"task_not_found"}}),"task_not_found");
+  assert.equal(meiliErrorCode({code:"index_not_found"}),"index_not_found");
+  assert.equal(meiliErrorCode(new Error("unrelated")),undefined);
+});
