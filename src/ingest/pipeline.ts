@@ -60,7 +60,9 @@ export class IngestPipeline {
       hash,
       ...searchIdentity(entry),
     };
-    await this.indexer.add(doc).catch((err) => {
+    // Canonical events require Telegram-first evidence. The confirmed flush queues their index write.
+    // Legacy callers retain the existing non-blocking delivery and early index behavior.
+    if (!options.requireRawDelivery) await this.indexer.add(doc).catch((err) => {
       console.warn(`[indexer] failed (recoverable): ${err}`);
       if (!selfEntry) this.selfLog.warn("indexer_failed", { sourceProjectId: entry.project_id });
     });
