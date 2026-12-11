@@ -15,7 +15,7 @@ export class LogIndexer {
   get searchMetadataReady(): boolean { return this.metadataReady; }
   private client = new MeiliSearch({ host: config.meili.host, apiKey: config.meili.masterKey });
   private pending = new PendingIndexQueue(".tgs-state/index-pending", {
-    submit: async documents => (await this.client.index("logs").updateDocuments(documents)).taskUid,
+    submit: async documents => (await this.client.index("logs").updateDocuments(documents.map(doc=>({...doc,...indexSearchMetadata(doc)})))).taskUid,
     wait: async uid => this.client.waitForTask(uid),
   });
   private batcher = new AsyncBatcher<LogDocument>(50, 50, async (batch) => {
@@ -42,6 +42,7 @@ export class LogIndexer {
       "hash",
       "event_id",
       "request_ids",
+      "sha256s",
       "identity_index_version",
       "event_time_ms",
     ];
@@ -164,7 +165,7 @@ export class LogIndexer {
     const { offset, limit } = normalizeSearchWindow(opts);
     const filters = this.filters(opts);
     const eligiblePendingLookup = offset === 0 && !query && Boolean(opts.project_id) &&
-      Boolean(opts.event_id || opts.hash || opts.request_id);
+      Boolean(opts.event_id || opts.hash || opts.request_id || opts.sha256);
     const indexRequest = this.client.index("logs").search(query, {
       filter: filters.length ? filters.join(" AND ") : undefined,
       // Legacy timestamp remains the event-time compatibility alias for new documents,
@@ -233,6 +234,7 @@ export class LogIndexer {
       (!opts.failure_only || doc.audit_failure === true) &&
       (!opts.event_id || doc.event_id === opts.event_id) &&
       (!opts.hash || doc.hash === opts.hash) &&
+      (!opts.sha256 || doc.sha256s?.includes(opts.sha256) === true) &&
       (!opts.request_id || doc.request_ids?.includes(opts.request_id) === true) &&
       (!opts.from || Date.parse(doc.timestamp) >= Date.parse(opts.from)) &&
       (!opts.to || Date.parse(doc.timestamp) <= Date.parse(opts.to));
@@ -255,6 +257,7 @@ export class LogIndexer {
     for (const [key, field, pattern] of [
       ["event_id", "event_id", /^[a-f0-9]{64}$/],
       ["hash", "hash", /^[a-f0-9]{16}$/],
+      ["sha256", "sha256s", /^[a-f0-9]{64}$/],
       ["request_id", "request_ids", /^req_[a-f0-9]{24}$/],
     ] as const) {
       const value = opts[key];
