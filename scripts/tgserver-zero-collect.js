@@ -22,6 +22,17 @@ function nextCursor(offset) {
   return Number.isSafeInteger(offset) && offset >= 0 ? `v1:${offset}` : null;
 }
 
+// The engine may drop words / use typo tolerance. Verify each requested term
+// against returned content and identifiers before treating a candidate as a hit.
+function matchesQuery(hit, query) {
+  const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase();
+  const terms = normalize(query).trim().split(/\s+/u).filter(Boolean);
+  if (!terms.length) return true;
+  const fields = [hit.message, hit.id, hit.hash, hit.event_id, hit.project_id, hit.severity,
+    ...(Array.isArray(hit.request_ids) ? hit.request_ids : [])].map(normalize);
+  return terms.every(term => fields.some(field => field.includes(term)));
+}
+
 function hitKey(hit, fallback) {
   return typeof hit?.id === 'string' && hit.id ? hit.id : fallback;
 }
@@ -107,6 +118,7 @@ async function collectOneScan({
   let stopReason = null;
   let apiMeta = null;
   let reachedNaturalEnd = false;
+  let indexResultCap = null;
 
   while (pages < remainingPages && hits.length < remainingRecords) {
     const request = {
@@ -145,6 +157,10 @@ async function collectOneScan({
     const pendingSource = body.tgserver_zero?.result_source === "RAW_CONFIRMED_PENDING_INDEX";
     const pendingIncomplete = body.tgserver_zero?.pending_lookup_complete === false;
     const pageHits = body.hits;
+    // Meili v1.7's default maxTotalHits is 1000; old runtimes do not expose it.
+    // Never interpret reaching an unknown/capped window as exhaustion of the corpus.
+    const configuredCap = body.tgserver_zero?.index_max_total_hits;
+    indexResultCap = Number.isSafeInteger(configuredCap) && configuredCap > 0 ? configuredCap : 1000;
     const estimated = Number.isSafeInteger(body?.estimatedTotalHits) && body.estimatedTotalHits >= 0
       ? body.estimatedTotalHits
       : null;
@@ -191,6 +207,10 @@ async function collectOneScan({
     if (stopReason) break;
 
     const nextOffset = offset + pageHits.length;
+    if (nextOffset >= indexResultCap || (offset >= indexResultCap && pageHits.length === 0)) {
+      stopReason = 'INDEX_RESULT_CAP';
+      break;
+    }
     const pageComplete = pageHits.length < PAGE_SIZE
       || (estimated !== null && nextOffset >= estimated);
     if (pageComplete) {
@@ -220,7 +240,8 @@ async function collectOneScan({
     indexChanged,
     duplicateShift,
     stopReason,
-    nextOffset: complete ? null : consumedEnd,
+    nextOffset: complete || stopReason === 'INDEX_RESULT_CAP' ? null : consumedEnd,
+    indexResultCap,
     apiMeta,
   };
 }
@@ -340,7 +361,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       remainingRecords: MAX_RECORDS - allHits.length,
       remainingBytes: MAX_HIT_PAYLOAD_BYTES - currentBytes,
       fetchImpl,
-      postFilter: (hit) => (!typedIdentity || hit.project_id === request.project_id) && inTimeWindow(hit) && matchesIdentity(hit) && (!scan.postFilter || scan.postFilter(hit)),
+      postFilter: (hit) => (!request.project_id || hit.project_id === request.project_id) && inTimeWindow(hit) && matchesIdentity(hit) && matchesQuery(hit, request.query) && (!scan.postFilter || scan.postFilter(hit)),
     });
     pagesUsed += result.pages;
     indexChanged ||= result.indexChanged;
@@ -354,6 +375,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       estimated_total: result.estimatedFirst,
       complete: result.complete,
       stop_reason: result.stopReason,
+      index_result_cap: result.indexResultCap,
     });
 
     for (const hit of result.hits) {
@@ -376,13 +398,14 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
 
   const allScansComplete = scanEvidence.length === scans.length && scanEvidence.every((s) => s.complete);
   const complete = allScansComplete && !stoppedByBound && !indexChanged && !duplicateShift;
-  const estimatedKind = hasTimeWindow || typedIdentity
-    ? (typedIdentity ? 'INDEX_QUERY_UPPER_BOUND_IDENTITY_VERIFIED_LOCALLY' : 'INDEX_QUERY_UPPER_BOUND_TIME_FILTERED_LOCALLY')
+  const locallyFiltered = Boolean(request.query?.trim());
+  const estimatedKind = hasTimeWindow || typedIdentity || locallyFiltered
+    ? (typedIdentity ? 'INDEX_QUERY_UPPER_BOUND_IDENTITY_VERIFIED_LOCALLY' : (hasTimeWindow ? 'INDEX_QUERY_UPPER_BOUND_TIME_FILTERED_LOCALLY' : 'INDEX_QUERY_UPPER_BOUND_TERMS_VERIFIED_LOCALLY'))
     : mode === 'search' ? 'EXACT_QUERY_ESTIMATE' : 'UPPER_BOUND_WITH_OVERLAP';
-  const estimated = hasTimeWindow || typedIdentity
+  const estimated = hasTimeWindow || typedIdentity || locallyFiltered
     ? (complete ? allHits.length : null)
     : estimatedKnown ? estimatedTotal : null;
-  const remainingEstimate = hasTimeWindow || typedIdentity
+  const remainingEstimate = hasTimeWindow || typedIdentity || locallyFiltered
     ? (complete ? 0 : null)
     : mode === 'search' && estimated !== null
     ? Math.max(0, estimated - startOffset - allHits.length)
@@ -412,6 +435,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
 
   const completeness = complete
     ? 'FULL_COMPLETE'
+    : stoppedByBound === 'INDEX_RESULT_CAP' ? 'PARTIAL_INDEX_RESULT_CAP'
     : typeof stoppedByBound === 'string' && stoppedByBound.startsWith('UPSTREAM_')
       ? 'PARTIAL_UPSTREAM_ERROR'
       : stoppedByBound === 'MAX_RECORDS' || stoppedByBound === 'MAX_PAGES' || stoppedByBound === 'MAX_ARTIFACT_BYTES'
@@ -443,6 +467,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
     IDENTITY_FILTERS_SUPPORTED: apiMeta?.identity_filters_supported === true,
     RESULT_SOURCE: apiMeta?.result_source || "UNKNOWN",
     PENDING_LOOKUP_COMPLETE: typeof apiMeta?.pending_lookup_complete === "boolean" ? apiMeta.pending_lookup_complete : null,
+    KEYWORD_MATCH_MODE: locallyFiltered ? 'ALL_TERMS_VERIFIED' : 'NOT_APPLICABLE',
     IDENTITY_LOOKUP_MODE: typedIdentity ? (legacyIdentity ? 'LEGACY_KEYWORD_EXACT_VERIFICATION' : 'STRUCTURED_EXACT_VERIFICATION') : 'KEYWORD',
     INDEX_SEARCH_VERIFIED: indexSearchVerified,
     PRODUCER_VERIFIED: producerVerified,
@@ -546,6 +571,7 @@ module.exports = {
   MAX_HIT_PAYLOAD_BYTES,
   failureLike,
   normalizeHit,
+  matchesQuery,
   collectOneScan,
   collectEvidence,
   negativeEvidenceState,
