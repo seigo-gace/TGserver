@@ -48,3 +48,33 @@ test("search pagination window is bounded", () => {
   assert.throws(() => normalizeSearchWindow({ offset: SEARCH_OFFSET_MAX + 1, limit: 1 }), /SEARCH_OFFSET_OUT_OF_RANGE/);
   assert.throws(() => normalizeSearchWindow({ offset: 0, limit: SEARCH_PAGE_LIMIT_MAX + 1 }), /SEARCH_LIMIT_OUT_OF_RANGE/);
 });
+
+import { assertIndexTaskSucceeded, canonicalTelegramMarker, searchIdentity } from "./search-identity";
+import { computeDevelopmentEventId, toLegacyLog, type CanonicalDevelopmentEvent } from "./development-event";
+
+test("canonical identity is retained independently of human readable summary", () => {
+  const event: CanonicalDevelopmentEvent = {
+    schema: "gace.development.event.v1", event_id: "", occurred_at: "2026-12-11T00:00:00Z",
+    source_surface: "chat", session_id: "test", sequence: 1,
+    project: { repository: "owner/repo", stream: "default" }, log_domain: "development",
+    event_type: "CI_RESULT", severity: "info", summary: "observed test", outcome: "OBSERVED",
+    privacy: { redacted: true },
+  };
+  event.event_id = computeDevelopmentEventId(event);
+  const result = sanitize(toLegacyLog(event, "P008"));
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(searchIdentity(result.entry).event_id, event.event_id);
+  assert.match(canonicalTelegramMarker(result.entry) ?? "", new RegExp(event.event_id));
+  assert.match(canonicalTelegramMarker(result.entry) ?? "", /occurred_at=2026-12-11T00:00:00.000Z/);
+  assert.equal(canonicalTelegramMarker({ ...result.entry, hint: undefined }), null);
+  assert.deepEqual(searchIdentity({ ...result.entry, message: "req_007204837e87dece01d880ed" }).request_ids, ["req_007204837e87dece01d880ed"]);
+  assert.deepEqual(searchIdentity({ ...result.entry, message: "no request" }).request_ids, []);
+});
+
+test("Meili queued or failed tasks are not index completion", () => {
+  assert.doesNotThrow(() => assertIndexTaskSucceeded({ status: "succeeded" }));
+  for (const status of ["enqueued", "processing", "failed", "canceled"]) {
+    assert.throws(() => assertIndexTaskSucceeded({ status }), /MEILI_INDEX_TASK_/);
+  }
+});
