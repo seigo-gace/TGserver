@@ -141,5 +141,6 @@ test("legacy JSON operational record retains hidden request identity and time",(
   if(!entry.ok)return;
   assert.match(telegramSearchMarker(entry.entry) ?? "",new RegExp(requestId));
   assert.match(telegramSearchMarker(entry.entry) ?? "",/occurred_at=2026-12-11T00:00:00.000Z/);
-  assert.equal(telegramSearchMarker({...entry.entry,message:"ordinary log"}),null);
+  assert.match(telegramSearchMarker({...entry.entry,message:"ordinary log"}) ?? "",/^TGS-LOG project=P008 log_hash=[a-f0-9]{16} occurred_at=/);
+  assert.match(telegramSearchMarker({...entry.entry,message:"ordinary log"}) ?? "",/ingested_at=.* severity=info/);
 });
