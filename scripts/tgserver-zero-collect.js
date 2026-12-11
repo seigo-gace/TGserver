@@ -412,18 +412,19 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
   const allScansComplete = scanEvidence.length === scans.length && scanEvidence.every((s) => s.complete);
   const complete = allScansComplete && !stoppedByBound && !indexChanged && !duplicateShift;
   const locallyFiltered = Boolean(request.query?.trim());
-  const estimatedKind = hasTimeWindow || typedIdentity || locallyFiltered
+  const capped = stoppedByBound === 'INDEX_RESULT_CAP';
+  const estimatedKind = capped ? 'CAPPED_INDEX_ESTIMATE_NOT_TOTAL' : hasTimeWindow || typedIdentity || locallyFiltered
     ? (typedIdentity ? 'INDEX_QUERY_UPPER_BOUND_IDENTITY_VERIFIED_LOCALLY' : (hasTimeWindow ? 'INDEX_QUERY_UPPER_BOUND_TIME_FILTERED_LOCALLY' : 'INDEX_QUERY_UPPER_BOUND_TERMS_VERIFIED_LOCALLY'))
     : mode === 'search' ? 'EXACT_QUERY_ESTIMATE' : 'UPPER_BOUND_WITH_OVERLAP';
-  const estimated = hasTimeWindow || typedIdentity || locallyFiltered
+  const estimated = capped ? null : hasTimeWindow || typedIdentity || locallyFiltered
     ? (complete ? allHits.length : null)
     : estimatedKnown ? estimatedTotal : null;
-  const remainingEstimate = hasTimeWindow || typedIdentity || locallyFiltered
+  const remainingEstimate = capped ? null : hasTimeWindow || typedIdentity || locallyFiltered
     ? (complete ? 0 : null)
     : mode === 'search' && estimated !== null
     ? Math.max(0, estimated - startOffset - allHits.length)
     : complete ? 0 : null;
-  const remainingState = complete
+  const remainingState = capped ? 'UNKNOWN_INDEX_RESULT_CAP' : complete
     ? 'NONE'
     : mode === 'search' && remainingEstimate !== null
       ? `AT_LEAST_${remainingEstimate}_INDEX_POSITIONS_ESTIMATED`
