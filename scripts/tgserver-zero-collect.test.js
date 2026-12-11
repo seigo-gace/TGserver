@@ -253,3 +253,21 @@ test('malformed later search reply retains first page and truthful partial curso
   assert.equal(result.COMPLETE,false);
   assert.equal(result.NEXT_CURSOR,'v1:100');
 });
+
+test('older runtime cannot return unrelated hits for a typed identity',async()=>{
+  const request_id='req_'+'a'.repeat(24);
+  const fetchImpl=async(url,options={})=>{
+    if(url.endsWith('/health')) return response({status:'ok'});
+    const request=JSON.parse(options.body);
+    assert.equal(request.request_id,undefined);
+    assert.equal(request.query,request_id);
+    return response({hits:[
+      {id:'actual',project_id:'P004',message:request_id},
+      {id:'unrelated',project_id:'P004',message:'other event'}
+    ],estimatedTotalHits:2,tgserver_zero:healthyMeta});
+  };
+  const result=await collectEvidence({...base,request:{...base.request,request_id},fetchImpl});
+  assert.equal(result.RETURNED_COUNT,1);
+  assert.equal(result.hits[0].id,'actual');
+  assert.equal(result.IDENTITY_LOOKUP_MODE,'LEGACY_KEYWORD_EXACT_VERIFICATION');
+});
