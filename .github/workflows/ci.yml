@@ -12,6 +12,9 @@ jobs:
   build:
     if: github.event_name != 'release'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -26,6 +29,51 @@ jobs:
       - run: python -m unittest discover -s collector -p test_server_log_forwarder.py -v
       - run: python -m unittest discover -s collector -p test_devlog_producer.py -v
       - run: python -m unittest discover -s scripts -p registration_admin_test.py -v
+
+      - name: Real isolated Meilisearch 1.7 integration and historical corpus
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MEILI_HOST: http://127.0.0.1:17700
+          MEILI_MASTER_KEY: isolated-ci-test-key-not-production
+          TGS_ENV: test
+          TELEGRAM_BOT_TOKEN: isolated-test-only
+          TELEGRAM_CHAT_ID: "0"
+          TELEGRAM_APP_STORAGE_CHAT_ID: "0"
+        run: |
+          set -euo pipefail
+          docker run --rm -d --name tgs-ci-index -p 127.0.0.1:17700:7700 \
+            -e MEILI_MASTER_KEY -e MEILI_ENV=production -e MEILI_NO_ANALYTICS=true getmeili/meilisearch:v1.7
+          trap 'docker rm -f tgs-ci-index >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 60); do
+            if curl --silent --fail "$MEILI_HOST/health" >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --silent --fail "$MEILI_HOST/health" >/dev/null
+          corpus=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_HEAD_REF" == fix/zero-search-correlation-20261211 ]]; then
+            mkdir -p "$RUNNER_TEMP/tgzero-corpus"
+            while read -r id digest; do
+              dest="$RUNNER_TEMP/tgzero-corpus/$id"
+              gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$dest.zip"
+              printf '%s  %s\n' "$digest" "$dest.zip" | sha256sum -c -
+              python - "$dest.zip" "$dest.json" <<'PY'
+          import json,sys,zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              data=json.loads(z.read("tgserver-zero-search-result.json"))
+              assert data["schema_version"]=="tgserver-zero-audit-evidence/v2"
+              with open(sys.argv[2],"w",encoding="utf-8") as f:
+                  json.dump(data,f,ensure_ascii=False)
+          PY
+              corpus+=("$dest.json")
+            done <<'IDS'
+          16523357347 3ac4bab2a807dad573025591b270fc07681c20144c73973f2817cc3e09260108
+          16523791919 c4e9c87edadb0100e9f830cf35cbde7032bb46caf0ac9c7f2d1cae971b3aedf5
+          16524416998 94ae0f46612e8ccb2daf24fe5083db2803d2a92a0f45a9c098751f94a0f03ed0
+          16524095596 66f27a42474c0d14f0a41b84cc44dfab698f3f7d6e7758ba89017ae13115cc10
+          IDS
+          fi
+          node scripts/tgserver-zero-index-integration.js "${corpus[@]}"
 
   private-host-output-artifact:
     # Reuse this private repo's EXISTING CI workflow, not a new workflow,
