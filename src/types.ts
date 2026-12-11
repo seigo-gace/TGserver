@@ -39,6 +39,7 @@ export interface LogDocument {
   hash: string;
   event_id?: string;
   request_ids?: string[];
+  sha256s?: string[];
   identity_index_version?: number;
   event_time_ms?: number;
   /** Legacy singular correlation, retained for readers that already know it. */
