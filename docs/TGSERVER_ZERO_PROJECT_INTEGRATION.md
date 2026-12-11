@@ -344,3 +344,9 @@ Project routingは既存`.github/tgserver-zero-project-map.json`を使い、任�
 ## State boundary
 
 Source/CI PASS、Gateway durable receipt、TGserver raw delivery、Meili search/readbackは別状態として扱う。Workflow successだけでTGserver searchable PASSへ昇格しない。最終E2Eは同じevent_idをTGserver ZERO Readerで検索し、Telegram correlation / index evidenceまで確認する。
+
+## Host request correlation and on-demand retrieval (candidate PR159)
+
+Use optional Canonical `request_id` only for an actually observed Host request. A producer or authorized CHAT relay must retain the original request ID along with its actual outcome and source evidence URL. A source artifact or SHA256 is not itself proof of a Telegram post. Existing server-core Host observation artifacts remain source authority; the server-core workflow and registered producer mapping must be connected by their owner before claiming automatic P008 capture. The current Docker log manifest has no P008 source; do not add an invented container. The existing owner-only relay can record a genuine current observation with the original request locator, but this is not a retroactive original Telegram event. No cross-repo credentials, new route, or historical replay are authorized by this candidate.
+
+Reader: use the full request ID as query (automatic typed lookup), explicit event_id/hash/request_id for strict lookup, or normal keywords/time windows. A bare 64-hex keyword may also be an artifact digest; legacy fallback retains exact text matches without treating those as Canonical event identity. For a raw-confirmed pending hit, retain the result and its source but do not claim complete index coverage. Canonical events are indexed only following Telegram delivery; ordinary legacy log behavior is retained.
