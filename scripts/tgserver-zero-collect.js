@@ -29,7 +29,7 @@ function matchesQuery(hit, query) {
   const terms = normalize(query).trim().split(/\s+/u).filter(Boolean);
   if (!terms.length) return true;
   const fields = [hit.message, hit.id, hit.hash, hit.event_id, hit.project_id, hit.severity,
-    ...(Array.isArray(hit.request_ids) ? hit.request_ids : [])].map(normalize);
+    ...(Array.isArray(hit.request_ids) ? hit.request_ids : []), ...(Array.isArray(hit.sha256s) ? hit.sha256s : [])].map(normalize);
   return terms.every(term => fields.some(field => field.includes(term)));
 }
 
@@ -264,7 +264,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
   const health = await requestJson(`${normalizedBase}/health`, { method: 'GET', headers }, fetchImpl);
 
   const mode = meta.mode || 'search';
-  const identityKeys = ['event_id', 'hash', 'request_id'];
+  const identityKeys = ['event_id', 'hash', 'request_id', 'sha256'];
   const identities = Object.fromEntries(identityKeys.filter(k => typeof request[k] === 'string').map(k => [k, request[k]]));
   const typedIdentity = Object.keys(identities).length > 0;
   const structuredSupported = health.body?.search_identity_filters === true;
@@ -281,12 +281,12 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
   }
   const matchesIdentity = (hit) => Object.entries(identities).every(([key,value]) => {
     if (key === 'hash') return hit.hash === value || hit.id === value;
+    if (key === 'sha256') return (Array.isArray(hit.sha256s) && hit.sha256s.includes(value)) ||
+      hit.event_id === value || (typeof hit.message === 'string' && (hit.message.match(/\b[a-fA-F0-9]{64}\b/g) || []).some(x=>x.toLowerCase()===value));
     if (key === 'event_id') {
       if (hit.event_id === value) return true;
       try { if (JSON.parse(hit.message)?.gace_development_event?.event_id === value) return true; } catch { /* legacy non-JSON */ }
-      // Bare SHA-256 keyword can be an Artifact digest, not necessarily a Canonical event ID.
-      return meta.inferred_identity_query === 'event_id' && typeof hit.message === 'string' &&
-        (hit.message.match(/\b[a-f0-9]{64}\b/g) || []).includes(value);
+      return false;
     }
     if (Array.isArray(hit.request_ids) && hit.request_ids.includes(value)) return true;
     return typeof hit.message === 'string' && (hit.message.match(/\breq_[a-f0-9]{24}\b/g) || []).includes(value);
