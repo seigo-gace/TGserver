@@ -285,3 +285,20 @@ test("raw-confirmed pending hits are usable but never complete index evidence", 
   assert.equal(result.RESULT_SOURCE,"RAW_CONFIRMED_PENDING_INDEX");
   assert.equal(result.NEXT_CURSOR,null);
 });
+
+test('structured miss automatically checks old unstructured records, retaining project scope',async()=>{
+ const request_id='req_'+'a'.repeat(24);
+ const requests=[];
+ const fetchImpl=async(url,options={})=>{
+   if(url.endsWith('/health')) return response({status:'ok',search_identity_filters:true});
+   const req=JSON.parse(options.body); requests.push(req);
+   if(req.request_id) return response({hits:[],estimatedTotalHits:0,tgserver_zero:healthyMeta});
+   return response({hits:[{id:'old',project_id:'P004',message:request_id},{id:'foreign',project_id:'P005',message:request_id}],estimatedTotalHits:2,tgserver_zero:healthyMeta});
+ };
+ const result=await collectEvidence({...base,request:{...base.request,request_id},fetchImpl});
+ assert.equal(requests.length,2);
+ assert.equal(requests[1].query,request_id);
+ assert.equal(requests[1].request_id,undefined);
+ assert.deepEqual(result.hits.map(h=>h.id),['old']);
+ assert.equal(result.COMPLETE,true);
+});
