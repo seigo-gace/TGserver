@@ -161,3 +161,10 @@ test('existing bare request and event ID queries use exact lookup automatically'
  assert.equal(parseIssueRequest(JSON.stringify({...base,query:id,cursor:'v1:legacy:100'}),projectMap).meta.legacy_identity_cursor,true);
  assert.throws(()=>parseIssueRequest(JSON.stringify({...base,query:'ordinary',cursor:'v1:legacy:100'}),projectMap),/INVALID_LEGACY_CURSOR/);
 });
+
+test("bare 64-hex search is a digest lookup while explicit canonical event_id remains strict",()=>{
+ const base={kind:"tgserver-zero-search",repo:"seigo-gace/TGserver"};
+ const sha256="A".repeat(64);
+ assert.deepEqual(parseIssueRequest(JSON.stringify({...base,query:sha256}),projectMap).search,{query:"",project_id:"P001",sha256:sha256.toLowerCase()});
+ assert.deepEqual(parseIssueRequest(JSON.stringify({...base,event_id:sha256.toLowerCase()}),projectMap).search,{query:"",project_id:"P001",event_id:sha256.toLowerCase()});
+});
