@@ -6,9 +6,14 @@ import { computeHash } from "./receipts";
 import { containsAuditFailure } from "./classifier";
 import { LogSearchOptions, normalizeSearchWindow } from "./search-window";
 import { assertIndexTaskSucceeded, searchIdentity } from "./search-identity";
+import { PendingIndexQueue } from "./pending-index";
 
 export class LogIndexer {
   private client = new MeiliSearch({ host: config.meili.host, apiKey: config.meili.masterKey });
+  private pending = new PendingIndexQueue(".tgs-state/index-pending", {
+    submit: async documents => (await this.client.index("logs").updateDocuments(documents)).taskUid,
+    wait: async uid => this.client.waitForTask(uid),
+  });
   private batcher = new AsyncBatcher<LogDocument>(50, 50, async (batch) => {
     const task = await this.client.index("logs").addDocuments(batch, { primaryKey: "id" });
     assertIndexTaskSucceeded(await this.client.waitForTask(task.taskUid));
@@ -17,7 +22,7 @@ export class LogIndexer {
   async init(): Promise<void> {
     await this.client.createIndex("logs", { primaryKey: "id" }).catch(() => {});
     const idx = this.client.index("logs");
-    const filterTask = await idx.updateFilterableAttributes([
+    const requiredFilters = [
       "project_id",
       "severity",
       "timestamp",
@@ -27,10 +32,23 @@ export class LogIndexer {
       "hash",
       "event_id",
       "request_ids",
-    ]);
-    assertIndexTaskSucceeded(await this.client.waitForTask(filterTask.taskUid));
-    const sortTask = await idx.updateSortableAttributes(["timestamp", "event_timestamp", "ingested_at"]);
-    assertIndexTaskSucceeded(await this.client.waitForTask(sortTask.taskUid));
+    ];
+    const currentFilters = await idx.getFilterableAttributes();
+    const missingFilters = requiredFilters.filter(field => !currentFilters.includes(field));
+    if (missingFilters.length) {
+      const task = await idx.updateFilterableAttributes([...currentFilters, ...missingFilters]);
+      assertIndexTaskSucceeded(await this.client.waitForTask(task.taskUid, { timeOutMs: 120_000 }));
+    }
+    const currentSort = await idx.getSortableAttributes();
+    const missingSort = ["timestamp", "event_timestamp", "ingested_at"].filter(field => !currentSort.includes(field));
+    if (missingSort.length) {
+      const task = await idx.updateSortableAttributes([...currentSort, ...missingSort]);
+      assertIndexTaskSucceeded(await this.client.waitForTask(task.taskUid, { timeOutMs: 120_000 }));
+    }
+    await this.pending.initialize();
+    void this.pending.drain();
+    const retry = setInterval(() => void this.pending.drain(), 15_000);
+    retry.unref();
   }
 
   async add(doc: LogDocument): Promise<void> { await this.batcher.add(doc); }
@@ -61,8 +79,10 @@ export class LogIndexer {
         telegram_correlation_scope: "batch",
       };
     });
-    const task = await this.client.index("logs").updateDocuments(documents);
-    assertIndexTaskSucceeded(await this.client.waitForTask(task.taskUid));
+    // Preserve correlation before attempting Meili; index outage must not
+    // require a Telegram resend or lose the original document metadata.
+    await this.pending.enqueue(documents);
+    void this.pending.drain();
   }
 
   async healthStatus(): Promise<"HEALTHY" | "UNHEALTHY"> {
@@ -95,6 +115,8 @@ export class LogIndexer {
       ...result,
       tgserver_zero: {
         index_search_verified: true,
+        identity_filters_supported: true,
+        pending_index_batches: await this.pending.pendingCount(),
         index_health: indexHealth,
         latest_ingested_at: latestIngestedAt,
         producer_verified: latestIngestedAt !== null,
