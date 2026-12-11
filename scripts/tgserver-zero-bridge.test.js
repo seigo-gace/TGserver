@@ -144,3 +144,12 @@ test('inverted date ranges fail clearly instead of returning false zero across p
   request.from='2026-10-08T17:00:00Z';
   assert.doesNotThrow(()=>parseIssueRequest(JSON.stringify(request),projectMap));
 });
+
+test('accepts exact identity filters while maintaining project scoping', () => {
+  const base = { kind:'tgserver-zero-search', repo:'seigo-gace/TGserver' };
+  const event_id = 'a'.repeat(64);
+  const request_id = 'req_' + 'b'.repeat(24);
+  assert.deepEqual(parseIssueRequest(JSON.stringify({...base,event_id,request_id}),projectMap).search,
+    {query:'',project_id:'P001',event_id,request_id});
+  assert.throws(() => parseIssueRequest(JSON.stringify({...base,event_id:'x" OR project_id=P002'}),projectMap), /INVALID_SEARCH_IDENTITY/);
+});
