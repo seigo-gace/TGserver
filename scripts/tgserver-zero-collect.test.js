@@ -271,3 +271,17 @@ test('older runtime cannot return unrelated hits for a typed identity',async()=>
   assert.equal(result.hits[0].id,'actual');
   assert.equal(result.IDENTITY_LOOKUP_MODE,'LEGACY_KEYWORD_EXACT_VERIFICATION');
 });
+
+test("raw-confirmed pending hits are usable but never complete index evidence", async()=>{
+  const request_id="req_"+"a".repeat(24);
+  const fetchImpl=async(url,options={})=>url.endsWith("/health")
+    ? response({status:"ok",search_identity_filters:true})
+    : response({hits:[{id:"pending",project_id:"P004",request_ids:[request_id],telegram_message_id:42}],estimatedTotalHits:1,
+      tgserver_zero:{...healthyMeta,index_search_verified:false,result_source:"RAW_CONFIRMED_PENDING_INDEX",pending_lookup_complete:true}});
+  const result=await collectEvidence({...base,request:{...base.request,request_id},fetchImpl});
+  assert.equal(result.RETURNED_COUNT,1);
+  assert.equal(result.COMPLETE,false);
+  assert.equal(result.INDEX_SEARCH_VERIFIED,false);
+  assert.equal(result.RESULT_SOURCE,"RAW_CONFIRMED_PENDING_INDEX");
+  assert.equal(result.NEXT_CURSOR,null);
+});
