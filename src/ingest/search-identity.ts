@@ -48,3 +48,13 @@ export function meiliErrorCode(error: unknown): string | undefined {
   return typeof value.cause?.code === "string" ? value.cause.code :
     typeof value.code === "string" ? value.code : undefined;
 }
+
+/** Additive index metadata, including a numeric time field supported by Meili 1.7. */
+export function indexSearchMetadata(entry: Pick<LogEntry,"message"|"project_id"|"timestamp">) {
+  const eventTime = Date.parse(entry.timestamp);
+  return {
+    ...searchIdentity(entry),
+    identity_index_version: 1,
+    ...(Number.isFinite(eventTime) ? {event_time_ms: eventTime} : {}),
+  };
+}
