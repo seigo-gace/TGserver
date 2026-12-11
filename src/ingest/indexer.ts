@@ -110,7 +110,9 @@ export class LogIndexer {
   async search(query: string, opts: LogSearchOptions = {}) {
     const { offset, limit } = normalizeSearchWindow(opts);
     const filters = this.filters(opts);
-    const result = await this.client.index("logs").search(query, {
+    const eligiblePendingLookup = offset === 0 && !query && Boolean(opts.project_id) &&
+      Boolean(opts.event_id || opts.hash || opts.request_id);
+    const indexRequest = this.client.index("logs").search(query, {
       filter: filters.length ? filters.join(" AND ") : undefined,
       // Legacy timestamp remains the event-time compatibility alias for new documents,
       // so old and new records keep one chronological ordering contract.
@@ -118,6 +120,29 @@ export class LogIndexer {
       offset,
       limit,
     });
+
+    let result;
+    let indexVerified = true;
+    let pendingFallback = false;
+    let pendingComplete = true;
+    try { result = await indexRequest; }
+    catch (error) {
+      if (!eligiblePendingLookup) throw error;
+      indexVerified = false;
+      const pending = await this.pending.lookup(doc => this.matchesPending(doc, opts), limit);
+      if (!pending.hits.length) throw error;
+      pendingFallback = true;
+      pendingComplete = pending.complete;
+      result = { hits: pending.hits, estimatedTotalHits: pending.hits.length, offset, limit };
+    }
+    if (eligiblePendingLookup && !pendingFallback && result.hits.length === 0) {
+      const pending = await this.pending.lookup(doc => this.matchesPending(doc, opts), limit);
+      pendingComplete = pending.complete;
+      if (pending.hits.length) {
+        pendingFallback = true;
+        result = { ...result, hits: pending.hits, estimatedTotalHits: pending.hits.length };
+      }
+    }
 
     const [latestIngestedAt, indexHealth] = await Promise.all([
       opts.project_id ? this.latestIngestedAt(opts.project_id) : Promise.resolve(null),
@@ -127,7 +152,9 @@ export class LogIndexer {
     return {
       ...result,
       tgserver_zero: {
-        index_search_verified: true,
+        index_search_verified: indexVerified,
+        result_source: pendingFallback ? "RAW_CONFIRMED_PENDING_INDEX" : "MEILISEARCH",
+        pending_lookup_complete: pendingComplete,
         identity_filters_supported: true,
         pending_index_batches: await this.pending.pendingCount(),
         index_health: indexHealth,
@@ -142,6 +169,17 @@ export class LogIndexer {
         index_coverage_state: "FULL_INDEX_COVERAGE_NOT_PROVEN",
       },
     };
+  }
+
+  private matchesPending(doc: LogDocument, opts: LogSearchOptions): boolean {
+    return doc.project_id === opts.project_id &&
+      (!opts.severity || doc.severity === opts.severity) &&
+      (!opts.failure_only || doc.audit_failure === true) &&
+      (!opts.event_id || doc.event_id === opts.event_id) &&
+      (!opts.hash || doc.hash === opts.hash) &&
+      (!opts.request_id || doc.request_ids?.includes(opts.request_id) === true) &&
+      (!opts.from || Date.parse(doc.timestamp) >= Date.parse(opts.from)) &&
+      (!opts.to || Date.parse(doc.timestamp) <= Date.parse(opts.to));
   }
 
   private filters(opts: LogSearchOptions): string[] {
