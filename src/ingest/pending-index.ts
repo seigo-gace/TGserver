@@ -67,6 +67,36 @@ export class PendingIndexQueue {
     catch { return null; }
   }
 
+  // Read only raw-confirmed pending documents, with explicit bounds and project isolation.
+  async lookup(match: (doc: LogDocument) => boolean, limit: number): Promise<{hits: LogDocument[]; complete: boolean}> {
+    const hits = new Map<string, LogDocument>();
+    let complete = true;
+    let bytes = 0;
+    try {
+      const names = (await this.names()).reverse();
+      if (names.length > 128) complete = false;
+      for (const name of names.slice(0, 128)) {
+        const file = path.join(this.dir, name);
+        try {
+          const stat = await fs.stat(file);
+          if (bytes + stat.size > 16 * 1024 * 1024) { complete = false; break; }
+          bytes += stat.size;
+          const job = JSON.parse(await fs.readFile(file, "utf8")) as PendingBatch;
+          if (job.version !== 1 || !Array.isArray(job.documents)) { complete = false; continue; }
+          for (const doc of job.documents) {
+            if (!doc || typeof doc.message !== "string" || doc.id !== doc.hash ||
+                !/^[a-f0-9]{16}$/.test(doc.id) || !Number.isSafeInteger(doc.telegram_message_id) ||
+                Number(doc.telegram_message_id) <= 0 || !match(doc) || hits.has(doc.id)) continue;
+            if (hits.size >= limit) { complete = false; break; }
+            hits.set(doc.id, doc);
+          }
+          if (hits.size >= limit) { complete = false; break; }
+        } catch { complete = false; }
+      }
+    } catch { complete = false; }
+    return { hits: [...hits.values()].sort((a,b) => b.timestamp.localeCompare(a.timestamp)), complete };
+  }
+
   drain(): Promise<void> {
     if (!this.draining) {
       const work = this.drainOnce().catch(() => this.warn("[indexer] pending recovery scan failed"));
