@@ -33,7 +33,7 @@ function fail(message) {
 function parseCursor(value) {
   if (value === undefined || value === null || value === '') return 0;
   if (typeof value !== 'string') fail('INVALID_CURSOR');
-  const match = value.match(/^v1:(?:legacy:)?(\d+)$/);
+  const match = value.match(/^v1:(?:(?:legacy|scope):)?(\d+)$/);
   if (!match) fail('INVALID_CURSOR');
   const offset = Number(match[1]);
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > CURSOR_MAX_OFFSET) fail('INVALID_CURSOR');
@@ -68,6 +68,7 @@ function parseIssueRequest(issueBody, projectMap) {
   if (typeof mode !== 'string' || !MODES.has(mode)) fail('INVALID_MODE');
   const startOffset = parseCursor(raw.cursor);
   const legacyCursor = typeof raw.cursor === 'string' && raw.cursor.startsWith('v1:legacy:');
+  const scopeCursor = typeof raw.cursor === 'string' && raw.cursor.startsWith('v1:scope:');
   if (mode === 'audit_failures' && startOffset !== 0) fail('AUDIT_FAILURE_CURSOR_UNSUPPORTED');
 
   for (const key of ['from', 'to']) {
@@ -117,7 +118,7 @@ function parseIssueRequest(issueBody, projectMap) {
     const key = /^req_[a-f0-9]{24}$/.test(q) ? 'request_id' : /^[a-f0-9]{64}$/i.test(q) ? 'sha256' : null;
     if (key) { search[key] = q.toLowerCase(); search.query = ''; inferredIdentity = key; }
   }
-  if (legacyCursor && (mode !== 'search' || !['event_id','hash','request_id','sha256'].some(k => search[k]))) fail('INVALID_LEGACY_CURSOR');
+  if ((legacyCursor || scopeCursor) && (mode !== 'search' || !['event_id','hash','request_id','sha256'].some(k => search[k]))) fail('INVALID_LEGACY_CURSOR');
   for (const key of ['severity', 'from', 'to']) {
     const value = raw[key];
     if (value !== undefined && value !== null && value !== '') search[key] = value;
@@ -131,8 +132,9 @@ function parseIssueRequest(issueBody, projectMap) {
     purpose: raw.purpose || '',
     mode,
     start_offset: startOffset,
-    cursor: startOffset === 0 ? null : `v1:${legacyCursor?'legacy:':''}${startOffset}`,
+    cursor: startOffset === 0 ? null : `v1:${scopeCursor?'scope:':legacyCursor?'legacy:':''}${startOffset}`,
     legacy_identity_cursor: legacyCursor,
+    scope_identity_cursor: scopeCursor,
     inferred_identity_query: inferredIdentity,
   };
   return { search, meta };
