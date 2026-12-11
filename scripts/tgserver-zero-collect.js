@@ -142,6 +142,8 @@ async function collectOneScan({
       stopReason = 'UPSTREAM_SEARCH_RESPONSE_INVALID';
       break;
     }
+    const pendingSource = body.tgserver_zero?.result_source === "RAW_CONFIRMED_PENDING_INDEX";
+    const pendingIncomplete = body.tgserver_zero?.pending_lookup_complete === false;
     const pageHits = body.hits;
     const estimated = Number.isSafeInteger(body?.estimatedTotalHits) && body.estimatedTotalHits >= 0
       ? body.estimatedTotalHits
@@ -182,6 +184,10 @@ async function collectOneScan({
     }
 
     pages += 1;
+    if (pendingSource || pendingIncomplete) {
+      stopReason = pendingSource ? "RAW_CONFIRMED_PENDING_INDEX" : "PENDING_LOOKUP_INCOMPLETE";
+      break;
+    }
     if (stopReason) break;
 
     const nextOffset = offset + pageHits.length;
@@ -416,12 +422,14 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
     ESTIMATED_TOTAL_KIND: estimatedKind,
     COMPLETE: complete,
     SEARCH_COMPLETENESS: completeness,
-    NEXT_CURSOR: mode === 'search' && !complete ? nextCursor(nextOffsetForSearch) : null,
+    NEXT_CURSOR: mode === 'search' && !complete && !['RAW_CONFIRMED_PENDING_INDEX','PENDING_LOOKUP_INCOMPLETE'].includes(stoppedByBound) ? nextCursor(nextOffsetForSearch) : null,
     REMAINING_ESTIMATE: remainingEstimate,
     REMAINING_STATE: remainingState,
     INDEX_HEALTH: indexHealth,
     INDEX_PENDING_BATCHES: Number.isSafeInteger(apiMeta?.pending_index_batches) ? apiMeta.pending_index_batches : null,
     IDENTITY_FILTERS_SUPPORTED: apiMeta?.identity_filters_supported === true,
+    RESULT_SOURCE: apiMeta?.result_source || "UNKNOWN",
+    PENDING_LOOKUP_COMPLETE: typeof apiMeta?.pending_lookup_complete === "boolean" ? apiMeta.pending_lookup_complete : null,
     IDENTITY_LOOKUP_MODE: typedIdentity ? (legacyIdentity ? 'LEGACY_KEYWORD_EXACT_VERIFICATION' : 'STRUCTURED_EXACT_VERIFICATION') : 'KEYWORD',
     INDEX_SEARCH_VERIFIED: indexSearchVerified,
     PRODUCER_VERIFIED: producerVerified,
