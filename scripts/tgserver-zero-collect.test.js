@@ -331,6 +331,9 @@ test("legacy default thousand-result index cap is not complete evidence",async()
   assert.equal(result.RETURNED_COUNT,1000);
   assert.equal(result.COMPLETE,false);
   assert.equal(result.SEARCH_COMPLETENESS,"PARTIAL_INDEX_RESULT_CAP");
+  assert.equal(result.ESTIMATED_TOTAL,null);
+  assert.equal(result.REMAINING_ESTIMATE,null);
+  assert.equal(result.REMAINING_STATE,"UNKNOWN_INDEX_RESULT_CAP");
   assert.equal(result.NEXT_CURSOR,null);
 });
 
