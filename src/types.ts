@@ -37,6 +37,8 @@ export interface LogDocument {
   /** Rule-based inner failure marker; independent from outer severity. */
   audit_failure: boolean;
   hash: string;
+  event_id?: string;
+  request_ids?: string[];
   /** Legacy singular correlation, retained for readers that already know it. */
   telegram_message_id?: number;
   /** A batch may span multiple Telegram messages. */
