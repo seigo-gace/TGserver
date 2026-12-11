@@ -40,7 +40,7 @@ function pagedFetch(total, apiMeta = {}) {
         telegram_message_ids: [1000 + i],
       });
     }
-    return response({ hits, estimatedTotalHits: total, tgserver_zero: apiMeta });
+    return response({ hits, estimatedTotalHits: total, tgserver_zero: {index_max_total_hits:100000,...apiMeta} });
   };
 }
 
@@ -314,4 +314,22 @@ test("bare SHA256 still finds legacy digest while explicit event_id remains stri
   const inferred=await collectEvidence({...base,meta:{...base.meta,inferred_identity_query:"event_id"},request:{...base.request,event_id},fetchImpl});
   assert.equal(strict.RETURNED_COUNT,0);
   assert.equal(inferred.RETURNED_COUNT,1);
+});
+
+test("broad engine results are not returned as precise keyword hits",async()=>{
+  const records=[{id:"wanted",project_id:"P004",message:"TGserver ZERO PR159 candidate identity propagation"},
+    {id:"unrelated",project_id:"P004",message:"TGserver ZERO runtime started"},
+    {id:"wrong-project",project_id:"P005",message:"TGserver ZERO PR159 candidate identity propagation"}];
+  const fetchImpl=async(url)=>url.endsWith("/health")?response({status:"ok"}):response({hits:records,estimatedTotalHits:records.length,tgserver_zero:healthyMeta});
+  const result=await collectEvidence({...base,request:{...base.request,query:"TGserver ZERO PR159 candidate identity propagation"},fetchImpl});
+  assert.deepEqual(result.hits.map(h=>h.id),["wanted"]);
+  assert.equal(result.KEYWORD_MATCH_MODE,"ALL_TERMS_VERIFIED");
+  assert.equal(result.COMPLETE,true);
+});
+test("legacy default thousand-result index cap is not complete evidence",async()=>{
+  const result=await collectEvidence({...base,fetchImpl:pagedFetch(1000,{...healthyMeta,index_max_total_hits:1000})});
+  assert.equal(result.RETURNED_COUNT,1000);
+  assert.equal(result.COMPLETE,false);
+  assert.equal(result.SEARCH_COMPLETENESS,"PARTIAL_INDEX_RESULT_CAP");
+  assert.equal(result.NEXT_CURSOR,null);
 });
