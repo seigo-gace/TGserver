@@ -3,14 +3,15 @@ import { computeHash } from "./hash";
 import { validateDevelopmentEvent } from "./development-event";
 
 // Extract only bounded, validated identifiers; never manufacture a missing request ID.
-export function searchIdentity(entry: Pick<LogEntry, "message" | "project_id" | "timestamp">): { event_id?: string; request_ids: string[] } {
+export function searchIdentity(entry: Pick<LogEntry, "message" | "project_id" | "timestamp">): { event_id?: string; request_ids: string[]; sha256s: string[] } {
   const request_ids = [...new Set(entry.message.match(/\breq_[a-f0-9]{24}\b/g) ?? [])].slice(0, 100);
+  const sha256s = [...new Set(entry.message.match(/\b[a-fA-F0-9]{64}\b/g)?.map(x=>x.toLowerCase()) ?? [])].slice(0, 100);
   try {
     const parsed = JSON.parse(entry.message) as Record<string, unknown>;
     const event = validateDevelopmentEvent(parsed.gace_development_event);
-    return { event_id: event.event_id, request_ids };
+    return { event_id: event.event_id, request_ids, sha256s };
   } catch {
-    return { request_ids };
+    return { request_ids, sha256s };
   }
 }
 
