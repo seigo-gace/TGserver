@@ -78,3 +78,37 @@ test("Meili queued or failed tasks are not index completion", () => {
     assert.throws(() => assertIndexTaskSucceeded({ status }), /MEILI_INDEX_TASK_/);
   }
 });
+
+import { PendingIndexQueue } from "./pending-index";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { LogDocument } from "../types";
+
+test("index recovery survives restart and waits for the same task without reposting", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "zero-index-pending-"));
+  const doc: LogDocument = {
+    id: "1234567890abcdef", hash: "1234567890abcdef", project_id: "P008",
+    severity: "info", message: "test", timestamp: "2026-12-11T00:00:00.000Z",
+    event_timestamp: "2026-12-11T00:00:00.000Z", ingested_at: "2026-12-11T00:00:01.000Z",
+    audit_failure: false, telegram_message_id: 1,
+  };
+  let submissions = 0;
+  let succeed = false;
+  const adapter = {
+    submit: async (docs: LogDocument[]) => { assert.deepEqual(docs, [doc]); submissions++; return 7; },
+    wait: async (uid: number) => { assert.equal(uid, 7); if (!succeed) throw new Error("timeout"); return { status: "succeeded" }; },
+  };
+  try {
+    const first = new PendingIndexQueue(dir, adapter, () => {});
+    await first.enqueue([doc]);
+    await first.drain();
+    assert.equal(await first.pendingCount(), 1);
+    assert.equal(submissions, 1);
+    const resumed = new PendingIndexQueue(dir, adapter, () => {});
+    succeed = true;
+    await resumed.drain();
+    assert.equal(await resumed.pendingCount(), 0);
+    assert.equal(submissions, 1);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
