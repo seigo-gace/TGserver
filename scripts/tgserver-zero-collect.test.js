@@ -333,3 +333,16 @@ test("legacy default thousand-result index cap is not complete evidence",async()
   assert.equal(result.SEARCH_COMPLETENESS,"PARTIAL_INDEX_RESULT_CAP");
   assert.equal(result.NEXT_CURSOR,null);
 });
+
+test("numeric range is sent only when the runtime confirms metadata recovery",async()=>{
+  const fetchImpl=async(url,options={})=>{
+    if(url.endsWith("/health"))return response({status:"ok",search_numeric_time_filters:true});
+    const req=JSON.parse(options.body);
+    assert.equal(req.from,"2026-10-04T00:03:00.000Z");
+    assert.equal(req.to,"2026-10-04T00:03:00.000Z");
+    return response({hits:[{id:"wanted",project_id:"P004",message:"test",timestamp:req.from}],estimatedTotalHits:1,tgserver_zero:{...healthyMeta,identity_metadata_ready:true}});
+  };
+  const result=await collectEvidence({...base,request:{...base.request,from:"2026-10-04T00:03:00.000Z",to:"2026-10-04T00:03:00.000Z"},fetchImpl});
+  assert.equal(result.RETURNED_COUNT,1);
+  assert.equal(result.TIME_LOOKUP_MODE,"INDEX_NUMERIC_RANGE_AND_LOCAL_VERIFICATION");
+});
