@@ -270,14 +270,15 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
   const structuredSupported = health.body?.search_identity_filters === true;
   const numericTimeSupported = health.body?.search_numeric_time_filters === true;
   // Older runtimes silently ignore unknown fields; use their keyword route, then verify the identity locally.
-  let legacyIdentity = typedIdentity && (!structuredSupported || meta.legacy_identity_cursor === true);
+  let scopedIdentity = typedIdentity && meta.scope_identity_cursor === true;
+  let legacyIdentity = typedIdentity && (!structuredSupported || meta.legacy_identity_cursor === true || scopedIdentity);
   const searchRequest = {...request};
   const legacyRequest = {...request};
   for (const key of identityKeys) delete legacyRequest[key];
   legacyRequest.query = [request.query || '', Object.values(identities)[0]].filter(Boolean).join(' ');
   if (legacyIdentity) {
     for (const key of identityKeys) delete searchRequest[key];
-    searchRequest.query = legacyRequest.query;
+    searchRequest.query = scopedIdentity ? '' : legacyRequest.query;
   }
   const matchesIdentity = (hit) => Object.entries(identities).every(([key,value]) => {
     if (key === 'hash') return hit.hash === value || hit.id === value;
@@ -317,9 +318,10 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
           postFilter: failureLike,
         })),
       ]
-    : [{ label: legacyIdentity ? 'legacy_exact_identity' : 'search', query: searchRequest.query || '', failureOnly: false, postFilter: null }];
+    : [{ label: scopedIdentity ? 'legacy_scope_scan' : legacyIdentity ? 'legacy_exact_identity' : 'search', query: searchRequest.query || '', failureOnly: false, postFilter: null }];
   // An exact-field miss does not rule out older documents without those fields.
   const mayFallback = mode === 'search' && typedIdentity && !legacyIdentity && startOffset === 0;
+  const mayScopeScan = mode === 'search' && typedIdentity && !scopedIdentity && startOffset === 0;
 
   if (mode === 'audit_failures' && startOffset !== 0) throw new Error('AUDIT_FAILURE_CURSOR_UNSUPPORTED');
 
@@ -346,11 +348,12 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       break;
     }
     const fallback = scan.label === 'legacy_after_structured_miss';
+    const scopeScan = scan.label === 'legacy_scope_scan';
     const result = await collectOneScan({
       baseUrl: normalizedBase,
       headers,
       baseRequest: {
-        ...(fallback ? legacyRequest : searchRequest),
+        ...(fallback || scopeScan ? legacyRequest : searchRequest),
         ...(mode === 'audit_failures' ? { severity: undefined } : {}),
         from: numericTimeSupported ? request.from : undefined,
         to: numericTimeSupported ? request.to : undefined,
@@ -367,7 +370,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
     pagesUsed += result.pages;
     indexChanged ||= result.indexChanged;
     duplicateShift ||= result.duplicateShift;
-    if ((!apiMeta || fallback) && result.apiMeta) apiMeta = result.apiMeta;
+    if ((!apiMeta || fallback || scopeScan) && result.apiMeta) apiMeta = result.apiMeta;
     if (result.estimatedFirst === null) estimatedKnown = false;
     else estimatedTotal += result.estimatedFirst;
     scanEvidence.push({
@@ -389,6 +392,15 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
     if (mayFallback && scan.label === 'search' && result.complete && allHits.length === 0) {
       legacyIdentity = true;
       scans.push({label:'legacy_after_structured_miss',query:legacyRequest.query,failureOnly:false,postFilter:null});
+    }
+    // Keyword tokenization can miss a request ID even when its exact text is
+    // present. On a completed empty legacy scan, try bounded project candidates
+    // without asking Meili to tokenize the identifier, then verify locally.
+    if (mayScopeScan && ['legacy_exact_identity','legacy_after_structured_miss'].includes(scan.label) &&
+        result.complete && allHits.length === 0) {
+      scopedIdentity = true;
+      legacyIdentity = true;
+      scans.push({label:'legacy_scope_scan',query:'',failureOnly:false,postFilter:null});
     }
     if (!result.complete) {
       stoppedByBound = result.stopReason || (result.indexChanged ? 'INDEX_CHANGED' : result.duplicateShift ? 'DUPLICATE_SHIFT' : 'PARTIAL');
@@ -460,7 +472,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
     ESTIMATED_TOTAL_KIND: estimatedKind,
     COMPLETE: complete,
     SEARCH_COMPLETENESS: completeness,
-    NEXT_CURSOR: mode === 'search' && !complete && !['RAW_CONFIRMED_PENDING_INDEX','PENDING_LOOKUP_INCOMPLETE'].includes(stoppedByBound) ? (legacyIdentity && typedIdentity && Number.isSafeInteger(nextOffsetForSearch) ? `v1:legacy:${nextOffsetForSearch}` : nextCursor(nextOffsetForSearch)) : null,
+    NEXT_CURSOR: mode === 'search' && !complete && !['RAW_CONFIRMED_PENDING_INDEX','PENDING_LOOKUP_INCOMPLETE'].includes(stoppedByBound) ? (legacyIdentity && typedIdentity && Number.isSafeInteger(nextOffsetForSearch) ? `v1:${scopedIdentity?'scope':'legacy'}:${nextOffsetForSearch}` : nextCursor(nextOffsetForSearch)) : null,
     REMAINING_ESTIMATE: remainingEstimate,
     REMAINING_STATE: remainingState,
     INDEX_HEALTH: indexHealth,
@@ -471,7 +483,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
     TIME_LOOKUP_MODE: hasTimeWindow ? (numericTimeSupported ? 'INDEX_NUMERIC_RANGE_AND_LOCAL_VERIFICATION' : 'LEGACY_LOCAL_RANGE_VERIFICATION') : 'NOT_APPLICABLE',
     IDENTITY_METADATA_READY: apiMeta?.identity_metadata_ready === true,
     KEYWORD_MATCH_MODE: locallyFiltered ? 'ALL_TERMS_VERIFIED' : 'NOT_APPLICABLE',
-    IDENTITY_LOOKUP_MODE: typedIdentity ? (legacyIdentity ? 'LEGACY_KEYWORD_EXACT_VERIFICATION' : 'STRUCTURED_EXACT_VERIFICATION') : 'KEYWORD',
+    IDENTITY_LOOKUP_MODE: typedIdentity ? (scopedIdentity ? 'SCOPED_LEGACY_EXACT_SCAN' : legacyIdentity ? 'LEGACY_KEYWORD_EXACT_VERIFICATION' : 'STRUCTURED_EXACT_VERIFICATION') : 'KEYWORD',
     INDEX_SEARCH_VERIFIED: indexSearchVerified,
     PRODUCER_VERIFIED: producerVerified,
     PRODUCER_VERIFICATION_BASIS: producerVerificationBasis,
