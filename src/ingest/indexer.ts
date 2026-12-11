@@ -5,7 +5,7 @@ import { config } from "../config";
 import { computeHash } from "./receipts";
 import { containsAuditFailure } from "./classifier";
 import { LogSearchOptions, normalizeSearchWindow } from "./search-window";
-import { assertIndexTaskSucceeded, searchIdentity } from "./search-identity";
+import { assertIndexTaskSucceeded, searchIdentity, meiliErrorCode } from "./search-identity";
 import { PendingIndexQueue } from "./pending-index";
 
 export class LogIndexer {
@@ -24,7 +24,7 @@ export class LogIndexer {
     try {
       await this.client.getIndex("logs");
     } catch (error) {
-      if ((error as { code?: string })?.code !== "index_not_found") throw error;
+      if (meiliErrorCode(error) !== "index_not_found") throw error;
       const task = await this.client.createIndex("logs", { primaryKey: "id" });
       assertIndexTaskSucceeded(await this.client.waitForTask(task.taskUid, { timeOutMs: 120_000 }));
     }
