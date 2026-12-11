@@ -5,11 +5,14 @@ import { config } from "../config";
 import { computeHash } from "./receipts";
 import { containsAuditFailure } from "./classifier";
 import { LogSearchOptions, normalizeSearchWindow } from "./search-window";
-import { assertIndexTaskSucceeded, searchIdentity, meiliErrorCode } from "./search-identity";
+import { assertIndexTaskSucceeded, indexSearchMetadata, meiliErrorCode } from "./search-identity";
 import { PendingIndexQueue } from "./pending-index";
 
 export class LogIndexer {
   private indexMaxTotalHits: number | null = null;
+  private metadataReady = false;
+  private migrationWork?: Promise<number>;
+  get searchMetadataReady(): boolean { return this.metadataReady; }
   private client = new MeiliSearch({ host: config.meili.host, apiKey: config.meili.masterKey });
   private pending = new PendingIndexQueue(".tgs-state/index-pending", {
     submit: async documents => (await this.client.index("logs").updateDocuments(documents)).taskUid,
@@ -39,6 +42,8 @@ export class LogIndexer {
       "hash",
       "event_id",
       "request_ids",
+      "identity_index_version",
+      "event_time_ms",
     ];
     const pagination = await idx.getPagination();
     if (typeof pagination.maxTotalHits === 'number' && Number.isSafeInteger(pagination.maxTotalHits) && pagination.maxTotalHits > 0) this.indexMaxTotalHits = pagination.maxTotalHits;
@@ -56,11 +61,56 @@ export class LogIndexer {
     }
     await this.pending.initialize();
     void this.pending.drain();
-    const retry = setInterval(() => void this.pending.drain(), 15_000);
+    const maintain = () => {
+      void this.pending.drain();
+      if (!this.metadataReady) void this.migrateLegacyMetadataBatch().catch(() =>
+        console.warn("[indexer] legacy metadata recovery pending; no full coverage claimed"));
+    };
+    maintain();
+    const retry = setInterval(maintain, 15_000);
     retry.unref();
   }
 
-  async add(doc: LogDocument): Promise<void> { await this.batcher.add(doc); }
+  async add(doc: LogDocument): Promise<void> {
+    await this.batcher.add({...doc,...indexSearchMetadata(doc)});
+  }
+
+  // Reuse the same existing index and maintenance interval; no raw repost or
+  // replacement of historical documents. Every committed batch removes itself
+  // from the missing-version query, so restart resumes without a fragile offset.
+  migrateLegacyMetadataBatch(): Promise<number> {
+    if (!this.migrationWork) {
+      const work = this.migrateLegacyMetadataOnce();
+      this.migrationWork = work;
+      void work.then(
+        () => { if (this.migrationWork === work) this.migrationWork = undefined; },
+        () => { if (this.migrationWork === work) this.migrationWork = undefined; this.metadataReady = false; },
+      );
+    }
+    return this.migrationWork;
+  }
+
+  private async migrateLegacyMetadataOnce(): Promise<number> {
+    const idx = this.client.index("logs");
+    const result = await idx.search("", {
+      filter: "identity_index_version NOT EXISTS",
+      limit: 200,
+      attributesToRetrieve: ["id","hash","project_id","timestamp","message"],
+    });
+    if (!result.hits.length) { this.metadataReady = true; return 0; }
+    this.metadataReady = false;
+    const patches = result.hits.map(hit => {
+      const doc = hit as Pick<LogDocument,"id"|"hash"|"project_id"|"timestamp"|"message">;
+      if (!/^[a-f0-9]{16}$/.test(doc.id) || typeof doc.message !== "string" ||
+          typeof doc.timestamp !== "string" || typeof doc.project_id !== "string") {
+        throw new Error("INVALID_LEGACY_INDEX_RECORD");
+      }
+      return {id:doc.id, hash:doc.hash || doc.id, ...indexSearchMetadata(doc)};
+    });
+    const task=await idx.updateDocuments(patches);
+    assertIndexTaskSucceeded(await this.client.waitForTask(task.taskUid,{timeOutMs:120_000}));
+    return patches.length;
+  }
 
   async attachTelegramCorrelation(entries: LogEntry[], messageIds: number[]): Promise<void> {
     if (entries.length === 0 || messageIds.length === 0) return;
@@ -82,7 +132,7 @@ export class LogIndexer {
         ingested_at: entry.ingested_at,
         audit_failure: containsAuditFailure(entry.message),
         hash,
-        ...searchIdentity(entry),
+        ...indexSearchMetadata(entry),
         telegram_message_id: uniqueMessageIds[0],
         telegram_message_ids: uniqueMessageIds,
         telegram_correlation_scope: "batch",
@@ -161,6 +211,7 @@ export class LogIndexer {
         pending_lookup_complete: pendingComplete,
         identity_filters_supported: true,
         index_max_total_hits: this.indexMaxTotalHits,
+        identity_metadata_ready: this.metadataReady,
         pending_index_batches: await this.pending.pendingCount(),
         index_health: indexHealth,
         latest_ingested_at: latestIngestedAt,
@@ -191,9 +242,15 @@ export class LogIndexer {
     const filters: string[] = [];
     if (opts.project_id) filters.push(`project_id = "${this.escapeFilter(opts.project_id)}"`);
     if (opts.severity) filters.push(`severity = "${this.escapeFilter(opts.severity)}"`);
-    // timestamp is the compatibility alias for event_timestamp on all new documents.
-    if (opts.from) filters.push(`timestamp >= "${this.escapeFilter(opts.from)}"`);
-    if (opts.to) filters.push(`timestamp <= "${this.escapeFilter(opts.to)}"`);
+    if (opts.from || opts.to) {
+      if (!this.metadataReady) throw new Error("SEARCH_TIME_METADATA_RECOVERY_PENDING");
+      for (const [operator,value] of [[">=",opts.from],["<=",opts.to]] as const) {
+        if (!value) continue;
+        const time=Date.parse(value);
+        if (!Number.isFinite(time)) throw new Error("INVALID_SEARCH_TIME");
+        filters.push(`event_time_ms ${operator} ${time}`);
+      }
+    }
     if (opts.failure_only) filters.push("audit_failure = true");
     for (const [key, field, pattern] of [
       ["event_id", "event_id", /^[a-f0-9]{64}$/],
