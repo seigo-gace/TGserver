@@ -262,3 +262,13 @@ test("registry mismatch fails closed and rejected legacy ingest releases the cla
   await expectCode(() => rejected.ingest(event), "LEGACY_INGEST_REJECTED");
   assert.equal(seen.length, 2);
 });
+
+test("observed Host request identity survives Canonical ingress; malformed identity rejected", async () => {
+  const seen: unknown[] = [];
+  const ingress = new DevelopmentEventIngress(pipeline(seen), new FakeRedis(), projectMap, () => true, 86400000);
+  const request_id = "req_" + "a".repeat(24);
+  const event = makeEvent({request_id});
+  await ingress.ingest(event);
+  assert.equal(JSON.parse((seen[0] as {message:string}).message).gace_development_event.request_id, request_id);
+  await expectCode(() => ingress.ingest(makeEvent({sequence:2, request_id:"not-an-id"})), "INVALID_REQUEST_ID");
+});
