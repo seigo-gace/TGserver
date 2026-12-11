@@ -346,3 +346,23 @@ test("numeric range is sent only when the runtime confirms metadata recovery",as
   assert.equal(result.RETURNED_COUNT,1);
   assert.equal(result.TIME_LOOKUP_MODE,"INDEX_NUMERIC_RANGE_AND_LOCAL_VERIFICATION");
 });
+
+test("known stored request ID missed by legacy tokenization is retrieved by scoped exact scan",async()=>{
+  const request_id="req_"+"a".repeat(24);
+  const calls=[];
+  const fetchImpl=async(url,options={})=>{
+    if(url.endsWith("/health"))return response({status:"ok"});
+    const req=JSON.parse(options.body); calls.push(req);
+    const hits=req.query?[]:[
+      {id:"actual",project_id:"P004",message:"request_id="+request_id},
+      {id:"wrong",project_id:"P004",message:"req_"+"b".repeat(24)},
+      {id:"other-project",project_id:"P005",message:request_id}];
+    return response({hits,estimatedTotalHits:hits.length,tgserver_zero:healthyMeta});
+  };
+  const result=await collectEvidence({...base,request:{...base.request,request_id},fetchImpl});
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].query,"");
+  assert.equal(result.IDENTITY_LOOKUP_MODE,"SCOPED_LEGACY_EXACT_SCAN");
+  assert.deepEqual(result.hits.map(h=>h.id),["actual"]);
+  assert.equal(result.COMPLETE,true);
+});
