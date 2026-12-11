@@ -77,6 +77,13 @@ class ProducerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "INVALID_PROJECT"):
             p.validate_event({**value, "project": {**value["project"], "project_id": "P001"}})
 
+    def test_request_identity_survives_gateway_envelope(self):
+        request_id = "req_" + "a" * 24
+        value = event(request_id=request_id)
+        self.assertEqual(p.build_gateway_request(p.redact(value), "test-source")["data"]["request_id"], request_id)
+        with self.assertRaisesRegex(ValueError, "INVALID_REQUEST_ID"):
+            p.validate_event(event(request_id="invalid"))
+
     def test_redaction_happens_before_durable_outbox(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = p.open_outbox(pathlib.Path(tmp) / "outbox.sqlite")
