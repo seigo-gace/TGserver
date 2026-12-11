@@ -5,6 +5,8 @@ const os=require('node:os');
 const path=require('node:path');
 const {MeiliSearch}=require('meilisearch');
 const {LogIndexer}=require('../dist/ingest/indexer');
+const {LogBatcher}=require('../dist/ingest/batcher');
+const {computeHash}=require('../dist/ingest/hash');
 const {searchIdentity}=require('../dist/ingest/search-identity');
 const {collectEvidence,matchesQuery}=require('./tgserver-zero-collect');
 const {computeDevelopmentEventId}=require('../dist/ingest/development-event');
@@ -155,6 +157,48 @@ async function main(){
   }
   console.log('INDEX_METADATA_MIGRATED='+migrated);
   console.log('OLD_TIME_RANGE_BEYOND_1000=PASS');
+  // Exercise the real batching and correlation code with a deterministic fake
+  // Telegram sender, never credentials or production messages.
+  const batchSource=historical.length?historical.slice(0,100):synthetic.slice(0,100);
+  const entries=batchSource.map(doc=>({
+    project_id:'P999',severity:doc.severity,message:doc.message,
+    timestamp:doc.timestamp,event_timestamp:doc.event_timestamp||doc.timestamp,
+    ingested_at:doc.ingested_at||doc.timestamp,
+    ...(searchIdentity(doc).event_id?{hint:'gace-development-event'}:{})
+  }));
+  const chunks=[];
+  let delivered=0;
+  const batcher=new LogBatcher({wrap:async fn=>fn()},1,async(chat,topic,text)=>{
+    assert.equal(chat,'test-chat');assert.equal(topic,1);
+    assert.ok(text.length<=4096);
+    chunks.push(text);
+    return chunks.length+1000;
+  });
+  batcher.onFlushed=async(batch,ids)=>{
+    assert.ok(ids.length);
+    delivered+=batch.length;
+    await indexer.attachTelegramCorrelation(batch,ids);
+  };
+  const hold=new Promise(resolve=>setTimeout(resolve,1100));
+  await Promise.all([hold,...entries.map(e=>batcher.add(e,{chatId:'test-chat',topicId:1,topicName:'isolated'}))]);
+  assert.equal(delivered,entries.length);
+  const wire=chunks.join('');
+  for(const entry of entries){
+    assert.ok(wire.includes('log_hash='+computeHash(entry)));
+  }
+  const testHash=computeHash(entries[0]);
+  let correlated;
+  for(let i=0;i<50;i++){
+    const hit=await indexer.search('',{project_id:'P999',hash:testHash});
+    if(hit.hits.length && hit.hits[0].telegram_message_ids?.length){
+      correlated=hit;break;
+    }
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  assert.ok(correlated,'BATCH_CORRELATION_NOT_RECOVERABLE');
+  console.log('POST_MARKER_REAL_BATCH_INPUTS='+entries.length);
+  console.log('POST_MARKER_CHUNKS_WITHIN_LIMIT='+chunks.length+'/'+chunks.length);
+  console.log('POST_BATCH_CORRELATION=PASS_FAKE_PROVIDER_REAL_INDEX');
   console.log('MEILI_V1_7_REAL_INDEX_INTEGRATION=PASS');
   fs.rmSync(work,{recursive:true,force:true});
 }
