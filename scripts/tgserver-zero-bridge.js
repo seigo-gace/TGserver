@@ -9,6 +9,7 @@ const ALLOWED_REQUEST_KEYS = new Set([
   'query',
   'event_id',
   'hash',
+  'sha256',
   'request_id',
   'severity',
   'from',
@@ -101,6 +102,7 @@ function parseIssueRequest(issueBody, projectMap) {
   for (const [key, pattern] of [
     ['event_id', /^[a-f0-9]{64}$/],
     ['hash', /^[a-f0-9]{16}$/],
+    ['sha256', /^[a-f0-9]{64}$/],
     ['request_id', /^req_[a-f0-9]{24}$/],
   ]) {
     if (raw[key] !== undefined) {
@@ -110,12 +112,12 @@ function parseIssueRequest(issueBody, projectMap) {
   }
   let inferredIdentity = null;
   // Existing callers pass an entire request/event ID as query; promote it without requiring caller changes.
-  if (mode === 'search' && !search.event_id && !search.hash && !search.request_id) {
+  if (mode === 'search' && !search.event_id && !search.hash && !search.request_id && !search.sha256) {
     const q = search.query.trim();
-    const key = /^req_[a-f0-9]{24}$/.test(q) ? 'request_id' : /^[a-f0-9]{64}$/.test(q) ? 'event_id' : null;
-    if (key) { search[key] = q; search.query = ''; inferredIdentity = key; }
+    const key = /^req_[a-f0-9]{24}$/.test(q) ? 'request_id' : /^[a-f0-9]{64}$/i.test(q) ? 'sha256' : null;
+    if (key) { search[key] = q.toLowerCase(); search.query = ''; inferredIdentity = key; }
   }
-  if (legacyCursor && (mode !== 'search' || !['event_id','hash','request_id'].some(k => search[k]))) fail('INVALID_LEGACY_CURSOR');
+  if (legacyCursor && (mode !== 'search' || !['event_id','hash','request_id','sha256'].some(k => search[k]))) fail('INVALID_LEGACY_CURSOR');
   for (const key of ['severity', 'from', 'to']) {
     const value = raw[key];
     if (value !== undefined && value !== null && value !== '') search[key] = value;
