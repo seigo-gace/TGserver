@@ -5,25 +5,32 @@ import { config } from "../config";
 import { computeHash } from "./receipts";
 import { containsAuditFailure } from "./classifier";
 import { LogSearchOptions, normalizeSearchWindow } from "./search-window";
+import { assertIndexTaskSucceeded, searchIdentity } from "./search-identity";
 
 export class LogIndexer {
   private client = new MeiliSearch({ host: config.meili.host, apiKey: config.meili.masterKey });
   private batcher = new AsyncBatcher<LogDocument>(50, 50, async (batch) => {
-    await this.client.index("logs").addDocuments(batch, { primaryKey: "id" });
+    const task = await this.client.index("logs").addDocuments(batch, { primaryKey: "id" });
+    assertIndexTaskSucceeded(await this.client.waitForTask(task.taskUid));
   });
 
   async init(): Promise<void> {
     await this.client.createIndex("logs", { primaryKey: "id" }).catch(() => {});
     const idx = this.client.index("logs");
-    await idx.updateFilterableAttributes([
+    const filterTask = await idx.updateFilterableAttributes([
       "project_id",
       "severity",
       "timestamp",
       "event_timestamp",
       "ingested_at",
       "audit_failure",
+      "hash",
+      "event_id",
+      "request_ids",
     ]);
-    await idx.updateSortableAttributes(["timestamp", "event_timestamp", "ingested_at"]);
+    assertIndexTaskSucceeded(await this.client.waitForTask(filterTask.taskUid));
+    const sortTask = await idx.updateSortableAttributes(["timestamp", "event_timestamp", "ingested_at"]);
+    assertIndexTaskSucceeded(await this.client.waitForTask(sortTask.taskUid));
   }
 
   async add(doc: LogDocument): Promise<void> { await this.batcher.add(doc); }
@@ -48,12 +55,14 @@ export class LogIndexer {
         ingested_at: entry.ingested_at,
         audit_failure: containsAuditFailure(entry.message),
         hash,
+        ...searchIdentity(entry),
         telegram_message_id: uniqueMessageIds[0],
         telegram_message_ids: uniqueMessageIds,
         telegram_correlation_scope: "batch",
       };
     });
-    await this.client.index("logs").updateDocuments(documents);
+    const task = await this.client.index("logs").updateDocuments(documents);
+    assertIndexTaskSucceeded(await this.client.waitForTask(task.taskUid));
   }
 
   async healthStatus(): Promise<"HEALTHY" | "UNHEALTHY"> {
@@ -108,6 +117,17 @@ export class LogIndexer {
     if (opts.from) filters.push(`timestamp >= "${this.escapeFilter(opts.from)}"`);
     if (opts.to) filters.push(`timestamp <= "${this.escapeFilter(opts.to)}"`);
     if (opts.failure_only) filters.push("audit_failure = true");
+    for (const [key, field, pattern] of [
+      ["event_id", "event_id", /^[a-f0-9]{64}$/],
+      ["hash", "hash", /^[a-f0-9]{16}$/],
+      ["request_id", "request_ids", /^req_[a-f0-9]{24}$/],
+    ] as const) {
+      const value = opts[key];
+      if (value !== undefined) {
+        if (typeof value !== "string" || !pattern.test(value)) throw new Error("INVALID_SEARCH_IDENTITY");
+        filters.push(`${field} = "${value}"`);
+      }
+    }
     return filters;
   }
 
