@@ -32,7 +32,7 @@ function fail(message) {
 function parseCursor(value) {
   if (value === undefined || value === null || value === '') return 0;
   if (typeof value !== 'string') fail('INVALID_CURSOR');
-  const match = value.match(/^v1:(\d+)$/);
+  const match = value.match(/^v1:(?:legacy:)?(\d+)$/);
   if (!match) fail('INVALID_CURSOR');
   const offset = Number(match[1]);
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > CURSOR_MAX_OFFSET) fail('INVALID_CURSOR');
@@ -66,6 +66,7 @@ function parseIssueRequest(issueBody, projectMap) {
   const mode = raw.mode === undefined || raw.mode === null || raw.mode === '' ? 'search' : raw.mode;
   if (typeof mode !== 'string' || !MODES.has(mode)) fail('INVALID_MODE');
   const startOffset = parseCursor(raw.cursor);
+  const legacyCursor = typeof raw.cursor === 'string' && raw.cursor.startsWith('v1:legacy:');
   if (mode === 'audit_failures' && startOffset !== 0) fail('AUDIT_FAILURE_CURSOR_UNSUPPORTED');
 
   for (const key of ['from', 'to']) {
@@ -107,6 +108,13 @@ function parseIssueRequest(issueBody, projectMap) {
       search[key] = raw[key];
     }
   }
+  // Existing callers pass an entire request/event ID as query; promote it without requiring caller changes.
+  if (mode === 'search' && !search.event_id && !search.hash && !search.request_id) {
+    const q = search.query.trim();
+    const key = /^req_[a-f0-9]{24}$/.test(q) ? 'request_id' : /^[a-f0-9]{64}$/.test(q) ? 'event_id' : null;
+    if (key) { search[key] = q; search.query = ''; }
+  }
+  if (legacyCursor && (mode !== 'search' || !['event_id','hash','request_id'].some(k => search[k]))) fail('INVALID_LEGACY_CURSOR');
   for (const key of ['severity', 'from', 'to']) {
     const value = raw[key];
     if (value !== undefined && value !== null && value !== '') search[key] = value;
@@ -120,7 +128,8 @@ function parseIssueRequest(issueBody, projectMap) {
     purpose: raw.purpose || '',
     mode,
     start_offset: startOffset,
-    cursor: startOffset === 0 ? null : `v1:${startOffset}`,
+    cursor: startOffset === 0 ? null : `v1:${legacyCursor?'legacy:':''}${startOffset}`,
+    legacy_identity_cursor: legacyCursor,
   };
   return { search, meta };
 }
