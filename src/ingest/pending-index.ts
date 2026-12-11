@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { LogDocument } from "../types";
-import { assertIndexTaskSucceeded } from "./search-identity";
+import { assertIndexTaskSucceeded, meiliErrorCode } from "./search-identity";
 
 interface PendingBatch {
   version: 1;
@@ -138,7 +138,7 @@ export class PendingIndexQueue {
       } catch (error) {
         // A timed out task is not re-enqueued. Resume the same UID.
         // If the index instance no longer knows the task, retry the same docs.
-        if ((error as { code?: string })?.code === "task_not_found") {
+        if (meiliErrorCode(error) === "task_not_found") {
           delete job.task_uid;
           await this.save(name, job);
         }
