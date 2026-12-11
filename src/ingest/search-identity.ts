@@ -21,6 +21,7 @@ export function canonicalTelegramMarker(entry: LogEntry): string | null {
   return [
     "TGS-EVENT", "project=" + entry.project_id, "event_id=" + ids.event_id,
     "log_hash=" + computeHash(entry), "occurred_at=" + entry.event_timestamp,
+    "ingested_at=" + entry.ingested_at, "severity=" + entry.severity,
     ...(ids.request_ids.length ? ["request_ids=" + ids.request_ids.join(",")] : []),
   ].join(" ");
 }
@@ -34,8 +35,8 @@ export function telegramSearchMarker(entry: LogEntry): string | null {
   const canonical = canonicalTelegramMarker(entry);
   if (canonical) return canonical;
   const ids = searchIdentity(entry).request_ids;
-  if (!ids.length) return null;
-  return ["TGS-REQUEST", "project=" + entry.project_id,
+  return [ids.length ? "TGS-REQUEST" : "TGS-LOG", "project=" + entry.project_id,
     "log_hash=" + computeHash(entry), "occurred_at=" + entry.event_timestamp,
-    "request_ids=" + ids.join(",")].join(" ");
+    "ingested_at=" + entry.ingested_at, "severity=" + entry.severity,
+    ...(ids.length ? ["request_ids=" + ids.join(",")] : [])].join(" ");
 }
