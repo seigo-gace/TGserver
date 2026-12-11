@@ -84,7 +84,7 @@ export class PendingIndexQueue {
           const job = JSON.parse(await fs.readFile(file, "utf8")) as PendingBatch;
           if (job.version !== 1 || !Array.isArray(job.documents)) { complete = false; continue; }
           for (const doc of job.documents) {
-            if (!doc || typeof doc.message !== "string" || doc.id !== doc.hash ||
+            if (!doc || typeof doc.message !== "string" || typeof doc.timestamp !== "string" || !Number.isFinite(Date.parse(doc.timestamp)) || doc.id !== doc.hash ||
                 !/^[a-f0-9]{16}$/.test(doc.id) || !Number.isSafeInteger(doc.telegram_message_id) ||
                 Number(doc.telegram_message_id) <= 0 || !match(doc) || hits.has(doc.id)) continue;
             if (hits.size >= limit) { complete = false; break; }
