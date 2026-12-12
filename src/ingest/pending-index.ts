@@ -8,6 +8,8 @@ interface PendingBatch {
   version: 1;
   documents: LogDocument[];
   task_uid?: number;
+  failures?: number;
+  retry_at?: number;
 }
 
 export interface IndexTaskAdapter {
@@ -23,6 +25,7 @@ export class PendingIndexQueue {
     private readonly dir: string,
     private readonly adapter: IndexTaskAdapter,
     private readonly warn: (message: string) => void = console.warn,
+    private readonly now: () => number = Date.now,
   ) {}
 
   async initialize(): Promise<void> {
@@ -107,7 +110,9 @@ export class PendingIndexQueue {
   }
 
   private async drainOnce(): Promise<void> {
-    for (const name of (await this.names()).slice(0, 20)) {
+    let attempted = 0;
+    for (const name of await this.names()) {
+      if (attempted >= 20) break;
       let job: PendingBatch;
       try {
         job = JSON.parse(await fs.readFile(path.join(this.dir, name), "utf8")) as PendingBatch;
@@ -120,6 +125,8 @@ export class PendingIndexQueue {
         this.warn("[indexer] invalid pending index batch retained for inspection");
         continue;
       }
+      if (typeof job.retry_at === "number" && job.retry_at > this.now()) continue;
+      attempted++;
       try {
         if (job.task_uid === undefined) {
           const uid = await this.adapter.submit(job.documents);
@@ -128,10 +135,7 @@ export class PendingIndexQueue {
           await this.save(name, job);
         }
         const task = await this.adapter.wait(job.task_uid);
-        if (task.status === "failed" || task.status === "canceled") {
-          delete job.task_uid;
-          await this.save(name, job);
-        }
+        if (task.status === "failed" || task.status === "canceled") delete job.task_uid;
         assertIndexTaskSucceeded(task);
         await fs.unlink(path.join(this.dir, name));
         await this.syncDirectory();
@@ -140,10 +144,14 @@ export class PendingIndexQueue {
         // If the index instance no longer knows the task, retry the same docs.
         if (meiliErrorCode(error) === "task_not_found") {
           delete job.task_uid;
-          await this.save(name, job);
         }
+        job.failures = Math.min(12, (Number.isSafeInteger(job.failures) ? job.failures! : 0) + 1);
+        // A terminal document/task failure cannot starve unrelated saved logs.
+        // Timeouts retain their original task UID, with a short backoff.
+        job.retry_at = this.now() + (job.task_uid === undefined ? Math.min(300_000, 1000 * 2 ** job.failures) : 1000);
+        await this.save(name, job);
         this.warn("[indexer] pending correlation retained; retry scheduled");
-        break;
+        continue;
       }
     }
   }
