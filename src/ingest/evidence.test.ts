@@ -105,7 +105,7 @@ test("index recovery survives restart and waits for the same task without repost
     await first.drain();
     assert.equal(await first.pendingCount(), 1);
     assert.equal(submissions, 1);
-    const resumed = new PendingIndexQueue(dir, adapter, () => {});
+    const resumed = new PendingIndexQueue(dir, adapter, () => {}, () => Date.now() + 2000);
     succeed = true;
     await resumed.drain();
     assert.equal(await resumed.pendingCount(), 0);
@@ -151,4 +151,29 @@ test("Meili v0.49 actual nested API errors are recognized without masking unrela
   assert.equal(meiliErrorCode({cause:{code:"task_not_found"}}),"task_not_found");
   assert.equal(meiliErrorCode({code:"index_not_found"}),"index_not_found");
   assert.equal(meiliErrorCode(new Error("unrelated")),undefined);
+});
+
+test("permanent failed batch does not block subsequent saved log indexing", async () => {
+  const dir = await mkdtemp(join(tmpdir(),"zero-index-fair-"));
+  const base: LogDocument={id:"1111111111111111",hash:"1111111111111111",project_id:"P008",severity:"info",message:"first",
+    timestamp:"2026-12-11T00:00:00.000Z",event_timestamp:"2026-12-11T00:00:00.000Z",ingested_at:"2026-12-11T00:00:00.000Z",audit_failure:false,telegram_message_id:1};
+  let now=1000;
+  let submits=0;
+  const queue=new PendingIndexQueue(dir,{
+    submit:async docs=>{submits++;return docs[0].id===base.id?1:2;},
+    wait:async uid=>({status:uid===1?"failed":"succeeded"}),
+  },()=>{},()=>now);
+  try {
+    await queue.enqueue([base]);
+    await queue.enqueue([{...base,id:"2222222222222222",hash:"2222222222222222",message:"second"}]);
+    await queue.drain();
+    assert.equal(submits,2);
+    assert.equal(await queue.pendingCount(),1);
+    await queue.drain();
+    assert.equal(submits,2);
+    now+=300000;
+    await queue.drain();
+    assert.equal(submits,3);
+    assert.equal(await queue.pendingCount(),1);
+  } finally {await rm(dir,{recursive:true,force:true});}
 });
