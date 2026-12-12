@@ -199,6 +199,26 @@ async function main(){
   console.log('POST_MARKER_REAL_BATCH_INPUTS='+entries.length);
   console.log('POST_MARKER_CHUNKS_WITHIN_LIMIT='+chunks.length+'/'+chunks.length);
   console.log('POST_BATCH_CORRELATION=PASS_FAKE_PROVIDER_REAL_INDEX');
+  // Force actual index delivery to remain pending, without taking the live
+  // backend down: use the same private queue, real existing indexed document,
+  // and independently saved second log of the same request.
+  const mixedRequest='req_'+'9'.repeat(24);
+  const mixedEntry={project_id:'P996',severity:'info',message:'first '+mixedRequest,
+    timestamp:'2026-01-03T00:00:00.000Z',event_timestamp:'2026-01-03T00:00:00.000Z',ingested_at:'2026-01-03T00:00:00.000Z'};
+  const firstId=computeHash(mixedEntry);
+  await write([{...mixedEntry,id:firstId,hash:firstId,audit_failure:false,...searchIdentity(mixedEntry),identity_index_version:1,event_time_ms:Date.parse(mixedEntry.timestamp),telegram_message_id:101}]);
+  const second={...mixedEntry,message:'second '+mixedRequest};
+  const secondId=computeHash(second);
+  const originalSubmit=indexer.pending.adapter.submit;
+  indexer.pending.adapter.submit=async()=>{throw Error('ISOLATED_INDEX_FAILURE');};
+  try{
+    await indexer.attachTelegramCorrelation([second],[102]);
+    const mixed=await collect('P996',{request_id:mixedRequest});
+    assert.deepEqual(new Set(mixed.hits.map(h=>h.id)),new Set([firstId,secondId]));
+    assert.equal(mixed.COMPLETE,false);
+    assert.equal(mixed.RESULT_SOURCE,'RAW_CONFIRMED_PENDING_INDEX');
+    console.log('MIXED_INDEX_AND_PENDING_REQUEST=2/2');
+  }finally{indexer.pending.adapter.submit=originalSubmit;}
   console.log('MEILI_V1_7_REAL_INDEX_INTEGRATION=PASS');
   fs.rmSync(work,{recursive:true,force:true});
 }
