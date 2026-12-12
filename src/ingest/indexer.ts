@@ -113,16 +113,19 @@ export class LogIndexer {
     return patches.length;
   }
 
-  async attachTelegramCorrelation(entries: LogEntry[], messageIds: number[]): Promise<void> {
-    if (entries.length === 0 || messageIds.length === 0) return;
+  async attachTelegramCorrelation(entries: LogEntry[], messageIds: number[], entryMessageIds?: ReadonlyMap<LogEntry, number[]>): Promise<void> {
+    if (entries.length === 0) return;
+    if (messageIds.length === 0) throw new Error("TELEGRAM_MESSAGE_ID_MISSING");
     const uniqueMessageIds = [...new Set(messageIds)].filter((id) => Number.isSafeInteger(id) && id > 0);
-    if (uniqueMessageIds.length === 0) return;
+    if (uniqueMessageIds.length === 0) throw new Error("TELEGRAM_MESSAGE_ID_INVALID");
 
     // Use complete documents, not id-only partial patches. If the initial recoverable Meili
     // write failed but Telegram raw storage succeeded, this becomes a safe second indexing
     // opportunity instead of creating an incomplete correlation-only document.
     const documents: LogDocument[] = entries.map((entry) => {
       const hash = computeHash(entry);
+      const ids = entryMessageIds ? [...new Set(entryMessageIds.get(entry) ?? [])] : uniqueMessageIds;
+      if (!ids.length || ids.some(id => !uniqueMessageIds.includes(id))) throw new Error("TELEGRAM_ENTRY_CORRELATION_INVALID");
       return {
         id: hash,
         project_id: entry.project_id,
@@ -134,9 +137,9 @@ export class LogIndexer {
         audit_failure: containsAuditFailure(entry.message),
         hash,
         ...indexSearchMetadata(entry),
-        telegram_message_id: uniqueMessageIds[0],
-        telegram_message_ids: uniqueMessageIds,
-        telegram_correlation_scope: "batch",
+        telegram_message_id: ids[0],
+        telegram_message_ids: ids,
+        telegram_correlation_scope: entryMessageIds ? "entry" : "batch",
       };
     });
     // Preserve correlation before attempting Meili; index outage must not
