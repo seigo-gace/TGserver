@@ -28,8 +28,8 @@ export class IngestPipeline {
     if (!selfLog) queueMicrotask(() => this.selfLog.info("runtime_started"));
 
     // Telegram flush succeeds before raw-authority receipt is marked.
-    this.batcher.onFlushed = async (entries, telegramMessageIds) => {
-      await this.indexer.attachTelegramCorrelation(entries, telegramMessageIds).catch(() =>
+    this.batcher.onFlushed = async (entries, telegramMessageIds, entryMessageIds) => {
+      await this.indexer.attachTelegramCorrelation(entries, telegramMessageIds, entryMessageIds).catch(() =>
         console.warn("[indexer] raw saved but index persistence failed; recovery not confirmed"));
       for (const e of entries) this.receipts.markSeen(computeHash(e));
     };
