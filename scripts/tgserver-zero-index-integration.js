@@ -174,10 +174,19 @@ async function main(){
     chunks.push(text);
     return chunks.length+1000;
   });
-  batcher.onFlushed=async(batch,ids)=>{
+  const exactMessageIds=new Map();
+  batcher.onFlushed=async(batch,ids,entryIds)=>{
     assert.ok(ids.length);
     delivered+=batch.length;
-    await indexer.attachTelegramCorrelation(batch,ids);
+    for(const entry of batch){
+      const exact=entryIds.get(entry);
+      assert.ok(exact.length);
+      assert.ok(exact.every(id=>ids.includes(id)));
+      const content=exact.map(id=>chunks[id-1001]).join('');
+      assert.ok(content.includes('log_hash='+computeHash(entry)));
+      exactMessageIds.set(computeHash(entry),exact);
+    }
+    await indexer.attachTelegramCorrelation(batch,ids,entryIds);
   };
   const hold=new Promise(resolve=>setTimeout(resolve,1100));
   await Promise.all([hold,...entries.map(e=>batcher.add(e,{chatId:'test-chat',topicId:1,topicName:'isolated'}))]);
@@ -196,6 +205,19 @@ async function main(){
     await new Promise(resolve=>setTimeout(resolve,100));
   }
   assert.ok(correlated,'BATCH_CORRELATION_NOT_RECOVERABLE');
+  assert.equal(correlated.hits[0].telegram_correlation_scope,'entry');
+  assert.deepEqual(correlated.hits[0].telegram_message_ids,exactMessageIds.get(testHash));
+  const long={...entries[0],message:'x'.repeat(9000)};
+  await batcher.add(long,{chatId:'test-chat',topicId:1,topicName:'isolated'});
+  assert.ok(exactMessageIds.get(computeHash(long)).length>=3);
+  let invalidFlushed=false;
+  const invalid=new LogBatcher({wrap:async fn=>fn()},1,async()=>0);
+  invalid.onFlushed=()=>{invalidFlushed=true;};
+  await assert.rejects(invalid.add(long,{chatId:'test-chat',topicId:1,topicName:'isolated'}),/TELEGRAM_MESSAGE_ID_INVALID/);
+  assert.equal(invalidFlushed,false);
+  console.log('EXACT_ENTRY_MESSAGE_CORRELATION=PASS');
+  console.log('MULTI_CHUNK_ENTRY_CORRELATION=PASS');
+  console.log('INVALID_PROVIDER_RECEIPT_REJECTED=PASS');
   console.log('POST_MARKER_REAL_BATCH_INPUTS='+entries.length);
   console.log('POST_MARKER_CHUNKS_WITHIN_LIMIT='+chunks.length+'/'+chunks.length);
   console.log('POST_BATCH_CORRELATION=PASS_FAKE_PROVIDER_REAL_INDEX');
