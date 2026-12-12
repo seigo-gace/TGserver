@@ -260,7 +260,7 @@ test('older runtime cannot return unrelated hits for a typed identity',async()=>
     if(url.endsWith('/health')) return response({status:'ok'});
     const request=JSON.parse(options.body);
     assert.equal(request.request_id,undefined);
-    assert.equal(request.query,request_id);
+    assert.ok(request.query===request_id || request.query==='');
     return response({hits:[
       {id:'actual',project_id:'P004',message:request_id},
       {id:'unrelated',project_id:'P004',message:'other event'}
@@ -269,7 +269,7 @@ test('older runtime cannot return unrelated hits for a typed identity',async()=>
   const result=await collectEvidence({...base,request:{...base.request,request_id},fetchImpl});
   assert.equal(result.RETURNED_COUNT,1);
   assert.equal(result.hits[0].id,'actual');
-  assert.equal(result.IDENTITY_LOOKUP_MODE,'LEGACY_KEYWORD_EXACT_VERIFICATION');
+  assert.equal(result.IDENTITY_LOOKUP_MODE,'SCOPED_LEGACY_EXACT_SCAN');
 });
 
 test("raw-confirmed pending hits are usable but never complete index evidence", async()=>{
@@ -296,8 +296,9 @@ test('structured miss automatically checks old unstructured records, retaining p
    return response({hits:[{id:'old',project_id:'P004',message:request_id},{id:'foreign',project_id:'P005',message:request_id}],estimatedTotalHits:2,tgserver_zero:healthyMeta});
  };
  const result=await collectEvidence({...base,request:{...base.request,request_id},fetchImpl});
- assert.equal(requests.length,2);
+ assert.equal(requests.length,3);
  assert.equal(requests[1].query,request_id);
+ assert.equal(requests[2].query,'');
  assert.equal(requests[1].request_id,undefined);
  assert.deepEqual(result.hits.map(h=>h.id),['old']);
  assert.equal(result.COMPLETE,true);
@@ -379,4 +380,23 @@ test("mixed indexed and raw-confirmed pending hits remain usable but partial",as
   assert.equal(result.RETURNED_COUNT,2);
   assert.equal(result.COMPLETE,false);
   assert.equal(result.NEXT_CURSOR,null);
+});
+
+test("structured positive during migration does not hide matching unstructured records",async()=>{
+  const request_id="req_"+"a".repeat(24);
+  const first={id:"new",project_id:"P004",request_ids:[request_id],message:"new "+request_id};
+  const old={id:"old",project_id:"P004",message:"old "+request_id};
+  const requests=[];
+  const fetchImpl=async(url,options={})=>{
+    if(url.endsWith("/health"))return response({status:"ok",search_identity_filters:true,search_numeric_time_filters:false});
+    const req=JSON.parse(options.body);requests.push(req);
+    const hits=req.request_id?[first]:[first,old,{...old,id:"wrong",project_id:"P005"}];
+    return response({hits,estimatedTotalHits:hits.length,tgserver_zero:{...healthyMeta,identity_metadata_ready:false}});
+  };
+  const result=await collectEvidence({...base,request:{...base.request,request_id},fetchImpl});
+  assert.deepEqual(result.hits.map(h=>h.id),["new","old"]);
+  assert.equal(result.COMPLETE,true);
+  assert.equal(requests.length,2);
+  assert.equal(requests[1].query,"");
+  assert.equal(requests[1].request_id,undefined);
 });
