@@ -369,3 +369,14 @@ test("known stored request ID missed by legacy tokenization is retrieved by scop
   assert.deepEqual(result.hits.map(h=>h.id),["actual"]);
   assert.equal(result.COMPLETE,true);
 });
+
+test("mixed indexed and raw-confirmed pending hits remain usable but partial",async()=>{
+  const request_id="req_"+"a".repeat(24);
+  const fetchImpl=async url=>url.endsWith("/health")?response({status:"ok",search_identity_filters:true}):response({
+    hits:[{id:"indexed",project_id:"P004",request_ids:[request_id],telegram_message_id:1},{id:"pending",project_id:"P004",request_ids:[request_id],telegram_message_id:2}],
+    estimatedTotalHits:2,tgserver_zero:{...healthyMeta,result_source:"RAW_CONFIRMED_PENDING_INDEX",pending_lookup_complete:true}});
+  const result=await collectEvidence({...base,request:{...base.request,request_id},fetchImpl});
+  assert.equal(result.RETURNED_COUNT,2);
+  assert.equal(result.COMPLETE,false);
+  assert.equal(result.NEXT_CURSOR,null);
+});
