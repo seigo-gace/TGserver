@@ -190,12 +190,18 @@ export class LogIndexer {
       pendingComplete = pending.complete;
       result = { hits: pending.hits, estimatedTotalHits: pending.hits.length, offset, limit };
     }
-    if (eligiblePendingLookup && !pendingFallback && result.hits.length === 0) {
+    if (eligiblePendingLookup && !pendingFallback) {
       const pending = await this.pending.lookup(doc => this.matchesPending(doc, opts), limit);
       pendingComplete = pending.complete;
       if (pending.hits.length) {
+        // Same request may have several distinct log records, including records
+        // awaiting indexing. Prefer raw-confirmed copies over optimistic hits.
+        const merged = new Map(result.hits.map(hit => [String(hit.id), hit]));
+        for (const hit of pending.hits) merged.set(hit.id, hit);
+        const all = [...merged.values()].sort((a,b) => String(b.timestamp).localeCompare(String(a.timestamp)));
         pendingFallback = true;
-        result = { ...result, hits: pending.hits, estimatedTotalHits: pending.hits.length };
+        pendingComplete = pendingComplete && all.length <= limit && result.hits.length >= (result.estimatedTotalHits ?? result.hits.length);
+        result = { ...result, hits: all.slice(0, limit), estimatedTotalHits: Math.max(result.estimatedTotalHits ?? 0, all.length) };
       }
     }
 
