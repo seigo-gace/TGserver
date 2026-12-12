@@ -46,7 +46,7 @@ export interface LogDocument {
   telegram_message_id?: number;
   /** A batch may span multiple Telegram messages. */
   telegram_message_ids?: number[];
-  telegram_correlation_scope?: "batch";
+  telegram_correlation_scope?: "batch" | "entry";
 }
 
 export type IngestResult =
