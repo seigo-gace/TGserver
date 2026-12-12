@@ -322,6 +322,10 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
   // An exact-field miss does not rule out older documents without those fields.
   const mayFallback = mode === 'search' && typedIdentity && !legacyIdentity && startOffset === 0;
   const mayScopeScan = mode === 'search' && typedIdentity && !scopedIdentity && startOffset === 0;
+  // Request IDs and digests are one-to-many. During legacy migration an exact
+  // hit does not prove that all other matching older documents were indexed.
+  const multiIdentity = Boolean(identities.request_id || identities.sha256);
+  const needsLegacyUnion = multiIdentity && !numericTimeSupported;
 
   if (mode === 'audit_failures' && startOffset !== 0) throw new Error('AUDIT_FAILURE_CURSOR_UNSUPPORTED');
 
@@ -389,6 +393,11 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       allHits.push(hit);
     }
 
+    if (mayScopeScan && needsLegacyUnion && scan.label === 'search' && result.complete && allHits.length > 0 && result.apiMeta?.identity_metadata_ready !== true) {
+      scopedIdentity = true;
+      legacyIdentity = true;
+      scans.push({label:'legacy_scope_scan',query:'',failureOnly:false,postFilter:null});
+    }
     if (mayFallback && scan.label === 'search' && result.complete && allHits.length === 0) {
       legacyIdentity = true;
       scans.push({label:'legacy_after_structured_miss',query:legacyRequest.query,failureOnly:false,postFilter:null});
@@ -397,7 +406,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
     // present. On a completed empty legacy scan, try bounded project candidates
     // without asking Meili to tokenize the identifier, then verify locally.
     if (mayScopeScan && ['legacy_exact_identity','legacy_after_structured_miss'].includes(scan.label) &&
-        result.complete && allHits.length === 0) {
+        result.complete && (allHits.length === 0 || (needsLegacyUnion && result.apiMeta?.identity_metadata_ready !== true))) {
       scopedIdentity = true;
       legacyIdentity = true;
       scans.push({label:'legacy_scope_scan',query:'',failureOnly:false,postFilter:null});
