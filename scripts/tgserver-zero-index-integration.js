@@ -63,6 +63,9 @@ async function main(){
   const wanted={...synthetic[0],message:JSON.stringify({text:event.summary,gace_development_event:event})};
   Object.assign(wanted,searchIdentity(wanted));
   synthetic[0]=wanted;
+  const migrationRequest='req_'+'8'.repeat(24);
+  synthetic[1199]={...synthetic[1199],project_id:'P995',message:'new '+migrationRequest,request_ids:[migrationRequest]};
+  synthetic[1200]={...synthetic[1200],project_id:'P995',message:'old '+migrationRequest};
   // Existing corpus is read-only. Historical docs intentionally retain old schema,
   // so the actual Reader exercises its backwards-compatible lookup.
   await write([...historical,...synthetic]);
@@ -79,7 +82,12 @@ async function main(){
       clientId:'test',clientSecret:'test',fetchImpl});
   }
   const req=await collect('P998',{request_id});
-  assert.equal(req.RETURNED_COUNT,1);assert.equal(req.hits[0].id,wanted.id);assert.equal(req.COMPLETE,true);
+  assert.equal(req.RETURNED_COUNT,1);assert.equal(req.hits[0].id,wanted.id);
+  assert.equal(req.COMPLETE,false);assert.equal(req.SEARCH_COMPLETENESS,'PARTIAL_INDEX_RESULT_CAP');
+  const bothMigration=await collect('P995',{request_id:migrationRequest});
+  assert.deepEqual(new Set(bothMigration.hits.map(h=>h.id)),new Set([synthetic[1199].id,synthetic[1200].id]));
+  assert.equal(bothMigration.COMPLETE,true);
+  console.log('STRUCTURED_AND_LEGACY_DURING_MIGRATION=2/2');
   const ev=await collect('P998',{event_id:event.event_id});
   assert.equal(ev.RETURNED_COUNT,1);assert.equal(ev.hits[0].id,wanted.id);
   assert.equal((await collect('P997',{request_id})).RETURNED_COUNT,0);
