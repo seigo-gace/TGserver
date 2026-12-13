@@ -18,7 +18,9 @@ async function main(){
   const work=fs.mkdtempSync(path.join(os.tmpdir(),'tgzero-isolated-index-'));
   process.chdir(work);
   const client=new MeiliSearch({host:process.env.MEILI_HOST,apiKey:process.env.MEILI_MASTER_KEY});
-  const indexer=new LogIndexer();
+  // Make legacy migration deterministic. The production default still runs its
+  // existing maintenance interval; this test drives each migration batch itself.
+  const indexer=new LogIndexer(false);
   await indexer.init();
   const index=client.index('logs');
   async function write(docs){
