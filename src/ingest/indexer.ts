@@ -170,6 +170,12 @@ export class LogIndexer {
     const filters = this.filters(opts);
     const eligiblePendingLookup = offset === 0 && !query && Boolean(opts.project_id) &&
       Boolean(opts.event_id || opts.hash || opts.request_id || opts.sha256);
+    // Snapshot pending before issuing the index query. A queued document
+    // can otherwise disappear between an index miss and the pending lookup
+    // when its background task succeeds and unlinks the queue file.
+    const before = eligiblePendingLookup
+      ? await this.pending.lookup(doc => this.matchesPending(doc, opts), limit)
+      : {hits: [], complete: true};
     const indexRequest = this.client.index("logs").search(query, {
       filter: filters.length ? filters.join(" AND ") : undefined,
       // Legacy timestamp remains the event-time compatibility alias for new documents,
@@ -183,27 +189,32 @@ export class LogIndexer {
     let result;
     let indexVerified = true;
     let pendingFallback = false;
-    let pendingComplete = true;
+    let pendingComplete = before.complete;
     try { result = await indexRequest; }
     catch (error) {
       if (!eligiblePendingLookup) throw error;
       indexVerified = false;
       const pending = await this.pending.lookup(doc => this.matchesPending(doc, opts), limit);
-      if (!pending.hits.length) throw error;
+      if (!pending.hits.length && !before.hits.length) throw error;
       pendingFallback = true;
-      pendingComplete = pending.complete;
-      result = { hits: pending.hits, estimatedTotalHits: pending.hits.length, offset, limit };
+      pendingComplete = before.complete && pending.complete;
+      const all = [...new Map([...before.hits,...pending.hits].map(hit=>[hit.id,hit])).values()].sort((a,b)=>b.timestamp.localeCompare(a.timestamp));
+      pendingComplete = pendingComplete && all.length <= limit;
+      result = { hits: all.slice(0,limit), estimatedTotalHits: all.length, offset, limit };
     }
     if (eligiblePendingLookup && !pendingFallback) {
       const pending = await this.pending.lookup(doc => this.matchesPending(doc, opts), limit);
-      pendingComplete = pending.complete;
-      if (pending.hits.length) {
+      pendingComplete = before.complete && pending.complete;
+      if (pending.hits.length || before.hits.length) {
         // Same request may have several distinct log records, including records
         // awaiting indexing. Prefer raw-confirmed copies over optimistic hits.
         const merged = new Map(result.hits.map(hit => [String(hit.id), hit]));
-        for (const hit of pending.hits) merged.set(hit.id, hit);
+        for (const hit of [...before.hits,...pending.hits]) {
+          const indexed=merged.get(hit.id);
+          if (!indexed?.telegram_message_ids?.length) { merged.set(hit.id,hit); }
+        }
         const all = [...merged.values()].sort((a,b) => String(b.timestamp).localeCompare(String(a.timestamp)));
-        pendingFallback = true;
+        pendingFallback = [...before.hits,...pending.hits].some(hit => !result.hits.some(indexed => indexed.id === hit.id && Array.isArray(indexed.telegram_message_ids) && indexed.telegram_message_ids.length > 0));
         pendingComplete = pendingComplete && all.length <= limit && result.hits.length >= (result.estimatedTotalHits ?? result.hits.length);
         result = { ...result, hits: all.slice(0, limit), estimatedTotalHits: Math.max(result.estimatedTotalHits ?? 0, all.length) };
       }
