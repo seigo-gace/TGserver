@@ -9,6 +9,7 @@ import { assertIndexTaskSucceeded, indexSearchMetadata, meiliErrorCode } from ".
 import { PendingIndexQueue } from "./pending-index";
 
 export class LogIndexer {
+  constructor(private readonly automaticMetadataMaintenance = true) {}
   private indexMaxTotalHits: number | null = null;
   private metadataReady = false;
   private migrationWork?: Promise<number>;
@@ -64,7 +65,7 @@ export class LogIndexer {
     void this.pending.drain();
     const maintain = () => {
       void this.pending.drain();
-      if (!this.metadataReady) void this.migrateLegacyMetadataBatch().catch(() =>
+      if (this.automaticMetadataMaintenance && !this.metadataReady) void this.migrateLegacyMetadataBatch().catch(() =>
         console.warn("[indexer] legacy metadata recovery pending; no full coverage claimed"));
     };
     maintain();
