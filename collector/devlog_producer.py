@@ -39,7 +39,7 @@ SEVERITIES = frozenset(("error", "warn", "info", "debug", "trace"))
 ALLOWED_TOP_LEVEL = frozenset((
     "schema", "event_id", "occurred_at", "source_surface", "session_id", "sequence", "project", "log_domain",
     "event_type", "severity", "summary", "outcome", "privacy", "parent_event_id", "source_instance", "task_issue",
-    "branch", "commit_sha", "pr_number", "workflow_run_id", "artifact_id", "environment", "evidence", "policy",
+    "branch", "commit_sha", "pr_number", "workflow_run_id", "artifact_id", "environment", "evidence", "policy", "request_id",
 ))
 
 SENSITIVE_KEY = re.compile(r"authorization|cookie|password|passwd|secret|token|api[_-]?key|private[_-]?key|credential", re.I)
@@ -134,6 +134,8 @@ def validate_event(event):
     privacy = event.get("privacy")
     if not isinstance(privacy, dict) or set(privacy) != {"redacted"} or not isinstance(privacy.get("redacted"), bool):
         raise ValueError("INVALID_PRIVACY")
+    if "request_id" in event and (not isinstance(event["request_id"], str) or not re.fullmatch(r"req_[a-f0-9]{24}", event["request_id"])):
+        raise ValueError("INVALID_REQUEST_ID")
     parent = event.get("parent_event_id")
     if parent is not None and (not isinstance(parent, str) or not EVENT_ID.fullmatch(parent)):
         raise ValueError("INVALID_PARENT_EVENT_ID")
@@ -146,6 +148,68 @@ def validate_event(event):
     if compute_event_id(event) != event_id:
         raise ValueError("EVENT_ID_MISMATCH")
     return event
+
+
+def host_receipt_event(comment_body, receipt_url):
+    """Convert an already-published metadata-only owner receipt into an event.
+    The caller must obtain the comment from the registered source authority.
+    This function never retrieves protected output or executes a Host request.
+    """
+    if not isinstance(receipt_url, str) or not re.fullmatch(
+        r"https://github\.com/G-ACE-inc/server-core/issues/[1-9]\d*#issuecomment-[1-9]\d*", receipt_url
+    ):
+        raise ValueError("INVALID_HOST_RECEIPT_URL")
+    if not isinstance(comment_body, str) or len(comment_body.encode("utf-8")) > 65536:
+        raise ValueError("INVALID_HOST_RECEIPT_BODY")
+    match = re.fullmatch(
+        r"<!-- GACE_BOUNDED_HOST_RESULT request_id=(req_[a-f0-9]{24}) -->\n"
+        r"\[GACE_BOUNDED_HOST_RESULT\] request_id=\1\n(?P<header>.*?)\n\n"
+        r"\x60\x60\x60json\n(?P<json>.*?)\n\x60\x60\x60\s*", comment_body, re.S
+    )
+    if not match:
+        raise ValueError("INVALID_HOST_RECEIPT_MARKER")
+    request_id = match.group(1)
+    record = json.loads(match.group("json"))
+    if not isinstance(record, dict) or record.get("request_id") != request_id:
+        raise ValueError("HOST_RECEIPT_REQUEST_MISMATCH")
+    state, exit_code = record.get("state"), record.get("exit_code")
+    if state not in ("PASS", "FAIL") or type(exit_code) is not int or (state == "PASS") != (exit_code == 0):
+        raise ValueError("INVALID_HOST_RECEIPT_STATE")
+    headers = match.group("header").splitlines()
+    for line in (
+        "SERVERCORE_BOUNDED_HOST_REQUEST_ID=" + request_id,
+        "SERVERCORE_BOUNDED_HOST_STATE=" + state,
+        "SERVERCORE_BOUNDED_HOST_EXIT_CODE=" + str(exit_code),
+    ):
+        if headers.count(line) != 1:
+            raise ValueError("HOST_RECEIPT_HEADER_MISMATCH")
+    if any(record.get(stream) != "" for stream in ("stdout", "stderr")):
+        raise ValueError("HOST_RECEIPT_NOT_METADATA_ONLY")
+    summary = [
+        "Observed published Host result receipt; not original Telegram history or command replay.",
+        "request_id=" + request_id, "source_state=" + state, "exit_code=" + str(exit_code),
+    ]
+    for stream in ("stdout", "stderr"):
+        has_source = stream + "_source_bytes" in record or stream + "_source_sha256" in record
+        prefix = stream + ("_source" if has_source else "")
+        size, digest = record.get(prefix + "_bytes"), record.get(prefix + "_sha256")
+        if size is None and digest is None:
+            summary.append(stream + "_evidence=UNKNOWN")
+        elif type(size) is int and size >= 0 and isinstance(digest, str) and EVENT_ID.fullmatch(digest):
+            summary += [prefix + "_bytes=" + str(size), prefix + "_sha256=" + digest]
+        else:
+            raise ValueError("INVALID_HOST_RECEIPT_STREAM_METADATA")
+    event = {
+        "schema": SCHEMA, "occurred_at": record.get("recorded_at"),
+        "source_surface": "runtime", "session_id": "host-result-receipt:" + request_id,
+        "sequence": 1, "project": {"repository": "G-ACE-inc/server-core", "stream": "default"},
+        "log_domain": "development", "event_type": "FOUND",
+        "severity": "info" if state == "PASS" else "error", "summary": "; ".join(summary),
+        "outcome": "OBSERVED", "privacy": {"redacted": True}, "request_id": request_id,
+        "environment": "host-result-receipt", "evidence": [receipt_url],
+    }
+    event["event_id"] = compute_event_id(event)
+    return validate_event(event)
 
 
 def open_outbox(path: Path):
@@ -296,17 +360,24 @@ def run():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--outbox", type=Path, required=True)
-    parser.add_argument("--input", type=Path, help="canonical JSON event; omit to retry only")
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--input", type=Path, help="canonical JSON event; omit to retry only")
+    inputs.add_argument("--host-receipt", type=Path, help="metadata-only comment retrieved by authorized owner")
+    parser.add_argument("--host-receipt-url", help="original server-core result comment URL")
     parser.add_argument("--enqueue-only", action="store_true")
     parser.add_argument("--receipt-meta", type=Path, help="existing private relay metadata file for this input")
     args = parser.parse_args()
-    if args.receipt_meta and (not args.input or args.enqueue_only):
-        parser.error("--receipt-meta requires a flushed --input event")
+    if bool(args.host_receipt) != bool(args.host_receipt_url):
+        parser.error("--host-receipt and --host-receipt-url are required together")
+    if args.receipt_meta and (not (args.input or args.host_receipt) or args.enqueue_only):
+        parser.error("--receipt-meta requires a flushed input event")
     database = open_outbox(args.outbox)
     try:
         identity = None
         if args.input:
             identity = enqueue(database, json.loads(args.input.read_text(encoding="utf-8")))
+        if args.host_receipt:
+            identity = enqueue(database, host_receipt_event(args.host_receipt.read_text(encoding="utf-8"), args.host_receipt_url))
         if not args.enqueue_only:
             count = flush(
                 database,

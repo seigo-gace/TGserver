@@ -3,6 +3,10 @@ export const SEARCH_OFFSET_MAX = 100_000;
 
 export interface LogSearchOptions {
   project_id?: string;
+  event_id?: string;
+  hash?: string;
+  sha256?: string;
+  request_id?: string;
   severity?: string;
   from?: string;
   to?: string;

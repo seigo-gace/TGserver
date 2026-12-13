@@ -1,6 +1,7 @@
 import type { IngestResult, LogDocument } from "../types";
 import { sanitize } from "./sanitizer";
 import { computeHash } from "./hash";
+import { searchIdentity } from "./search-identity";
 import type { ReceiptStore } from "./receipts";
 import { classify, containsAuditFailure } from "./classifier";
 import { RouterError } from "./router";
@@ -27,10 +28,10 @@ export class IngestPipeline {
     if (!selfLog) queueMicrotask(() => this.selfLog.info("runtime_started"));
 
     // Telegram flush succeeds before raw-authority receipt is marked.
-    this.batcher.onFlushed = async (entries, telegramMessageIds) => {
+    this.batcher.onFlushed = async (entries, telegramMessageIds, entryMessageIds) => {
+      await this.indexer.attachTelegramCorrelation(entries, telegramMessageIds, entryMessageIds).catch(() =>
+        console.warn("[indexer] raw saved but index persistence failed; recovery not confirmed"));
       for (const e of entries) this.receipts.markSeen(computeHash(e));
-      await this.indexer.attachTelegramCorrelation(entries, telegramMessageIds).catch((err) =>
-        console.warn(`[indexer] telegram correlation update failed (recoverable): ${err}`));
     };
   }
 
@@ -57,8 +58,11 @@ export class IngestPipeline {
       ingested_at: entry.ingested_at,
       audit_failure: containsAuditFailure(entry.message),
       hash,
+      ...searchIdentity(entry),
     };
-    await this.indexer.add(doc).catch((err) => {
+    // Canonical events require Telegram-first evidence. The confirmed flush queues their index write.
+    // Legacy callers retain the existing non-blocking delivery and early index behavior.
+    if (!options.requireRawDelivery) await this.indexer.add(doc).catch((err) => {
       console.warn(`[indexer] failed (recoverable): ${err}`);
       if (!selfEntry) this.selfLog.warn("indexer_failed", { sourceProjectId: entry.project_id });
     });

@@ -10,7 +10,7 @@ const TRUSTED_COMMENT_ACTORS = new Set(['seigo-gace','chatgpt-codex-connector[bo
 const ALLOWED_KEYS = new Set([
   'kind','occurred_at','session_id','sequence','repo','stream','event_type','severity',
   'summary','outcome','evidence','privacy','source_instance','task_issue','branch',
-  'commit_sha','pr_number','workflow_run_id','artifact_id','environment','policy',
+  'commit_sha','pr_number','workflow_run_id','artifact_id','environment','policy','request_id',
 ]);
 const PRIVACY_KEYS = new Set(['redacted','contains_internal_reasoning']);
 const EVENT_TYPES = new Set([
@@ -71,6 +71,7 @@ function parseComment(event, projectMap) {
   if (!SEVERITIES.has(raw.severity)) fail('INVALID_SEVERITY');
   safeString(raw.summary,'INVALID_SUMMARY',4000);
   if (!OUTCOMES.has(raw.outcome)) fail('INVALID_OUTCOME');
+  if (raw.request_id !== undefined && (typeof raw.request_id !== 'string' || !/^req_[a-f0-9]{24}$/.test(raw.request_id))) fail('INVALID_REQUEST_ID');
   const evidence = raw.evidence === undefined ? [] : raw.evidence;
   if (!Array.isArray(evidence) || evidence.length > 20) fail('INVALID_EVIDENCE');
   for (const item of evidence) safeString(item,'INVALID_EVIDENCE_ITEM',2048);
@@ -94,7 +95,7 @@ function parseComment(event, projectMap) {
     outcome: raw.outcome,
     privacy: { redacted: true },
   };
-  for (const key of ['source_instance','task_issue','branch','commit_sha','pr_number','workflow_run_id','artifact_id','environment','policy']) {
+  for (const key of ['source_instance','task_issue','branch','commit_sha','pr_number','workflow_run_id','artifact_id','environment','policy','request_id']) {
     if (raw[key] !== undefined) canonical[key] = raw[key];
   }
   if (evidence.length) canonical.evidence = evidence;
@@ -115,6 +116,7 @@ function requestMode(mapPath,eventPath,outputPath,metaPath) {
     sequence:canonical.sequence,
     event_type:canonical.event_type,
     outcome:canonical.outcome,
+    ...(canonical.request_id ? {request_id:canonical.request_id} : {}),
   },null,2) + '\n');
   console.log('DEVLOG_EVENT_ID=' + canonical.event_id);
   console.log('DEVLOG_REPOSITORY=' + canonical.project.repository);

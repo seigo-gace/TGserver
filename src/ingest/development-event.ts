@@ -25,7 +25,7 @@ const SEVERITIES = ["error", "warn", "info", "debug", "trace"] as const satisfie
 const ALLOWED_TOP_LEVEL = new Set([
   "schema", "event_id", "occurred_at", "source_surface", "session_id", "sequence", "project", "log_domain",
   "event_type", "severity", "summary", "outcome", "privacy", "parent_event_id", "source_instance", "task_issue",
-  "branch", "commit_sha", "pr_number", "workflow_run_id", "artifact_id", "environment", "evidence", "policy",
+  "branch", "commit_sha", "pr_number", "workflow_run_id", "artifact_id", "environment", "evidence", "policy", "request_id",
 ]);
 
 export interface CanonicalDevelopmentEvent {
@@ -43,6 +43,7 @@ export interface CanonicalDevelopmentEvent {
   outcome: typeof OUTCOMES[number];
   privacy: { redacted: boolean };
   parent_event_id?: string;
+  request_id?: string;
   source_instance?: unknown;
   task_issue?: unknown;
   branch?: unknown;
@@ -167,6 +168,9 @@ export function validateDevelopmentEvent(raw: unknown): CanonicalDevelopmentEven
   assertOnlyKeys(privacy, new Set(["redacted"]), "UNKNOWN_PRIVACY_FIELD");
   if (typeof privacy.redacted !== "boolean") fail("INVALID_PRIVACY_REDACTED");
 
+  if (root.request_id !== undefined && (typeof root.request_id !== "string" || !/^req_[a-f0-9]{24}$/.test(root.request_id))) {
+    fail("INVALID_REQUEST_ID");
+  }
   if (root.parent_event_id !== undefined && (typeof root.parent_event_id !== "string" || !EVENT_ID.test(root.parent_event_id))) {
     fail("INVALID_PARENT_EVENT_ID");
   }

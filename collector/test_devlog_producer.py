@@ -77,6 +77,61 @@ class ProducerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "INVALID_PROJECT"):
             p.validate_event({**value, "project": {**value["project"], "project_id": "P001"}})
 
+    def test_request_identity_survives_gateway_envelope(self):
+        request_id = "req_" + "a" * 24
+        value = event(request_id=request_id)
+        self.assertEqual(p.build_gateway_request(p.redact(value), "test-source")["data"]["request_id"], request_id)
+        with self.assertRaisesRegex(ValueError, "INVALID_REQUEST_ID"):
+            p.validate_event(event(request_id="invalid"))
+
+    def test_host_result_receipt_conversion_and_idempotent_outbox(self):
+        # Metadata from the two real T22 source receipts; stdout/stderr remain empty.
+        records = [
+            ("req_83c26a47e27b31655d5460f9", "2026-12-10T10:41:14Z", 104,
+             "800389cd532a876d399ce45db673e585d4bef27d430e87c681fffce3e4dc2e6b", "7583275944"),
+            ("req_007204837e87dece01d880ed", "2026-12-10T19:06:45Z", 356,
+             "18916f2fa153a96faf5cbb8403c2f5783efbc69e858cb75def831c22317ec4a2", "7597277784"),
+        ]
+        def comment(record):
+            req = record["request_id"]
+            return "\n".join([
+                f"<!-- GACE_BOUNDED_HOST_RESULT request_id={req} -->",
+                f"[GACE_BOUNDED_HOST_RESULT] request_id={req}",
+                f"SERVERCORE_BOUNDED_HOST_REQUEST_ID={req}",
+                "SERVERCORE_BOUNDED_HOST_COMMAND=host.command",
+                f"SERVERCORE_BOUNDED_HOST_STATE={record['state']}",
+                f"SERVERCORE_BOUNDED_HOST_EXIT_CODE={record['exit_code']}",
+                "", chr(96)*3+"json", json.dumps(record), chr(96)*3])
+        with tempfile.TemporaryDirectory() as tmp:
+            db = p.open_outbox(pathlib.Path(tmp) / "outbox.sqlite")
+            try:
+                event_ids = []
+                for req, recorded, size, digest, cid in records:
+                    record = {"request_id": req, "recorded_at": recorded, "state": "PASS", "exit_code": 0,
+                              "stdout": "", "stderr": "", "stdout_source_bytes": size, "stdout_source_sha256": digest,
+                              "stderr_bytes": 0, "stderr_sha256": hashlib.sha256(b"").hexdigest(),
+                              "ignored": "NEVER_COPY_EXTRA_SOURCE_FIELDS"}
+                    url = "https://github.com/G-ACE-inc/server-core/issues/446#issuecomment-"+cid
+                    converted = p.host_receipt_event(comment(record), url)
+                    self.assertEqual(converted["request_id"], req)
+                    self.assertEqual(converted["occurred_at"], recorded)
+                    self.assertEqual(converted["outcome"], "OBSERVED")
+                    self.assertIn(digest, converted["summary"])
+                    self.assertEqual(converted["evidence"], [url])
+                    self.assertNotIn("NEVER_COPY_EXTRA_SOURCE_FIELDS", json.dumps(converted))
+                    self.assertEqual(p.enqueue(db, converted), p.enqueue(db, p.host_receipt_event(comment(record), url)))
+                    event_ids.append(converted["event_id"])
+                    with self.assertRaisesRegex(ValueError, "HOST_RECEIPT_NOT_METADATA_ONLY"):
+                        p.host_receipt_event(comment({**record,"stdout":"protected text"}), url)
+                    with self.assertRaisesRegex(ValueError, "INVALID_HOST_RECEIPT_URL"):
+                        p.host_receipt_event(comment(record), "https://github.com/other/repo/issues/1#issuecomment-1")
+                    with self.assertRaisesRegex(ValueError, "HOST_RECEIPT_REQUEST_MISMATCH"):
+                        p.host_receipt_event(comment(record).replace('"request_id": "'+req+'"', '"request_id": "req_'+'f'*24+'"'), url)
+                self.assertEqual(len(set(event_ids)), 2)
+                self.assertEqual(db.execute("SELECT count(*) FROM devlog_outbox").fetchone()[0],2)
+            finally:
+                db.close()
+
     def test_redaction_happens_before_durable_outbox(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = p.open_outbox(pathlib.Path(tmp) / "outbox.sqlite")

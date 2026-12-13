@@ -130,7 +130,7 @@ Telegramに永続保存、Meilisearchで全文検索する。
 ### 5-2 Telegram表示と4096字分割（→ KB-0007）
 1. messageがJSONの場合、トップレベル `text` の文字列だけを抽出する。
 2. 既存 `TGS|...` prefixがある場合は除去してからJSONをparseする。
-3. Telegramへprefix、JSON metadata、chunk headerを送らない。
+3. Masterの2026-12-11検索改善指示により、Telegram表示には既存可読本文の前に `TGS-LOG` / `TGS-REQUEST` / `TGS-EVENT` の検索用識別行を付ける。project・severity・log_hash・occurred_at・ingested_at、および実在する場合のみrequest_ids・event_idを保持する。旧 `TGS|...` prefix、全JSON metadata、chunk headerは引き続き送らない。
 4. 4096字を超える場合は改行境界、無ければ強制切断する。
 5. Meili、backfill、backup、checkpointではmessageの生JSON全体を維持する。
 
@@ -321,7 +321,7 @@ IngestResult:
 - CollectorはSQLite checkpointで送達済みeventを管理し、停止・通信断後に未送達分を再送する。
 - Codex session JSONLとclient inbox JSONLは、VPSのbackup領域へ原文複製する。
 - Telegram / Meiliへ送るデータではToken、Authorization、password、秘密鍵を自動マスクする。
-- Telegram表示は `text` の値だけとし、schemaやraw_event等のmetadataを表示しない。Meiliには構造化生JSON全体を保持する。
+- Telegram表示は検索用識別行と `text` の値とし、schemaやraw_event等の全metadataを表示しない。Meiliには構造化生JSON全体を保持する。
 - VPS上のCodex sessionは直接監視する。VS Code / Cursorのローカル会話は各クライアント側Collectorから共通inboxへ転送する。
 
 ---

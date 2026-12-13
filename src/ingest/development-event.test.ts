@@ -262,3 +262,37 @@ test("registry mismatch fails closed and rejected legacy ingest releases the cla
   await expectCode(() => rejected.ingest(event), "LEGACY_INGEST_REJECTED");
   assert.equal(seen.length, 2);
 });
+
+test("observed Host request identity survives Canonical ingress; malformed identity rejected", async () => {
+  const seen: unknown[] = [];
+  const ingress = new DevelopmentEventIngress(pipeline(seen), new FakeRedis(), projectMap, () => true, 86400000);
+  const request_id = "req_" + "a".repeat(24);
+  const event = makeEvent({request_id});
+  await ingress.ingest(event);
+  assert.equal(JSON.parse((seen[0] as {message:string}).message).gace_development_event.request_id, request_id);
+  await expectCode(() => ingress.ingest(makeEvent({sequence:2, request_id:"not-an-id"})), "INVALID_REQUEST_ID");
+});
+
+test("canonical delivery does not expose an index-only event before raw confirmation", async () => {
+  let indexCalls = 0;
+  let resolveDelivery!: () => void;
+  const delivery = new Promise<void>(resolve => { resolveDelivery=resolve; });
+  const batcher={onFlushed:async(_entries:unknown[],_ids:number[])=>{},add:()=>delivery};
+  const receipts={isDuplicate:()=>false,markSeen:()=>{}};
+  const indexer={add:async()=>{indexCalls++;},attachTelegramCorrelation:async()=>{indexCalls++;}};
+  const router={resolve:()=>({chatId:"1",topicId:1,topicName:"P004_info"})};
+  const selfLog={info:()=>{},warn:()=>{},error:()=>{}};
+  const p=new IngestPipeline(receipts as never,router as never,batcher as never,indexer as never,selfLog as never);
+  const raw={project_id:"P004",severity:"info",message:"canonical confirmed log",event_timestamp:"2026-12-11T12:00:00Z"};
+  const result=p.ingest(raw,{requireRawDelivery:true});
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.equal(indexCalls,0);
+  const s = await import("./sanitizer");
+  const entry=s.sanitize(raw);
+  assert.equal(entry.ok,true);
+  if(!entry.ok)throw Error("invalid test input");
+  await batcher.onFlushed([entry.entry],[123]);
+  resolveDelivery();
+  assert.equal((await result).status,"accepted");
+  assert.equal(indexCalls,1);
+});

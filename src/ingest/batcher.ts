@@ -2,6 +2,7 @@ import { LogEntry, RoutingDestination } from "../types";
 import { TelegramRateLimiter } from "../telegram/ratelimiter";
 import { sendToTopic } from "../telegram/client";
 import { config } from "../config";
+import { telegramSearchMarker } from "./search-identity";
 
 interface PendingEntry {
   entry: LogEntry;
@@ -44,15 +45,17 @@ export function extractTelegramText(message: string): string {
   return payload;
 }
 
-function telegramLine(entry: LogEntry): string {
-  return extractTelegramText(entry.message);
+export function telegramLine(entry: LogEntry): string {
+  const text = extractTelegramText(entry.message);
+  const marker = telegramSearchMarker(entry);
+  return marker ? marker + "\n" + text : text;
 }
 
 export class LogBatcher {
   private buffers = new Map<string, Buffer>();
   private flushChains = new Map<string, Promise<void>>();
   // Telegram flush成功時に呼ばれる。messageIdsはこのbatchを保存したraw Telegram message群。
-  onFlushed: (entries: LogEntry[], messageIds: number[]) => void | Promise<void> = () => {};
+  onFlushed: (entries: LogEntry[], messageIds: number[], entryMessageIds?: ReadonlyMap<LogEntry, number[]>) => void | Promise<void> = () => {};
 
   constructor(
     private rl: TelegramRateLimiter,
@@ -107,7 +110,7 @@ export class LogBatcher {
     const chunks: string[] = [];
     let rest = blob;
     while (rest.length > max) {
-      let cut = rest.lastIndexOf("\n", max);
+      let cut = rest.lastIndexOf("\n", max - 1);
       if (cut > 0) cut += 1;
       if (cut <= 0) cut = max;
       if (/^[\uD800-\uDBFF]$/.test(rest.charAt(cut - 1))) cut -= 1;
@@ -134,15 +137,35 @@ export class LogBatcher {
 
   private async flushBuffer(buf: Buffer): Promise<void> {
     const entries = buf.entries.map(({ entry }) => entry);
-    const blob = entries.map(telegramLine).join("\n");
+    const rendered = entries.map(telegramLine);
+    const blob = rendered.join("\n");
+    let start = 0;
+    const ranges = rendered.map((text, i) => {
+      const range = {entry: entries[i], start, end: start + text.length};
+      start = range.end + 1;
+      return range;
+    });
     const messageIds: number[] = [];
+    const entryMessageIds = new Map<LogEntry, number[]>();
+    let chunkStart = 0;
 
     try {
       for (const chunk of this.splitChunks(blob)) {
         const messageId = await this.rl.wrap(() => this.sender(buf.dest.chatId, buf.dest.topicId, chunk));
-        if (Number.isSafeInteger(messageId) && messageId > 0) messageIds.push(messageId);
+        if (!Number.isSafeInteger(messageId) || messageId <= 0) throw new Error("TELEGRAM_MESSAGE_ID_INVALID");
+        messageIds.push(messageId);
+        const chunkEnd = chunkStart + chunk.length;
+        for (const range of ranges) {
+          if (range.start < chunkEnd && range.end > chunkStart) {
+            const ids = entryMessageIds.get(range.entry) ?? [];
+            ids.push(messageId);
+            entryMessageIds.set(range.entry, ids);
+          }
+        }
+        chunkStart = chunkEnd;
       }
-      await this.onFlushed(entries, messageIds);
+      if (entries.some(entry => !entryMessageIds.get(entry)?.length)) throw new Error("TELEGRAM_ENTRY_CORRELATION_MISSING");
+      await this.onFlushed(entries, messageIds, entryMessageIds);
       buf.entries.forEach(({ resolve }) => resolve());
     } catch (error) {
       buf.entries.forEach(({ reject }) => reject(error));

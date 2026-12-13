@@ -122,3 +122,10 @@ test('passes optional observable execution metadata without adding unknown canon
   assert.equal(result.pr_number,52);
   assert.deepEqual(result.source_instance,{client:'chatgpt-app'});
 });
+
+test('relay preserves only a valid observed request identity', () => {
+  const request_id = 'req_' + 'a'.repeat(24);
+  const result = parseComment(githubEvent(payload({request_id})),projectMap);
+  assert.equal(result.request_id,request_id);
+  assert.throws(()=>parseComment(githubEvent(payload({request_id:'invalid'})),projectMap),/INVALID_REQUEST_ID/);
+});

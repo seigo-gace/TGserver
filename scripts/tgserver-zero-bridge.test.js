@@ -144,3 +144,33 @@ test('inverted date ranges fail clearly instead of returning false zero across p
   request.from='2026-10-08T17:00:00Z';
   assert.doesNotThrow(()=>parseIssueRequest(JSON.stringify(request),projectMap));
 });
+
+test('accepts exact identity filters while maintaining project scoping', () => {
+  const base = { kind:'tgserver-zero-search', repo:'seigo-gace/TGserver' };
+  const event_id = 'a'.repeat(64);
+  const request_id = 'req_' + 'b'.repeat(24);
+  assert.deepEqual(parseIssueRequest(JSON.stringify({...base,event_id,request_id}),projectMap).search,
+    {query:'',project_id:'P001',event_id,request_id});
+  assert.throws(() => parseIssueRequest(JSON.stringify({...base,event_id:'x" OR project_id=P002'}),projectMap), /INVALID_SEARCH_IDENTITY/);
+});
+
+test('existing bare request and event ID queries use exact lookup automatically',()=>{
+ const base={kind:'tgserver-zero-search',repo:'seigo-gace/TGserver'};
+ const id='req_'+'a'.repeat(24);
+ assert.deepEqual(parseIssueRequest(JSON.stringify({...base,query:id}),projectMap).search,{query:'',project_id:'P001',request_id:id});
+ assert.equal(parseIssueRequest(JSON.stringify({...base,query:id,cursor:'v1:legacy:100'}),projectMap).meta.legacy_identity_cursor,true);
+ assert.throws(()=>parseIssueRequest(JSON.stringify({...base,query:'ordinary',cursor:'v1:legacy:100'}),projectMap),/INVALID_LEGACY_CURSOR/);
+});
+
+test("bare 64-hex search is a digest lookup while explicit canonical event_id remains strict",()=>{
+ const base={kind:"tgserver-zero-search",repo:"seigo-gace/TGserver"};
+ const sha256="A".repeat(64);
+ assert.deepEqual(parseIssueRequest(JSON.stringify({...base,query:sha256}),projectMap).search,{query:"",project_id:"P001",sha256:sha256.toLowerCase()});
+ assert.deepEqual(parseIssueRequest(JSON.stringify({...base,event_id:sha256.toLowerCase()}),projectMap).search,{query:"",project_id:"P001",event_id:sha256.toLowerCase()});
+});
+
+test("scope fallback cursor stays bound to exact identity and cannot become generic scan",()=>{
+ const base={kind:"tgserver-zero-search",repo:"seigo-gace/TGserver",query:"req_"+"a".repeat(24)};
+ assert.equal(parseIssueRequest(JSON.stringify({...base,cursor:"v1:scope:100"}),projectMap).meta.scope_identity_cursor,true);
+ assert.throws(()=>parseIssueRequest(JSON.stringify({...base,query:"ordinary",cursor:"v1:scope:100"}),projectMap),/INVALID_LEGACY_CURSOR/);
+});

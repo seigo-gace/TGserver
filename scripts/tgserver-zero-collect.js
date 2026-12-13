@@ -22,6 +22,17 @@ function nextCursor(offset) {
   return Number.isSafeInteger(offset) && offset >= 0 ? `v1:${offset}` : null;
 }
 
+// The engine may drop words / use typo tolerance. Verify each requested term
+// against returned content and identifiers before treating a candidate as a hit.
+function matchesQuery(hit, query) {
+  const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase();
+  const terms = normalize(query).trim().split(/\s+/u).filter(Boolean);
+  if (!terms.length) return true;
+  const fields = [hit.message, hit.id, hit.hash, hit.event_id, hit.project_id, hit.severity,
+    ...(Array.isArray(hit.request_ids) ? hit.request_ids : []), ...(Array.isArray(hit.sha256s) ? hit.sha256s : [])].map(normalize);
+  return terms.every(term => fields.some(field => field.includes(term)));
+}
+
 function hitKey(hit, fallback) {
   return typeof hit?.id === 'string' && hit.id ? hit.id : fallback;
 }
@@ -107,6 +118,7 @@ async function collectOneScan({
   let stopReason = null;
   let apiMeta = null;
   let reachedNaturalEnd = false;
+  let indexResultCap = null;
 
   while (pages < remainingPages && hits.length < remainingRecords) {
     const request = {
@@ -142,7 +154,13 @@ async function collectOneScan({
       stopReason = 'UPSTREAM_SEARCH_RESPONSE_INVALID';
       break;
     }
+    const pendingSource = body.tgserver_zero?.result_source === "RAW_CONFIRMED_PENDING_INDEX";
+    const pendingIncomplete = body.tgserver_zero?.pending_lookup_complete === false;
     const pageHits = body.hits;
+    // Meili v1.7's default maxTotalHits is 1000; old runtimes do not expose it.
+    // Never interpret reaching an unknown/capped window as exhaustion of the corpus.
+    const configuredCap = body.tgserver_zero?.index_max_total_hits;
+    indexResultCap = Number.isSafeInteger(configuredCap) && configuredCap > 0 ? configuredCap : 1000;
     const estimated = Number.isSafeInteger(body?.estimatedTotalHits) && body.estimatedTotalHits >= 0
       ? body.estimatedTotalHits
       : null;
@@ -182,9 +200,17 @@ async function collectOneScan({
     }
 
     pages += 1;
+    if (pendingSource || pendingIncomplete) {
+      stopReason = pendingSource ? "RAW_CONFIRMED_PENDING_INDEX" : "PENDING_LOOKUP_INCOMPLETE";
+      break;
+    }
     if (stopReason) break;
 
     const nextOffset = offset + pageHits.length;
+    if (nextOffset >= indexResultCap || (offset >= indexResultCap && pageHits.length === 0)) {
+      stopReason = 'INDEX_RESULT_CAP';
+      break;
+    }
     const pageComplete = pageHits.length < PAGE_SIZE
       || (estimated !== null && nextOffset >= estimated);
     if (pageComplete) {
@@ -214,7 +240,8 @@ async function collectOneScan({
     indexChanged,
     duplicateShift,
     stopReason,
-    nextOffset: complete ? null : consumedEnd,
+    nextOffset: complete || stopReason === 'INDEX_RESULT_CAP' ? null : consumedEnd,
+    indexResultCap,
     apiMeta,
   };
 }
@@ -237,6 +264,34 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
   const health = await requestJson(`${normalizedBase}/health`, { method: 'GET', headers }, fetchImpl);
 
   const mode = meta.mode || 'search';
+  const identityKeys = ['event_id', 'hash', 'request_id', 'sha256'];
+  const identities = Object.fromEntries(identityKeys.filter(k => typeof request[k] === 'string').map(k => [k, request[k]]));
+  const typedIdentity = Object.keys(identities).length > 0;
+  const structuredSupported = health.body?.search_identity_filters === true;
+  const numericTimeSupported = health.body?.search_numeric_time_filters === true;
+  // Older runtimes silently ignore unknown fields; use their keyword route, then verify the identity locally.
+  let scopedIdentity = typedIdentity && meta.scope_identity_cursor === true;
+  let legacyIdentity = typedIdentity && (!structuredSupported || meta.legacy_identity_cursor === true || scopedIdentity);
+  const searchRequest = {...request};
+  const legacyRequest = {...request};
+  for (const key of identityKeys) delete legacyRequest[key];
+  legacyRequest.query = [request.query || '', Object.values(identities)[0]].filter(Boolean).join(' ');
+  if (legacyIdentity) {
+    for (const key of identityKeys) delete searchRequest[key];
+    searchRequest.query = scopedIdentity ? '' : legacyRequest.query;
+  }
+  const matchesIdentity = (hit) => Object.entries(identities).every(([key,value]) => {
+    if (key === 'hash') return hit.hash === value || hit.id === value;
+    if (key === 'sha256') return (Array.isArray(hit.sha256s) && hit.sha256s.includes(value)) ||
+      hit.event_id === value || (typeof hit.message === 'string' && (hit.message.match(/\b[a-fA-F0-9]{64}\b/g) || []).some(x=>x.toLowerCase()===value));
+    if (key === 'event_id') {
+      if (hit.event_id === value) return true;
+      try { if (JSON.parse(hit.message)?.gace_development_event?.event_id === value) return true; } catch { /* legacy non-JSON */ }
+      return false;
+    }
+    if (Array.isArray(hit.request_ids) && hit.request_ids.includes(value)) return true;
+    return typeof hit.message === 'string' && (hit.message.match(/\breq_[a-f0-9]{24}\b/g) || []).includes(value);
+  });
   const startOffset = Number.isSafeInteger(meta.start_offset) ? meta.start_offset : 0;
   // Legacy Meilisearch v1.7 indexes ISO timestamps as strings. Its range
   // filtering is unsupported: sending from/to caused real upstream HTTP 502.
@@ -255,15 +310,22 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
 
   const scans = mode === 'audit_failures'
     ? [
-        { label: 'indexed_failure_flag', query: request.query || '', failureOnly: true, postFilter: null },
+        { label: 'indexed_failure_flag', query: searchRequest.query || '', failureOnly: true, postFilter: null },
         ...FAILURE_TERMS.map((term) => ({
           label: `legacy_keyword_${term.toLowerCase()}`,
-          query: [request.query || '', term].filter(Boolean).join(' '),
+          query: [searchRequest.query || '', term].filter(Boolean).join(' '),
           failureOnly: false,
           postFilter: failureLike,
         })),
       ]
-    : [{ label: 'search', query: request.query || '', failureOnly: false, postFilter: null }];
+    : [{ label: scopedIdentity ? 'legacy_scope_scan' : legacyIdentity ? 'legacy_exact_identity' : 'search', query: searchRequest.query || '', failureOnly: false, postFilter: null }];
+  // An exact-field miss does not rule out older documents without those fields.
+  const mayFallback = mode === 'search' && typedIdentity && !legacyIdentity && startOffset === 0;
+  const mayScopeScan = mode === 'search' && typedIdentity && !scopedIdentity && startOffset === 0;
+  // Request IDs and digests are one-to-many. During legacy migration an exact
+  // hit does not prove that all other matching older documents were indexed.
+  const multiIdentity = Boolean(identities.request_id || identities.sha256);
+  const needsLegacyUnion = multiIdentity && !numericTimeSupported;
 
   if (mode === 'audit_failures' && startOffset !== 0) throw new Error('AUDIT_FAILURE_CURSOR_UNSUPPORTED');
 
@@ -289,14 +351,16 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       stoppedByBound = 'MAX_ARTIFACT_BYTES';
       break;
     }
+    const fallback = scan.label === 'legacy_after_structured_miss';
+    const scopeScan = scan.label === 'legacy_scope_scan';
     const result = await collectOneScan({
       baseUrl: normalizedBase,
       headers,
       baseRequest: {
-        ...request,
+        ...(fallback || scopeScan ? legacyRequest : searchRequest),
         ...(mode === 'audit_failures' ? { severity: undefined } : {}),
-        from: undefined,
-        to: undefined,
+        from: numericTimeSupported ? request.from : undefined,
+        to: numericTimeSupported ? request.to : undefined,
       },
       query: scan.query,
       failureOnly: scan.failureOnly,
@@ -305,12 +369,12 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       remainingRecords: MAX_RECORDS - allHits.length,
       remainingBytes: MAX_HIT_PAYLOAD_BYTES - currentBytes,
       fetchImpl,
-      postFilter: (hit) => inTimeWindow(hit) && (!scan.postFilter || scan.postFilter(hit)),
+      postFilter: (hit) => (!request.project_id || hit.project_id === request.project_id) && inTimeWindow(hit) && matchesIdentity(hit) && matchesQuery(hit, request.query) && (!scan.postFilter || scan.postFilter(hit)),
     });
     pagesUsed += result.pages;
     indexChanged ||= result.indexChanged;
     duplicateShift ||= result.duplicateShift;
-    if (!apiMeta && result.apiMeta) apiMeta = result.apiMeta;
+    if ((!apiMeta || fallback || scopeScan) && result.apiMeta) apiMeta = result.apiMeta;
     if (result.estimatedFirst === null) estimatedKnown = false;
     else estimatedTotal += result.estimatedFirst;
     scanEvidence.push({
@@ -319,6 +383,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       estimated_total: result.estimatedFirst,
       complete: result.complete,
       stop_reason: result.stopReason,
+      index_result_cap: result.indexResultCap,
     });
 
     for (const hit of result.hits) {
@@ -328,6 +393,24 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
       allHits.push(hit);
     }
 
+    if (mayScopeScan && needsLegacyUnion && scan.label === 'search' && result.complete && allHits.length > 0 && result.apiMeta?.identity_metadata_ready !== true) {
+      scopedIdentity = true;
+      legacyIdentity = true;
+      scans.push({label:'legacy_scope_scan',query:'',failureOnly:false,postFilter:null});
+    }
+    if (mayFallback && scan.label === 'search' && result.complete && allHits.length === 0) {
+      legacyIdentity = true;
+      scans.push({label:'legacy_after_structured_miss',query:legacyRequest.query,failureOnly:false,postFilter:null});
+    }
+    // Keyword tokenization can miss a request ID even when its exact text is
+    // present. On a completed empty legacy scan, try bounded project candidates
+    // without asking Meili to tokenize the identifier, then verify locally.
+    if (mayScopeScan && ['legacy_exact_identity','legacy_after_structured_miss'].includes(scan.label) &&
+        result.complete && (allHits.length === 0 || (needsLegacyUnion && result.apiMeta?.identity_metadata_ready !== true))) {
+      scopedIdentity = true;
+      legacyIdentity = true;
+      scans.push({label:'legacy_scope_scan',query:'',failureOnly:false,postFilter:null});
+    }
     if (!result.complete) {
       stoppedByBound = result.stopReason || (result.indexChanged ? 'INDEX_CHANGED' : result.duplicateShift ? 'DUPLICATE_SHIFT' : 'PARTIAL');
       if (mode === 'search') nextOffsetForSearch = result.nextOffset;
@@ -337,18 +420,20 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
 
   const allScansComplete = scanEvidence.length === scans.length && scanEvidence.every((s) => s.complete);
   const complete = allScansComplete && !stoppedByBound && !indexChanged && !duplicateShift;
-  const estimatedKind = hasTimeWindow
-    ? 'INDEX_QUERY_UPPER_BOUND_TIME_FILTERED_LOCALLY'
+  const locallyFiltered = Boolean(request.query?.trim());
+  const capped = stoppedByBound === 'INDEX_RESULT_CAP';
+  const estimatedKind = capped ? 'CAPPED_INDEX_ESTIMATE_NOT_TOTAL' : hasTimeWindow || typedIdentity || locallyFiltered
+    ? (typedIdentity ? 'INDEX_QUERY_UPPER_BOUND_IDENTITY_VERIFIED_LOCALLY' : (hasTimeWindow ? 'INDEX_QUERY_UPPER_BOUND_TIME_FILTERED_LOCALLY' : 'INDEX_QUERY_UPPER_BOUND_TERMS_VERIFIED_LOCALLY'))
     : mode === 'search' ? 'EXACT_QUERY_ESTIMATE' : 'UPPER_BOUND_WITH_OVERLAP';
-  const estimated = hasTimeWindow
+  const estimated = capped ? null : hasTimeWindow || typedIdentity || locallyFiltered
     ? (complete ? allHits.length : null)
     : estimatedKnown ? estimatedTotal : null;
-  const remainingEstimate = hasTimeWindow
+  const remainingEstimate = capped ? null : hasTimeWindow || typedIdentity || locallyFiltered
     ? (complete ? 0 : null)
     : mode === 'search' && estimated !== null
     ? Math.max(0, estimated - startOffset - allHits.length)
     : complete ? 0 : null;
-  const remainingState = complete
+  const remainingState = capped ? 'UNKNOWN_INDEX_RESULT_CAP' : complete
     ? 'NONE'
     : mode === 'search' && remainingEstimate !== null
       ? `AT_LEAST_${remainingEstimate}_INDEX_POSITIONS_ESTIMATED`
@@ -373,6 +458,7 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
 
   const completeness = complete
     ? 'FULL_COMPLETE'
+    : stoppedByBound === 'INDEX_RESULT_CAP' ? 'PARTIAL_INDEX_RESULT_CAP'
     : typeof stoppedByBound === 'string' && stoppedByBound.startsWith('UPSTREAM_')
       ? 'PARTIAL_UPSTREAM_ERROR'
       : stoppedByBound === 'MAX_RECORDS' || stoppedByBound === 'MAX_PAGES' || stoppedByBound === 'MAX_ARTIFACT_BYTES'
@@ -396,10 +482,18 @@ async function collectEvidence({ baseUrl, request, meta, clientId, clientSecret,
     ESTIMATED_TOTAL_KIND: estimatedKind,
     COMPLETE: complete,
     SEARCH_COMPLETENESS: completeness,
-    NEXT_CURSOR: mode === 'search' && !complete ? nextCursor(nextOffsetForSearch) : null,
+    NEXT_CURSOR: mode === 'search' && !complete && !['RAW_CONFIRMED_PENDING_INDEX','PENDING_LOOKUP_INCOMPLETE'].includes(stoppedByBound) ? (legacyIdentity && typedIdentity && Number.isSafeInteger(nextOffsetForSearch) ? `v1:${scopedIdentity?'scope':'legacy'}:${nextOffsetForSearch}` : nextCursor(nextOffsetForSearch)) : null,
     REMAINING_ESTIMATE: remainingEstimate,
     REMAINING_STATE: remainingState,
     INDEX_HEALTH: indexHealth,
+    INDEX_PENDING_BATCHES: Number.isSafeInteger(apiMeta?.pending_index_batches) ? apiMeta.pending_index_batches : null,
+    IDENTITY_FILTERS_SUPPORTED: apiMeta?.identity_filters_supported === true,
+    RESULT_SOURCE: apiMeta?.result_source || "UNKNOWN",
+    PENDING_LOOKUP_COMPLETE: typeof apiMeta?.pending_lookup_complete === "boolean" ? apiMeta.pending_lookup_complete : null,
+    TIME_LOOKUP_MODE: hasTimeWindow ? (numericTimeSupported ? 'INDEX_NUMERIC_RANGE_AND_LOCAL_VERIFICATION' : 'LEGACY_LOCAL_RANGE_VERIFICATION') : 'NOT_APPLICABLE',
+    IDENTITY_METADATA_READY: apiMeta?.identity_metadata_ready === true,
+    KEYWORD_MATCH_MODE: locallyFiltered ? 'ALL_TERMS_VERIFIED' : 'NOT_APPLICABLE',
+    IDENTITY_LOOKUP_MODE: typedIdentity ? (scopedIdentity ? 'SCOPED_LEGACY_EXACT_SCAN' : legacyIdentity ? 'LEGACY_KEYWORD_EXACT_VERIFICATION' : 'STRUCTURED_EXACT_VERIFICATION') : 'KEYWORD',
     INDEX_SEARCH_VERIFIED: indexSearchVerified,
     PRODUCER_VERIFIED: producerVerified,
     PRODUCER_VERIFICATION_BASIS: producerVerificationBasis,
@@ -502,6 +596,7 @@ module.exports = {
   MAX_HIT_PAYLOAD_BYTES,
   failureLike,
   normalizeHit,
+  matchesQuery,
   collectOneScan,
   collectEvidence,
   negativeEvidenceState,
