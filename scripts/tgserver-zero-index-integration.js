@@ -250,6 +250,21 @@ async function main(){
     assert.equal(mixed.COMPLETE,false);
     assert.equal(mixed.RESULT_SOURCE,'RAW_CONFIRMED_PENDING_INDEX');
     console.log('MIXED_INDEX_AND_PENDING_REQUEST=2/2');
+    // Reproduce completion/unlink between the first index query and the
+    // post-query pending lookup. The first snapshot must preserve the hit.
+    const savedLookup=indexer.pending.lookup.bind(indexer.pending);
+    let lookupCount=0;
+    indexer.pending.lookup=async(...args)=>{
+      lookupCount++;
+      if(lookupCount===1)return savedLookup(...args);
+      return {hits:[],complete:true};
+    };
+    try{
+      const raced=await collect('P996',{request_id:mixedRequest});
+      assert.deepEqual(new Set(raced.hits.map(h=>h.id)),new Set([firstId,secondId]));
+      assert.equal(raced.COMPLETE,false);
+      console.log('PENDING_INDEX_HANDOFF_RACE=PASS');
+    }finally{indexer.pending.lookup=savedLookup;}
   }finally{indexer.pending.adapter.submit=originalSubmit;}
   console.log('MEILI_V1_7_REAL_INDEX_INTEGRATION=PASS');
   fs.rmSync(work,{recursive:true,force:true});
