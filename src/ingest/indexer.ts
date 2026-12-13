@@ -214,7 +214,8 @@ export class LogIndexer {
           if (!indexed?.telegram_message_ids?.length) { merged.set(hit.id,hit); }
         }
         const all = [...merged.values()].sort((a,b) => String(b.timestamp).localeCompare(String(a.timestamp)));
-        pendingFallback = [...before.hits,...pending.hits].some(hit => !result.hits.some(indexed => indexed.id === hit.id && Array.isArray(indexed.telegram_message_ids) && indexed.telegram_message_ids.length > 0));
+        const alreadyCorrelated = new Set(result.hits.filter(hit => Array.isArray(hit.telegram_message_ids) && hit.telegram_message_ids.length > 0).map(hit => String(hit.id)));
+        pendingFallback = [...before.hits,...pending.hits].some(hit => !alreadyCorrelated.has(hit.id));
         pendingComplete = pendingComplete && all.length <= limit && result.hits.length >= (result.estimatedTotalHits ?? result.hits.length);
         result = { ...result, hits: all.slice(0, limit), estimatedTotalHits: Math.max(result.estimatedTotalHits ?? 0, all.length) };
       }
